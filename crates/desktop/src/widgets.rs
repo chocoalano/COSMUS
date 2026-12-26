@@ -133,6 +133,7 @@ impl Scroll {
                 }
             })
             .id("isi")
+            .debug_selector(|| "halaman".into())
             .track_scroll(&self.handle)
             .flex_1()
             .min_h_0()

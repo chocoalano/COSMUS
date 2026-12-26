@@ -15,9 +15,6 @@ use url::Url;
 
 use super::{Backstage, sso::Answers, until};
 
-/// Tinggi header aplikasinya.
-const HEADER: f32 = 56.;
-
 /// Isi jendela, sambil mencatat kapan jendelanya digambar.
 pub struct Meter {
     pub shell: Entity<Shell>,
@@ -169,8 +166,10 @@ impl<'a> Window<'a> {
         let mut before = None;
         for _ in 0..40 {
             let bounds = self.cx.debug_bounds(id).unwrap();
-            // Yang berada di balik header sama dengan tidak terlihat. Header dan rail sendiri tidak ikut bergulir.
-            let is_above = bounds.left() > px(80.) && bounds.top() < px(HEADER);
+            // Yang berada di balik header atau pesan di atas halaman sama dengan tidak terlihat. Header, pesan, dan
+            // rail sendiri tidak ikut bergulir.
+            let top = self.cx.debug_bounds("halaman").map_or(px(0.), |page| page.top());
+            let is_above = bounds.left() > px(80.) && bounds.top() < top;
             let is_fixed = is_above && before.replace(bounds) == Some(bounds);
             if is_fixed || (!is_above && bounds.bottom() <= size.height) {
                 return bounds;

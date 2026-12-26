@@ -6,7 +6,7 @@ mod common;
 use std::{sync::Arc, sync::atomic::Ordering::SeqCst, time::Duration};
 
 use common::{Backstage, layar::control, until, window::Window};
-use cosmus_app_core::{Board, Definition, Flow, StepDraft, new_id};
+use cosmus_app_core::{Board, Definition, Flow, Reader, StepDraft, new_id};
 use cosmus_approval::{Action, Around, ControlKind, Expect, Frame};
 use cosmus_desktop::Screen;
 use cosmus_domain::automation::{ActionKey, FlowStatus, Purpose};
@@ -195,6 +195,8 @@ fn ready_means_the_reader_was_proven(cx: &mut TestAppContext) {
 
     screen.screen().screen_permission = Permission::Missing;
     window.wait_for("Siap tanpa layar");
+    // Bukti lamanya gugur saat pemantau melihat izinnya hilang, sesudah layarnya berubah.
+    until("bukti lama gugur", || window.back.app.readiness().reader != Reader::Works);
     screen.screen().is_unreadable = true;
     screen.screen().screen_permission = Permission::Granted;
     window.wait_for("Pembaca layar gagal");

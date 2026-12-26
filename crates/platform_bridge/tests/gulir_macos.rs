@@ -350,22 +350,6 @@ mod macos {
         Action::ScreenTour { window: None, names, way: Way::Up, pages: 5 }
     }
 
-    /// Klik pertama di jendela yang belum aktif hanya mengaktifkannya, dan tombolnya tidak ikut tertekan.
-    fn come_forward() {
-        let is_key = |desk: &Desk| desk.talk.isKeyWindow();
-        for _ in 0..50 {
-            if on_desk(is_key) {
-                return;
-            }
-            on_desk(|desk| {
-                NSApplication::sharedApplication(desk.talk.mtm()).activate();
-                desk.talk.makeKeyAndOrderFront(None);
-            });
-            thread::sleep(Duration::from_millis(100));
-        }
-        panic!("jendela tesnya tidak bisa aktif");
-    }
-
     /// Mengembalikan hasilnya dan nama yang diklik sejak `Grup Keluarga` ditampilkan.
     fn visit(names: &[&str]) -> (Outcome, Vec<String>) {
         for _ in 0..5 {
@@ -373,7 +357,6 @@ mod macos {
                 desk.rows.ivars().show("Grup Keluarga");
                 desk.rows.ivars().clicked.borrow_mut().clear();
             });
-            come_forward();
             thread::sleep(Duration::from_millis(300));
             let outcome = perform(&tour(names), &|| true);
             let clicked = on_desk(|desk| desk.rows.ivars().clicked.borrow().clone());
