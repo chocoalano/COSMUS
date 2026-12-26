@@ -1,2 +1,4 @@
 # Skrip bash dan berkas yang dibandingkan byte demi byte harus sama di semua sistem.
 * text=auto eol=lf
+# Rekaman aliran provider memuat CRLF yang memang dikirim servernya.
+*.sse -text
