@@ -1,0 +1,22 @@
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"role":"assistant","content":null}}],"created":1798220181,"id":"chatcmpl-uji","model":"/model/uji.gguf","system_fingerprint":"b13706-830f776cd","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":"Kopi"}}],"created":1798220181,"id":"chatcmpl-uji","model":"/model/uji.gguf","system_fingerprint":"b13706-830f776cd","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" Susu"}}],"created":1798220181,"id":"chatcmpl-uji","model":"/model/uji.gguf","system_fingerprint":"b13706-830f776cd","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" Pagi"}}],"created":1798220181,"id":"chatcmpl-uji","model":"/model/uji.gguf","system_fingerprint":"b13706-830f776cd","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" ☕"}}],"created":1798220181,"id":"chatcmpl-uji","model":"/model/uji.gguf","system_fingerprint":"b13706-830f776cd","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" buka"}}],"created":1798220181,"id":"chatcmpl-uji","model":"/model/uji.gguf","system_fingerprint":"b13706-830f776cd","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" pukul"}}],"created":1798220181,"id":"chatcmpl-uji","model":"/model/uji.gguf","system_fingerprint":"b13706-830f776cd","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" 07.00."}}],"created":1798220181,"id":"chatcmpl-uji","model":"/model/uji.gguf","system_fingerprint":"b13706-830f776cd","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":"stop","index":0,"delta":{}}],"created":1798220181,"id":"chatcmpl-uji","model":"/model/uji.gguf","system_fingerprint":"b13706-830f776cd","object":"chat.completion.chunk"}
+
+data: {"choices":[],"created":1798220181,"id":"chatcmpl-uji","model":"/model/uji.gguf","system_fingerprint":"b13706-830f776cd","object":"chat.completion.chunk","usage":{"completion_tokens":16,"prompt_tokens":41,"total_tokens":57,"prompt_tokens_details":{"cached_tokens":0}},"timings":{"cache_n":0,"prompt_n":41,"prompt_per_second":279.06,"predicted_n":16,"predicted_per_second":61.93}}
+
+data: [DONE]
+

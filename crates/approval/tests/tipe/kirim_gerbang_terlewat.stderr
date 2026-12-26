@@ -1,0 +1,5 @@
+error[E0063]: missing field `session` in initializer of `EgressGates<'_>`
+ --> tests/tipe/kirim_gerbang_terlewat.rs:5:13
+  |
+5 |     let _ = EgressGates { dispatch: &open };
+  |             ^^^^^^^^^^^ missing `session`

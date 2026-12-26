@@ -1,0 +1,113 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+license = "LicenseRef-Proprietary"
+publish = false
+
+# Versi dikunci sesuai docs/02-architecture.md. Mengubahnya berarti mengubah dokumen itu juga.
+[workspace.dependencies]
+cosmus-ai-gateway = { path = "crates/ai_gateway" }
+cosmus-app-core = { path = "crates/app_core" }
+cosmus-approval = { path = "crates/approval" }
+cosmus-domain = { path = "crates/domain" }
+cosmus-egress = { path = "crates/egress" }
+cosmus-local-runtime = { path = "crates/local_runtime" }
+cosmus-notifications = { path = "crates/notifications" }
+cosmus-office-sim = { path = "crates/office_sim" }
+cosmus-pilot = { path = "crates/pilot" }
+cosmus-platform-bridge = { path = "crates/platform_bridge" }
+cosmus-presence = { path = "crates/presence" }
+cosmus-secure-store = { path = "crates/secure_store" }
+cosmus-sso-client = { path = "crates/sso_client" }
+cosmus-storage-sqlite = { path = "crates/storage_sqlite" }
+cosmus-telegram-bridge = { path = "crates/telegram_bridge" }
+cosmus-workflow-engine = { path = "crates/workflow_engine" }
+
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+base64 = "0.22"
+block2 = "0.6.2"
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+dirs = "=6.0.0"
+dispatch2 = "0.3.1"
+ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["alloc", "zeroize"] }
+getrandom = "=0.4.4"
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false }
+hkdf = "=0.13.0"
+hmac = "=0.13.0"
+http = "1"
+jiff = { version = "0.2.46", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+keyring = { version = "=4.2.0", default-features = false, features = ["v1"] }
+libc = "0.2.192"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"] }
+objc2-application-services = { version = "0.3.2", default-features = false, features = ["std", "AXError", "AXUIElement", "HIServices", "libc"] }
+objc2-core-foundation = "0.3.2"
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDirectDisplay", "CGEvent", "CGEventSource", "CGEventTypes", "CGImage", "CGRemoteOperation", "CGSession", "CGWindow", "libc"] }
+objc2-event-kit = { version = "0.3.2", default-features = false, features = ["std", "EKCalendar", "EKCalendarItem", "EKEvent", "EKEventStore", "EKObject", "EKReminder", "EKTypes", "block2"] }
+objc2-foundation = "0.3.2"
+objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "LAContext", "LAError", "block2"] }
+objc2-screen-capture-kit = { version = "0.3.2", default-features = false, features = ["std", "SCScreenshotManager", "SCShareableContent", "SCStream", "block2", "libc", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-security = { version = "0.3.2", default-features = false, features = ["std", "CSCommon", "SecCode", "SecRequirement", "SecStaticCode"] }
+objc2-vision = { version = "0.3.2", default-features = false, features = ["std", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes", "objc2-core-foundation", "objc2-core-graphics"] }
+openidconnect = { version = "=4.1.0", default-features = false }
+reqwest = { version = "=0.13.5", default-features = false, features = ["http2", "rustls"] }
+rusqlite = { version = "=0.44.0", features = ["backup", "bundled-sqlcipher-vendored-openssl", "fallible_uint"] }
+rustix = { version = "=1.1.7", default-features = false, features = ["fs", "process", "std"] }
+secrecy = "=0.10.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "=1.0.157"
+sha2 = "=0.11.3"
+subtle = "2.6"
+thiserror = "=2.0.24"
+tokio = { version = "=1.55.0", default-features = false, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+unicode-segmentation = "1"
+url = "=2.5.9"
+uuid = { version = "=1.30.0", features = ["v5", "v7"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_ErrorReporting", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+zeroize = "=1.9.2"
+
+proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
+tempfile = "=3.27.0"
+trybuild = "=1.0.128"
+
+# `unsafe` hanya ada di platform_bridge dan presence. Keduanya menulis tabel lint sendiri. Lihat scripts/check.sh.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# Tanpa ini satu pemeriksaan PIN di build pengembangan memakan beberapa detik.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
+# Pemeriksaan hash model berukuran gigabyte.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+overflow-checks = true
+strip = "symbols"

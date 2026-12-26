@@ -1,0 +1,202 @@
+name: rilis
+# Tag v1.2.3 merakit semua paket dan membuat draf rilis. Draf tidak terlihat siapa pun di luar repositori sampai
+# pemilik produk menerbitkannya. Jalankan manual untuk kandidat internal, yang hanya menjadi artefak workflow.
+#
+# Repositorinya publik, jadi artefak bisa diunduh siapa pun yang masuk ke GitHub. Karena itu nilai privat uji coba tidak
+# pernah masuk ke sini, dan paket uji cobanya memakai isian contoh dengan kunci penerbit yang dibuang bersama mesinnya.
+# Paket untuk peserta dirakit di Mac pemilik produk: scripts/rilis-macos.sh uji-coba --distribusi
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rilis-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  policy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      versi: ${{ steps.versi.outputs.versi }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Versi tag sama dengan versi kode
+        id: versi
+        run: |
+          versi=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$versi" ]; then
+            echo "Tag $GITHUB_REF_NAME, kode $versi" >&2
+            exit 1
+          fi
+          echo "versi=$versi" >> "$GITHUB_OUTPUT"
+      - name: cargo-deny dan cargo-cyclonedx
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/deny.tgz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/$DENY/cargo-deny-$DENY-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/sbom.txz" "https://github.com/CycloneDX/cyclonedx-rust-cargo/releases/download/cargo-cyclonedx-$SBOM/cargo-cyclonedx-x86_64-unknown-linux-musl.tar.xz"
+          printf '%s  %s\n' "$DENY_SHA256" "$RUNNER_TEMP/deny.tgz" "$SBOM_SHA256" "$RUNNER_TEMP/sbom.txz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/deny.tgz" -C "$RUNNER_TEMP" --strip-components=1
+          tar -xJf "$RUNNER_TEMP/sbom.txz" -C "$RUNNER_TEMP" --strip-components=1
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+        env:
+          DENY: 0.22.3
+          DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+          SBOM: 0.5.10
+          SBOM_SHA256: 528be9dd99ae522c3ee14fb881fd0cbf51767e8f12b74248f437e6a66b1a3c1b
+      - run: scripts/check.sh policy
+      - name: SBOM
+        run: |
+          cargo cyclonedx --manifest-path crates/desktop/Cargo.toml --format json --target all --override-filename cosmus-sbom
+          mkdir -p rilis
+          mv crates/desktop/cosmus-sbom.json rilis/COSMUS-${{ steps.versi.outputs.versi }}.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: rilis/*
+          if-no-files-found: error
+
+  code:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pustaka sistem GPUI
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev
+      - run: scripts/check.sh code
+      - name: Profil uji coba
+        if: runner.os == 'macOS'
+        run: scripts/check.sh pilot
+
+  macos:
+    needs: [policy, code]
+    strategy:
+      fail-fast: false
+      matrix:
+        profil: [sso, uji-coba]
+    runs-on: macos-15
+    timeout-minutes: 90
+    # Lingkungan ini menyimpan sertifikat, kunci notarisasi, dan konfigurasi privat. Atur peninjau wajibnya.
+    environment: rilis
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Sertifikat Developer ID
+        if: github.ref_type == 'tag' && matrix.profil == 'sso'
+        env:
+          P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          API_KEY: ${{ secrets.NOTARY_API_KEY }}
+        run: |
+          [ -n "$P12" ] && [ -n "$API_KEY" ] || { echo "Sertifikat atau kunci notarisasi belum diisi di lingkungan rilis" >&2; exit 1; }
+          umask 077
+          gantungan=$RUNNER_TEMP/rilis.keychain-db
+          sandi=$(openssl rand -hex 24)
+          base64 -d <<<"$P12" > "$RUNNER_TEMP/sertifikat.p12"
+          base64 -d <<<"$API_KEY" > "$RUNNER_TEMP/notaris.p8"
+          security create-keychain -p "$sandi" "$gantungan"
+          security set-keychain-settings -lut 7200 "$gantungan"
+          security unlock-keychain -p "$sandi" "$gantungan"
+          security import "$RUNNER_TEMP/sertifikat.p12" -k "$gantungan" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$sandi" "$gantungan" >/dev/null
+          security list-keychains -d user -s "$gantungan" login.keychain-db
+          rm "$RUNNER_TEMP/sertifikat.p12"
+          echo "NOTARY_KEY=$RUNNER_TEMP/notaris.p8" >> "$GITHUB_ENV"
+      - name: Paket
+        env:
+          BUILD: ${{ github.run_number }}.${{ github.run_attempt }}
+          COSMUS_SIGN_IDENTITY: ${{ vars.MACOS_SIGN_IDENTITY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+          COSMUS_SSO_ISSUER: ${{ matrix.profil == 'sso' && vars.COSMUS_SSO_ISSUER || '' }}
+          COSMUS_SSO_CLIENT_ID: ${{ matrix.profil == 'sso' && vars.COSMUS_SSO_CLIENT_ID || '' }}
+        run: scripts/rilis-macos.sh ${{ matrix.profil == 'uji-coba' && 'uji-coba --contoh' || github.ref_type == 'tag' && 'sso --distribusi' || 'sso' }}
+      - name: Buang kunci
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/rilis.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/notaris.p8"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-${{ matrix.profil }}
+          # Tanpa folder rilis/contoh, yang memuat kunci penerbit contoh.
+          path: |
+            rilis/*.dmg
+            rilis/*.sha256
+            rilis/*.txt
+          if-no-files-found: error
+
+  # Windows dan Linux selalu kandidat internal: belum ada sertifikat penerbitnya, dan keduanya belum pernah diuji di
+  # perangkat sungguhan. Keduanya tidak ikut ke draf rilis.
+  lainnya:
+    needs: [policy, code]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, skrip: scripts/rilis-windows.sh, nama: windows }
+          - { os: ubuntu-24.04, skrip: scripts/rilis-linux.sh, nama: linux }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pustaka sistem GPUI
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev
+      - name: Paket
+        env:
+          COSMUS_SSO_ISSUER: ${{ vars.COSMUS_SSO_ISSUER }}
+          COSMUS_SSO_CLIENT_ID: ${{ vars.COSMUS_SSO_CLIENT_ID }}
+        run: ${{ matrix.skrip }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.nama }}
+          path: rilis/*
+          if-no-files-found: error
+
+  draf:
+    if: github.ref_type == 'tag'
+    needs: [policy, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: rilis
+          pattern: "{macos-sso,sbom}"
+          merge-multiple: true
+      - name: Draf rilis
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd rilis
+          sha256sum ./*.dmg ./*.cdx.json > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "COSMUS ${GITHUB_REF_NAME#v}" \
+            --notes "Draf. Terbitkan hanya setelah pemilik produk memutuskan GO." ./*.dmg ./*.cdx.json SHA256SUMS

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=COSMUS
+Comment=Kantor virtual untuk agen AI, dengan persetujuan Anda di setiap tindakan
+Exec=cosmus
+Icon=cosmus
+Terminal=false
+Categories=Office;ProjectManagement;

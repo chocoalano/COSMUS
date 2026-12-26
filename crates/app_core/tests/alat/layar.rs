@@ -1,0 +1,242 @@
+//! Desktop tiruan. Seperti yang asli, efeknya hanya lewat `ApprovedStep`, dan setiap efek tercatat.
+
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, MutexGuard},
+    thread,
+    time::Duration,
+};
+
+use cosmus_approval::{
+    Action, App, ApprovedStep, Around, Control, ControlKind, Frame, Mark, SeenApp, SeenElement, Signer, Spot,
+};
+use cosmus_domain::automation::Platform;
+use cosmus_platform_bridge::{BridgeError, Desktop, FoundApp, OsSession, Outcome, Permission};
+
+pub struct Screen {
+    pub permission: Permission,
+    pub session: OsSession,
+    pub signer: Option<Signer>,
+    pub copies: usize,
+    pub is_developer_tool: bool,
+    /// Label kontrol dan isinya.
+    pub fields: BTreeMap<String, String>,
+    pub is_secret: bool,
+    pub matches: usize,
+    pub effects: Vec<Action>,
+    /// Akhir yang dilaporkan, bila bukan yang sebenarnya.
+    pub end: Option<Outcome>,
+    /// Efeknya terjadi, tetapi jawabannya tidak pernah datang selama ini `true`.
+    pub hangs: bool,
+    /// Pekerjaan yang tergantung itu berhenti karena izinnya dicabut.
+    pub has_let_go: bool,
+    /// Dijalankan tepat sebelum efeknya, sesudah semua gerbang.
+    pub before_effect: Option<Box<dyn FnOnce() + Send>>,
+    pub asked_permission: usize,
+    pub screen_permission: Permission,
+    pub asked_screen: usize,
+    /// Tulisan yang terlihat di jendelanya.
+    pub marks: Vec<String>,
+    /// Letak tulisan yang ditunjuk.
+    pub spot: Spot,
+    /// Tempat tombolnya dan tulisan di sana.
+    pub around: Around,
+    /// Pengenal tulisan milik OS sedang tidak bekerja.
+    pub is_unreadable: bool,
+    /// Berapa kali target sebuah langkah dicari.
+    pub searches: usize,
+    /// Berapa kali jendelanya dilihat untuk menyusun langkah.
+    pub looks: usize,
+    /// Aplikasinya menyebutkan kontrolnya lewat aksesibilitas.
+    pub has_controls: bool,
+}
+
+#[derive(Default)]
+pub struct FakeDesktop {
+    screen: Mutex<Screen>,
+}
+
+pub fn editor() -> App {
+    App {
+        platform: Platform::MacOs,
+        id: "com.contoh.editor".into(),
+        signer: Signer::Team("ABCDE12345".into()),
+    }
+}
+
+pub fn control(kind: ControlKind, label: &str) -> Control {
+    Control { kind, identifier: None, label: Some(label.into()), window: None }
+}
+
+impl Default for Screen {
+    fn default() -> Self {
+        let fields = [("Isi", "isi lama"), ("Judul", ""), ("Kirim", "")];
+        Self {
+            permission: Permission::Granted,
+            session: OsSession::Interactive,
+            signer: Some(editor().signer),
+            copies: 1,
+            is_developer_tool: false,
+            fields: fields.map(|(label, text)| (label.into(), text.into())).into(),
+            is_secret: false,
+            matches: 1,
+            effects: Vec::new(),
+            end: None,
+            hangs: false,
+            has_let_go: false,
+            before_effect: None,
+            asked_permission: 0,
+            screen_permission: Permission::Granted,
+            asked_screen: 0,
+            marks: Vec::new(),
+            spot: Spot { window: 1, size: (800, 600), at: (120, 80) },
+            around: Around { frame: Frame::Window, texts: vec!["Laporan".into()] },
+            is_unreadable: false,
+            searches: 0,
+            looks: 0,
+            has_controls: true,
+        }
+    }
+}
+
+impl FakeDesktop {
+    pub fn screen(&self) -> MutexGuard<'_, Screen> {
+        self.screen.lock().unwrap()
+    }
+
+    /// Kembali ke keadaan semula. Catatan efeknya tetap ada.
+    pub fn reset(&self) {
+        let mut screen = self.screen();
+        let effects = std::mem::take(&mut screen.effects);
+        *screen = Screen { effects, ..Screen::default() };
+    }
+
+    pub fn effects(&self) -> Vec<Action> {
+        self.screen().effects.clone()
+    }
+}
+
+impl Desktop for FakeDesktop {
+    fn permission(&self) -> Permission {
+        self.screen().permission
+    }
+
+    fn request_permission(&self) {
+        self.screen().asked_permission += 1;
+    }
+
+    fn screen_permission(&self) -> Permission {
+        self.screen().screen_permission
+    }
+
+    fn request_screen_permission(&self) {
+        self.screen().asked_screen += 1;
+    }
+
+    fn session(&self) -> OsSession {
+        self.screen().session
+    }
+
+    fn running(&self) -> Vec<FoundApp> {
+        let screen = self.screen();
+        let app = |id: &str, name: &str| FoundApp {
+            name: name.into(),
+            app: App { id: id.into(), ..editor() },
+            is_developer_tool: screen.is_developer_tool,
+        };
+        vec![
+            app("com.contoh.editor", "Editor kerja"),
+            app("com.apple.Terminal", "Terminal"),
+            app("com.contoh.aneh", "Editor\u{202E}palsu"),
+        ]
+    }
+
+    fn app(&self, app: &App) -> Option<SeenApp> {
+        let screen = self.screen();
+        (app.id == editor().id).then(|| SeenApp {
+            signer: screen.signer.clone(),
+            copies: screen.copies,
+            is_developer_tool: screen.is_developer_tool,
+        })
+    }
+
+    fn element(&self, _: &App, action: &Action) -> Option<SeenElement> {
+        let mut screen = self.screen();
+        screen.searches += 1;
+        let needed = if action.is_on_screen() { screen.screen_permission } else { screen.permission };
+        if needed == Permission::Missing {
+            return None;
+        }
+        let label = action.label().map(ToOwned::to_owned);
+        let is_there = label.as_ref().is_none_or(|label| {
+            if action.is_on_screen() {
+                screen.marks.contains(label)
+            } else {
+                screen.fields.contains_key(label)
+            }
+        });
+        Some(SeenElement {
+            matches: if is_there { screen.matches } else { 0 },
+            is_secret: screen.is_secret,
+            can_do: true,
+            label,
+            window: Some("Laporan".into()),
+            around: Some(screen.around.clone()),
+            spot: action.mark().map(|_| screen.spot),
+        })
+    }
+
+    fn controls(&self, _: &App) -> Result<Vec<Control>, BridgeError> {
+        let kind = |label: &str| match label {
+            "Isi" => ControlKind::TextArea,
+            "Kirim" => ControlKind::Button,
+            _ => ControlKind::TextField,
+        };
+        let screen = self.screen();
+        if !screen.has_controls {
+            return Err(BridgeError::TargetUnavailable);
+        }
+        Ok(screen.fields.keys().map(|label| control(kind(label), label)).collect())
+    }
+
+    fn marks(&self, _: &App) -> Result<Vec<Mark>, BridgeError> {
+        let mut screen = self.screen();
+        screen.looks += 1;
+        if screen.is_unreadable {
+            return Err(BridgeError::Unreadable);
+        }
+        Ok(screen.marks.iter().map(|text| Mark { text: text.clone(), window: None }).collect())
+    }
+
+    fn perform(&self, step: ApprovedStep, may_go_on: &dyn Fn() -> bool) -> Outcome {
+        let before = self.screen().before_effect.take();
+        if let Some(before) = before {
+            before();
+        }
+        if !may_go_on() {
+            return Outcome::NotDone(BridgeError::Withdrawn);
+        }
+        let action = step.scope().step.action.clone();
+        let mut screen = self.screen();
+        if let Action::SetText { control, value } = &action {
+            screen.fields.insert(control.label.clone().unwrap(), value.clone());
+        }
+        let read = match &action {
+            Action::Read { control } => screen.fields.get(control.label.as_ref().unwrap()).cloned(),
+            Action::ScreenRead { .. } => Some(screen.marks.join("\n")),
+            _ => None,
+        };
+        screen.effects.push(action);
+        let end = screen.end.clone();
+        drop(screen);
+        while self.screen().hangs {
+            thread::sleep(Duration::from_millis(5));
+            // Seperti yang asli, izinnya ditanyakan lagi sebelum tiap potongan ketikan.
+            if !may_go_on() {
+                self.screen().has_let_go = true;
+                return Outcome::Partial;
+            }
+        }
+        end.unwrap_or_else(|| read.map_or(Outcome::Verified, Outcome::Read))
+    }
+}

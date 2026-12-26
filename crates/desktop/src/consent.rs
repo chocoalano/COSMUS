@@ -1,0 +1,381 @@
+//! Sheet persetujuan perangkat. Yang tampil di sini persis yang diikat persetujuannya, dan hanya tombol **Setujui** di
+//! sini yang memberikannya. Aturannya di `docs/05-design-system.md` bagian "Sheet persetujuan".
+
+use std::{borrow::Cow, sync::Arc, time::Duration};
+
+use cosmus_app_core::{
+    Action, AppService, Ask, Confirmation, Control, Flow, Step,
+    automation::{FlowStatus, Risk},
+    rules::Ability,
+    spelled,
+};
+use cosmus_presence::{Act, Purpose};
+use gpui::{AnyElement, ClickEvent, Context, Div, Role, Task, Window, div, prelude::*, px};
+
+use crate::{
+    feed::Feed,
+    flows::{Shown, waits},
+    review::{Review, detail, literal},
+    safekeeping::{Said, confirm, said},
+    sending::hidden,
+    shell::{Goal, Page, Screen, Shell},
+    text::{self, Notice, Tone},
+    theme,
+    widgets::{Look, button, line, muted, notice, title},
+};
+
+/// Satu pertanyaan yang menunggu jawaban. Langkah berikutnya selalu menjadi pertanyaan baru.
+pub(crate) struct Consent {
+    ask: Arc<Ask>,
+    asked_by: String,
+    made: String,
+    pub review: Review,
+    /// Sisa waktunya berjalan di layar.
+    _tick: Task<()>,
+}
+
+impl Consent {
+    fn new(ask: Ask, asked_by: String, made: String, window: &mut Window, cx: &mut Context<Shell>) -> Self {
+        let chars: usize = shown_steps(&ask).map(|(_, step)| value_of(&step.action).chars().count()).sum();
+        let size = (chars > 0).then(|| format!("nilainya {} karakter", text::count(chars)));
+        let tick = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        });
+        Self { ask: Arc::new(ask), asked_by, made, review: Review::new(size, window, cx), _tick: tick }
+    }
+}
+
+/// Langkah yang ditanyakan, atau semuanya untuk persetujuan rencana, dengan nomornya di workflow.
+fn shown_steps(ask: &Ask) -> impl Iterator<Item = (usize, &Step)> {
+    let steps = ask.plan.steps.iter().enumerate().map(|(index, step)| (index + 1, step));
+    let asked = steps.filter(|(at, _)| ask.ordinal.is_none_or(|ordinal| ordinal == *at));
+    asked.map(|(at, step)| (ask.plan.number(at), step))
+}
+
+fn value_of(action: &Action) -> &str {
+    action.value().map_or("", String::as_str)
+}
+
+pub(crate) fn is_waiting(flow: &Flow) -> bool {
+    flow.status == FlowStatus::PendingApproval
+}
+
+impl Shell {
+    /// Run yang menunggu jawaban pengguna ini.
+    pub(crate) fn waiting_flows(&self) -> impl Iterator<Item = &Flow> {
+        let may_answer = self.may(Ability::Approve);
+        let flows = self.board().map(|board| board.flows.as_slice()).unwrap_or_default();
+        flows.iter().filter(move |flow| may_answer && is_waiting(flow))
+    }
+
+    /// Membuka permintaan persetujuan. Sheet hanya muncul karena tombol ini, tidak pernah dengan sendirinya.
+    pub(crate) fn open_consent(&mut self, run_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.turn_to(Page::Workflows, window, cx);
+        if self.screen() != Screen::Workflows {
+            return;
+        }
+        self.show_in_workflows(Shown::Flow(run_id.clone()), cx);
+        let then = |shell: &mut Self, ask: Ask, window: &mut Window, cx: &mut Context<Self>| {
+            // Selama disiapkan, pengguna bisa sudah pindah halaman.
+            if shell.screen() != Screen::Workflows {
+                return;
+            }
+            let flows = shell.board().map(|board| board.flows.as_slice()).unwrap_or_default();
+            let flow = flows.iter().find(|flow| flow.id == ask.run_id);
+            let unknown = || "tidak diketahui".into();
+            let asked_by = flow.map_or_else(unknown, text::requester);
+            let made = flow.map_or_else(unknown, |flow| text::made(&flow.made));
+            if let Some(desk) = &mut shell.desk {
+                desk.flows.consent = Some(Consent::new(ask, asked_by, made, window, cx));
+            }
+        };
+        let work = move |app: &AppService| app.ask_approval(&run_id);
+        self.act("Menyiapkan persetujuan…", work, then, window, cx);
+    }
+
+    /// Menutup tanpa menjawab. Run-nya tetap menunggu.
+    pub(crate) fn close_consent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.desk.as_mut().and_then(|desk| desk.flows.consent.take()).is_some() {
+            self.focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Sheet hilang begitu pertanyaannya tidak berlaku lagi, misalnya karena otomasi dihentikan.
+    pub(crate) fn drop_stale_consent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(consent) = self.desk.as_ref().and_then(|desk| desk.flows.consent.as_ref()) else { return };
+        if self.is_automation_stopped() || !self.waiting_flows().any(|flow| flow.id == consent.ask.run_id) {
+            self.close_consent(window, cx);
+        }
+    }
+
+    fn answer_time(&self, ask: &Ask) -> Duration {
+        Duration::from_millis(u64::try_from(ask.expires_at_ms - self.feed.app.now_ms()).unwrap_or(0))
+    }
+
+    fn accept(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let Some(consent) = self.desk.as_ref().and_then(|desk| desk.flows.consent.as_ref()) else { return };
+        if !consent.review.accepts(event, now) || self.answer_time(&consent.ask).is_zero() {
+            return;
+        }
+        let ask = consent.ask.clone();
+        if ask.proof.is_some() && self.needs_pin() {
+            self.open_browser(Goal::Approve(ask), window, cx);
+            return;
+        }
+        let work = move |feed: &Feed| {
+            let proof = ask.proof.clone().map(|act| confirm(feed, act, &reason(&ask))).transpose()?;
+            approve(feed, &ask, proof)
+        };
+        let then = |shell: &mut Self, result: Said, window: &mut Window, cx: &mut Context<Self>| {
+            // Langkah berikutnya bisa sudah menunggu. Jawaban ini tidak berlaku untuknya.
+            if result.is_ok() {
+                shell.close_consent(window, cx);
+            }
+            shell.notice = said(result);
+        };
+        self.run("Menunggu verifikasi…", work, then, window, cx);
+    }
+
+    fn refuse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(consent) = self.desk.as_ref().and_then(|desk| desk.flows.consent.as_ref()) else { return };
+        let ask = consent.ask.clone();
+        let then = |shell: &mut Self, (), window: &mut Window, cx: &mut Context<Self>| {
+            shell.close_consent(window, cx);
+        };
+        self.act("Menolak…", move |app| app.decide(&ask, false, None), then, window, cx);
+    }
+
+    // Gambar
+
+    pub(crate) fn consent_page(&self, consent: &Consent, cx: &mut Context<Self>) -> AnyElement {
+        let ask = &*consent.ask;
+        let step = ask.ordinal.and_then(|ordinal| Some((ask.plan.number(ordinal), ask.plan.step(ordinal)?)));
+        let name = spelled(&ask.title);
+        let question = match &ask.plan.part {
+            Some(_) => format!("Jalankan sisa {name}?"),
+            None => format!("Jalankan {name}?"),
+        };
+        let (headline, about, label) = match step {
+            Some((number, step)) => (
+                text::deed(&step.target.name, &step.action),
+                format!("Langkah {number} dari {} · {name}", ask.plan.total()),
+                "Setujui langkah ini",
+            ),
+            None if ask.risk == Risk::ReadOnly => (
+                question,
+                "Semua langkahnya hanya membaca, dan dijalankan berurutan begitu Anda menyetujui.".into(),
+                "Setujui rencana",
+            ),
+            None => (
+                question,
+                "Menyetujui rencana ini belum menyetujui perubahannya. Setiap langkah yang mengubah aplikasi akan \
+                 ditanyakan lagi satu per satu."
+                    .into(),
+                "Setujui rencana",
+            ),
+        };
+        let left = self.answer_time(ask);
+        let is_sending = step.is_some() && ask.risk == Risk::ExternalSend;
+        let risk = text::risk(ask.risk);
+        let facts = div()
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .gap_x_6()
+            .gap_y_1()
+            .child(line("peminta", format!("Diminta oleh: {}", consent.asked_by)))
+            .child(line("asal-rencana", format!("Asal langkah: {}", consent.made)))
+            .child(line("risiko", format!("Risiko: {}", risk.text)))
+            .child(line(
+                "sisa-waktu",
+                if left.is_zero() {
+                    "Persetujuan ini sudah lewat. Tutup, lalu tinjau lagi.".into()
+                } else {
+                    format!("Sisa waktu: {}", text::clock(left))
+                },
+            ));
+        let is_ready = self.busy.is_none();
+        let refuse = button(
+            "tolak",
+            "Tolak",
+            Look::Secondary,
+            is_ready,
+            cx.listener(|shell, _, window, cx| shell.refuse(window, cx)),
+        );
+        let plan = button(
+            "lihat-rencana",
+            if ask.ordinal.is_some() { "Lihat rencana" } else { "Tutup" },
+            Look::Plain,
+            is_ready,
+            cx.listener(|shell, _, window, cx| shell.close_consent(window, cx)),
+        );
+        let on_accept = cx.listener(|shell, event, window, cx| shell.accept(event, window, cx));
+        let label = self.busy.unwrap_or(label);
+        let accept = |is_read| button("setujui", label, Look::Primary, is_read && !left.is_zero(), on_accept);
+        self.review_page("sheet-persetujuan", format!("Persetujuan: {headline}"), cx)
+            .child(title("judul", headline).flex_none().text_size(px(26.)).line_height(px(34.)))
+            .child(muted("tentang", about).flex_none().max_w(px(760.)))
+            .children(done_before(ask).map(|done| muted("sudah-selesai", done).flex_none().max_w(px(760.))))
+            .child(consent.review.pane("isi-setuju", "Yang akan disetujui", content(ask)))
+            .children(self.feed.app.scene(ask).map(|scene| notice("terlihat-sekarang", &text::scene(&scene))))
+            .when(is_sending, |page| {
+                page.child(muted(
+                    "akun-tujuan",
+                    "COSMUS tidak tahu akun mana yang sedang masuk di aplikasi itu. Pastikan sendiri sebelum menyetujui.",
+                ))
+            })
+            .child(facts)
+            .child(self.review_actions(&consent.review, "menyetujui", refuse, Some(plan), accept, cx))
+            .into_any_element()
+    }
+}
+
+/// Yang sudah selesai sebelum rencana ini, supaya orang tahu mengapa nomornya tidak mulai dari 1.
+fn done_before(ask: &Ask) -> Option<String> {
+    let part = ask.plan.part.as_ref().filter(|_| ask.ordinal.is_none())?;
+    Some(match part.from - 1 {
+        0 => return None,
+        1 => "Langkah 1 sudah selesai di run sebelumnya dan tidak diulang.".into(),
+        last => format!("Langkah 1 sampai {last} sudah selesai di run sebelumnya dan tidak diulang."),
+    })
+}
+
+/// Semua yang diikat persetujuannya. Harus pernah terlihat sebelum bisa disetujui.
+fn content(ask: &Ask) -> Div {
+    let is_plan = ask.ordinal.is_none();
+    let steps = shown_steps(ask).map(|(number, Step { target, action, wait_s })| {
+        let app = &target.app;
+        let window = match action {
+            Action::Focus { window } | Action::ScreenRead { window } => window.as_ref(),
+            _ => {
+                let of_mark = || action.mark().and_then(|mark| mark.window.as_ref());
+                action.control().and_then(|control| control.window.as_ref()).or_else(of_mark)
+            }
+        };
+        div()
+            .id(("langkah", number))
+            .role(Role::Group)
+            .aria_label(format!("Langkah {number}"))
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when(is_plan && number > 1, |step| step.pt_3().border_t_1().border_color(theme::now().border))
+            .when(is_plan, |step| {
+                step.child(line("kalimat", format!("{number}. {}", text::deed(&target.name, action))))
+            })
+            .child(detail("aplikasi", "Aplikasi", spelled(&target.name).into_owned()))
+            .child(detail("identitas", "Identitas", app.id.clone()))
+            .child(detail("penanda", "Penanda tangan", text::signer(&app.signer)))
+            .when(!matches!(action, Action::Launch), |step| {
+                let window = window.map_or_else(
+                    || "Jendela mana pun, asal tepat satu yang cocok".into(),
+                    |window| spelled(window).into_owned(),
+                );
+                step.child(detail("jendela", "Jendela", window))
+            })
+            .children(action.control().map(|control| detail("kontrol", "Kontrol", described(control))))
+            .children(
+                action.mark().map(|mark| detail("tulisan", "Tulisan", spelled(&mark.text).into_owned())),
+            )
+            .children(told(action))
+            .children(waits(*wait_s))
+    });
+    div().children(steps.collect::<Vec<_>>())
+}
+
+/// Nama, jenis, dan penanda sebuah kontrol.
+fn described(control: &Control) -> String {
+    let kind = text::control_kind(control.kind);
+    match (&control.label, &control.identifier) {
+        (Some(label), Some(identifier)) => {
+            format!("{} · {kind} · penanda {}", spelled(label), spelled(identifier))
+        }
+        _ => format!("{} · {kind}", text::control_name(control)),
+    }
+}
+
+/// Nilai persis dan akibatnya, untuk aksi yang mengubah sesuatu.
+pub(crate) fn told(action: &Action) -> Vec<Div> {
+    match action {
+        Action::SetText { value, .. } | Action::ScreenType { value, .. } => {
+            let exact = spelled(value);
+            let is_hidden = matches!(exact, Cow::Owned(_));
+            let shown = if value.is_empty() { "(kosong)".into() } else { exact.into_owned() };
+            let mut parts =
+                vec![muted("nilai-label", "Nilai persis yang ditulis"), literal("nilai-persis", shown)];
+            if is_hidden {
+                parts.push(div().child(notice("karakter", &hidden())));
+            }
+            let end = if action.is_on_screen() {
+                "COSMUS mengklik tempat itu, lalu mengetik teks ini. Isi yang sudah ada tidak dihapus."
+            } else {
+                "Isi lama di kolom ini diganti seluruhnya."
+            };
+            parts.push(muted("akibat", end));
+            parts
+        }
+        Action::Invoke { expect: Some(expect), .. } => {
+            let control = text::control_name(&expect.control);
+            let proof = format!("Selesai bila {control} berisi “{}”.", spelled(&expect.text));
+            vec![muted("tanda", proof)]
+        }
+        Action::Invoke { expect: None, .. } => vec![muted(
+            "tanda",
+            "Tanpa tanda selesai, COSMUS tidak bisa memastikan hasilnya. Langkah ini selalu berakhir Perlu \
+             verifikasi.",
+        )],
+        Action::ScreenPress { expect, .. } => {
+            let proof = match expect {
+                Some(text) => format!("Selesai bila “{}” muncul di jendelanya.", spelled(text)),
+                None => "Tanpa tanda selesai, langkah ini selalu berakhir Perlu verifikasi.".into(),
+            };
+            let warning = "Tempatnya dicari dari tulisan di layar, jadi COSMUS tidak tahu arti tombol itu. \
+                           Setujui hanya bila Anda tahu akibatnya.";
+            vec![muted("tanda", proof), muted("akibat", warning)]
+        }
+        Action::ScreenRead { .. } => vec![muted(
+            "akibat",
+            "Jendelanya ditangkap sekali dan dibaca di perangkat ini. Gambarnya langsung dilepas, tidak disimpan.",
+        )],
+        Action::Launch | Action::Focus { .. } | Action::Read { .. } => Vec::new(),
+    }
+}
+
+/// Kalimat di dialog bukti kehadiran milik OS. Nama yang tidak aman ditampilkan di sana diganti kalimat umum.
+fn reason(ask: &Ask) -> String {
+    let step = ask.ordinal.and_then(|ordinal| Some((ask.plan.number(ordinal), ask.plan.step(ordinal)?)));
+    let (exact, general) = match step {
+        Some((number, step)) => {
+            let deed = text::deed(&step.target.name, &step.action);
+            (format!("menyetujui langkah {number}: {deed}"), "menyetujui satu langkah di aplikasi lain")
+        }
+        None => (format!("menyetujui rencana {}", ask.title), "menyetujui rencana otomasi"),
+    };
+    if cosmus_presence::Reason::new(&exact).is_ok() { exact } else { general.into() }
+}
+
+/// Yang dibuktikan login ulang di browser. Tanpa isi yang tepat, buktinya ditolak saat disimpan.
+pub(crate) fn act(ask: &Ask) -> Act {
+    ask.proof.clone().unwrap_or_else(|| Purpose::AutomationRun.into())
+}
+
+pub(crate) fn approve(feed: &Feed, ask: &Ask, proof: Option<Confirmation>) -> Said {
+    feed.app.decide(ask, true, proof).map_err(|error| text::app_error(&error))?;
+    let text = match (ask.ordinal, ask.risk) {
+        (Some(ordinal), _) => format!("Langkah {} disetujui.", ask.plan.number(ordinal)),
+        (None, Risk::ReadOnly) => "Rencana disetujui.".into(),
+        (None, _) => "Rencana disetujui. Langkah yang mengubah aplikasi tetap menunggu jawaban Anda.".into(),
+    };
+    Ok(Notice::new(Tone::Good, text))
+}

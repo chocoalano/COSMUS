@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# Merakit paket rilis COSMUS untuk macOS Apple Silicon.
+#   scripts/rilis-macos.sh sso                 build SSO
+#   scripts/rilis-macos.sh uji-coba            build uji coba tanpa SSO
+#   … --distribusi                             paket untuk dibagikan. Berhenti bila syaratnya belum lengkap.
+#   scripts/rilis-macos.sh uji-coba --contoh   isian contoh dan kunci penerbit sekali pakai, untuk menilai alurnya
+#
+# Tanpa --distribusi hasilnya kandidat internal: ditandatangani ad-hoc, tidak dinotarisasi, dan namanya memuat
+# INTERNAL. macOS menolaknya di Mac lain, dan memang tidak untuk dibagikan.
+#
+# Variabel untuk --distribusi:
+#   COSMUS_SIGN_IDENTITY     nama atau hash sertifikat "Developer ID Application"
+#   NOTARY_PROFILE           profil `xcrun notarytool store-credentials`, atau NOTARY_KEY, NOTARY_KEY_ID, NOTARY_ISSUER
+#   COSMUS_SSO_ISSUER, COSMUS_SSO_CLIENT_ID      untuk build SSO
+#   PILOT_*                  untuk build uji coba, dari lingkungan atau .env.pilot
+# VERSI dan BUILD mengganti nomor bawaannya.
+set -euo pipefail
+trap 'echo "GAGAL di baris $LINENO: $BASH_COMMAND" >&2' ERR
+cd "$(dirname "$0")/.."
+
+fail() {
+  echo "GAGAL: $1" >&2
+  exit 1
+}
+step() { echo "== $1"; }
+
+[ "$(uname -sm)" = "Darwin arm64" ] || fail "paket macOS dirakit di Mac Apple Silicon"
+profile=${1:-}
+[ "$profile" = sso ] || [ "$profile" = uji-coba ] || fail "pilih profilnya: sso atau uji-coba"
+is_final='' is_sample=''
+case "${2:-}" in
+  '') ;;
+  --distribusi) is_final=1 ;;
+  --contoh) [ "$profile" = uji-coba ] && is_sample=1 || fail "--contoh hanya untuk build uji coba" ;;
+  *) fail "pilihan tidak dikenal: $2" ;;
+esac
+
+version=${VERSI:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
+build=${BUILD:-$(date -u +%Y%m%d.%H%M)}
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "versi harus tiga angka: $version"
+[[ $build =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || fail "nomor build harus angka: $build"
+macos=$PWD/crates/desktop/macos
+
+features=()
+if [ "$profile" = uji-coba ]; then
+  name="COSMUS Pilot" id=id.cosmus.pilot file=COSMUS-Pilot rights=$macos/uji-coba.entitlements
+  features+=(pilot)
+  if [ -n "$is_sample" ]; then
+    # Tidak satu pun milik orang atau badan yang nyata. Nomornya dari rentang Ofcom untuk fiksi, yang tidak pernah
+    # diberikan kepada siapa pun.
+    issuer=$PWD/rilis/contoh
+    mkdir -p "$issuer"
+    export COSMUS_ISSUER_KEY_FILE=$issuer/kunci-penerbit COSMUS_ISSUER_LEDGER=$issuer/catatan.jsonl
+    [ -f "$COSMUS_ISSUER_KEY_FILE" ] || cargo run --quiet --locked -p cosmus-pilot-issuer -- kunci-baru >/dev/null
+    PILOT_LICENSE_PUBLIC_KEY=$(cargo run --quiet --locked -p cosmus-pilot-issuer -- kunci-publik | cut -d= -f2-)
+    export PILOT_LICENSE_PUBLIC_KEY PILOT_OWNER_NAME="Pemilik Contoh" PILOT_OWNER_WHATSAPP=+447700900123 \
+      PILOT_ORGANIZER_NAME="PT Contoh Penyelenggara" PILOT_ORGANIZER_FORM="perseroan terbatas (contoh)" \
+      PILOT_ORGANIZER_ADDRESS="Jalan Contoh 1, Jakarta" PILOT_SUPPORT_CONTACT="dukungan@contoh.invalid" \
+      PILOT_PRIVACY_CONTACT="privasi@contoh.invalid" PILOT_TRIAL_DAYS=14 PILOT_FEE="tidak ada (contoh)" \
+      PILOT_DISPUTE_VENUE="Pengadilan Negeri Contoh" PILOT_EVIDENCE_RETENTION="5 tahun (contoh)"
+    unset PILOT_OPEN_PARTS PILOT_LICENSE_REFERENCE
+  elif [ -f .env.pilot ]; then
+    # Dibaca sebagai teks, bukan dijalankan. Yang sudah ada di lingkungan tidak diganti.
+    while IFS='=' read -r key value; do
+      value=${value#\"} value=${value%\"}
+      [[ $key =~ ^PILOT_[A-Z_]+$ ]] && [ -z "${!key:-}" ] && export "$key=$value"
+    done < <(grep -E '^PILOT_[A-Z_]+=.' .env.pilot || true)
+  fi
+  needed=(PILOT_OWNER_NAME PILOT_OWNER_WHATSAPP PILOT_LICENSE_PUBLIC_KEY PILOT_ORGANIZER_NAME PILOT_ORGANIZER_FORM
+    PILOT_ORGANIZER_ADDRESS PILOT_SUPPORT_CONTACT PILOT_PRIVACY_CONTACT PILOT_TRIAL_DAYS PILOT_FEE
+    PILOT_DISPUTE_VENUE PILOT_EVIDENCE_RETENTION)
+else
+  name=COSMUS id=id.cosmus.desktop file=COSMUS rights=$macos/sso.entitlements
+  needed=(COSMUS_SSO_ISSUER COSMUS_SSO_CLIENT_ID)
+fi
+missing=()
+for key in "${needed[@]}"; do [ -n "${!key:-}" ] || missing+=("$key"); done
+
+if [ -n "$is_final" ]; then
+  [ ${#missing[@]} -eq 0 ] || fail "belum diisi: ${missing[*]}"
+  identity=${COSMUS_SIGN_IDENTITY:-}
+  security find-identity -v -p codesigning | grep -F "$identity" | grep -q '"Developer ID Application' ||
+    fail "COSMUS_SIGN_IDENTITY harus menunjuk sertifikat Developer ID Application"
+  if [ -n "${NOTARY_PROFILE:-}" ]; then
+    notary=(--keychain-profile "$NOTARY_PROFILE")
+  elif [ -n "${NOTARY_KEY:-}" ] && [ -n "${NOTARY_KEY_ID:-}" ] && [ -n "${NOTARY_ISSUER:-}" ]; then
+    notary=(--key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER")
+  else
+    fail "kredensial notarisasi belum diisi"
+  fi
+  # Naskah legal di bawah versi 1.0 belum ditinjau penasihat hukum.
+  if [ "$profile" = uji-coba ]; then
+    grep -qE 'LEGAL_VERSION: &str = "[1-9]' crates/app_core/src/pilot/config.rs || fail "naskah legalnya masih draf"
+  fi
+  package=$file-$version-macos-arm64
+else
+  identity=-
+  package=$file-$version-INTERNAL${is_sample:+-CONTOH}-macos-arm64
+fi
+
+out=$PWD/rilis/$package
+app=$out/$name.app
+rm -rf "$out"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+
+step "Runtime model"
+scripts/runtime.sh
+runtime=$app/Contents/Resources/runtime
+cp -R runtime/macos-arm64 "$runtime"
+xattr -cr "$runtime"
+if [ -n "$is_final" ]; then
+  # Notarisasi menuntut setiap kode di dalam bundel ditandatangani pihak yang sama.
+  for code in "$runtime"/*.dylib "$runtime/llama-server"; do
+    codesign --force --options runtime --timestamp --sign "$identity" "$code"
+  done
+  COSMUS_SIGNED_RUNTIME=$(cd "$runtime" && shasum -a 256 -- *)
+  export COSMUS_SIGNED_RUNTIME
+fi
+
+step "Kompilasi"
+flags=(--locked --release -p cosmus-desktop)
+if xcrun metal --version >/dev/null 2>&1; then
+  flags+=(--no-default-features)
+  shader="dikompilasi di paket"
+else
+  [ -z "$is_final" ] || fail "Metal Toolchain belum terpasang: xcodebuild -downloadComponent MetalToolchain"
+  shader="dikompilasi saat aplikasi dibuka"
+fi
+[ ${#features[@]} -eq 0 ] || flags+=(--features "${features[*]}")
+# Pesan galat menyimpan jalur berkas sumbernya, dan jalur itu memuat nama pengguna Mac ini.
+maps=("$HOME=~" "$PWD=cosmus")
+rust=$(printf -- '--remap-path-prefix=%s\x1f' "${maps[@]}")
+export CARGO_ENCODED_RUSTFLAGS=${rust%$'\x1f'}
+# OpenSSL menanam baris perintah compiler-nya, jadi pilihan ini lewat variabel clang dan bukan CFLAGS. `#` membuatnya
+# diam.
+CCC_OVERRIDE_OPTIONS="# $(printf -- '+-ffile-prefix-map=%s ' "${maps[@]}")"
+# Tanpa ini pustaka C dikompilasi untuk versi macOS di Mac perakit, dan aplikasinya bisa gagal dibuka di versi lama.
+MACOSX_DEPLOYMENT_TARGET=$(plutil -extract LSMinimumSystemVersion raw "$macos/rilis.plist")
+export CCC_OVERRIDE_OPTIONS MACOSX_DEPLOYMENT_TARGET
+cargo build "${flags[@]}"
+target=${CARGO_TARGET_DIR:-$PWD/target}
+newest() { awk '$1 == "minos" { print $2 }' | sort -uV | tail -1; }
+for built in "$(otool -l "$target/release/cosmus" | newest)" \
+  "$(find "$target/release/build" -name '*.a' -exec otool -l {} + 2>/dev/null | newest)" \
+  "$(find "$runtime" -type f -exec otool -l {} + 2>/dev/null | newest)"; do
+  [ "$(printf '%s\n' "$built" "$MACOSX_DEPLOYMENT_TARGET" | sort -V | tail -1)" = "$MACOSX_DEPLOYMENT_TARGET" ] ||
+    fail "ada kode untuk macOS $built, padahal paketnya untuk $MACOSX_DEPLOYMENT_TARGET. Hapus $target/release, lalu ulangi"
+done
+cp "$target/release/cosmus" "$app/Contents/MacOS/cosmus"
+
+step "Bundel"
+sed -e "s/@ID@/$id/" -e "s/@NAMA@/$name/" -e "s/@VERSI@/$version/" -e "s/@BUILD@/$build/" \
+  "$macos/rilis.plist" >"$app/Contents/Info.plist"
+if [ "$profile" = sso ]; then
+  for key in NSCalendarsFullAccessUsageDescription NSRemindersFullAccessUsageDescription; do
+    plutil -insert "$key" -string "$(plutil -extract "$key" raw "$macos/Info.plist")" "$app/Contents/Info.plist"
+  done
+fi
+plutil -lint -s "$app/Contents/Info.plist"
+cp assets/app/cosmus.icns "$app/Contents/Resources/cosmus.icns"
+python3 -I scripts/lisensi.py --target aarch64-apple-darwin ${features[@]+--features "${features[*]}"} \
+  >"$app/Contents/Resources/LISENSI-PIHAK-KETIGA.txt"
+
+# Nilai yang tidak boleh ada di paket: rujukan lisensi pemilik produk dan alamat kunci penerbit.
+for key in PILOT_LICENSE_REFERENCE COSMUS_ISSUER_KEY_FILE; do
+  value=${!key:-}
+  [ -n "$value" ] || value=$(sed -n "s/^$key=//p" .env.pilot 2>/dev/null | head -1 || true)
+  if [ -n "$value" ] && grep -rqaF "$value" "$app"; then fail "$key ikut tertanam di paket"; fi
+done
+
+if grep -qaF -e "$HOME" -e "$PWD" "$app/Contents/MacOS/cosmus"; then fail "jalur komputer ini tertanam di paket"; fi
+
+step "Tanda tangan"
+sign=(--force --options runtime --entitlements "$rights" --sign "$identity")
+[ -z "$is_final" ] || sign+=(--timestamp)
+codesign "${sign[@]}" "$app"
+codesign --verify --deep --strict "$app"
+
+step "Gambar disk"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+cp -Rc "$app" "$stage/"
+ln -s /Applications "$stage/Applications"
+dmg=$PWD/rilis/$package.dmg
+rm -f "$dmg"
+hdiutil create -quiet -volname "$name" -srcfolder "$stage" -format ULMO "$dmg"
+
+if [ -n "$is_final" ]; then
+  codesign --force --timestamp --sign "$identity" "$dmg"
+  step "Notarisasi"
+  xcrun notarytool submit "$dmg" "${notary[@]}" --wait
+  xcrun stapler staple "$dmg"
+  xcrun stapler staple "$app"
+  spctl --assess --type open --context context:primary-signature "$dmg"
+  spctl --assess --type execute "$app"
+  notarized=ya signing="Developer ID"
+else
+  notarized=tidak signing="ad-hoc"
+fi
+rm -rf "$out"
+
+(cd rilis && shasum -a 256 "$package.dmg" >"$package.dmg.sha256")
+{
+  echo "Paket: $package.dmg"
+  echo "Profil: $profile"
+  echo "Versi: $version ($build)"
+  echo "Kode sumber: $(git rev-parse --short HEAD 2>/dev/null || echo "tanpa git")"
+  echo "Tanda tangan: $signing, hardened runtime"
+  echo "Notarisasi: $notarized"
+  echo "Shader: $shader"
+  echo "Konfigurasi yang belum diisi: ${missing[*]:-tidak ada}"
+  echo "SHA-256: $(cut -d' ' -f1 "rilis/$package.dmg.sha256")"
+} | tee "rilis/$package.txt"

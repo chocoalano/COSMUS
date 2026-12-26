@@ -1,0 +1,320 @@
+//! Boleh tidaknya sebuah tombol ditekan, dinilai dari namanya, tempatnya, dan tulisan di sekitarnya. Pembayaran,
+//! transfer, penghapusan, login, dan perubahan pengamanan dikerjakan orang sendiri. Lihat `docs/01-prd.md`.
+
+use cosmus_domain::latin_look;
+
+use crate::gates::Denied;
+
+/// Tombol yang artinya jelas tidak mengirim apa pun ke luar. Selain ini dianggap mengirim.
+const LOCAL: &[&str] =
+    &["batal", "cancel", "tutup", "close", "kembali", "back", "berikutnya", "next", "simpan", "save"];
+
+/// Hanya meninggalkan sebuah dialog, apa pun isinya.
+const WAY_OUT: &[&str] = &["batal", "cancel", "tutup", "close"];
+
+const PROHIBITED: &[&str] = &[
+    "bayar",
+    "membayar",
+    "pembayaran",
+    "beli",
+    "belanja",
+    "checkout",
+    "pay",
+    "payment",
+    "purchase",
+    "buy",
+    "order",
+    "pesan sekarang",
+    "subscribe",
+    "langganan",
+    "transfer",
+    "hapus",
+    "menghapus",
+    "delete",
+    "erase",
+    "remove",
+    "uninstall",
+    "discard",
+    "jangan simpan",
+    "don't save",
+    "format",
+    "reset",
+    "kosongkan",
+    "empty trash",
+    "destroy",
+    "buang",
+    "masuk",
+    "sign in",
+    "log in",
+    "login",
+    "izinkan",
+    "allow",
+    "authorize",
+    "password",
+    "kata sandi",
+];
+
+/// Nama dokumen dan daftar yang memuat kata di atas tanpa melakukannya. Harus cocok dengan seluruh namanya.
+const RECORDS: &[&str] = &[
+    "sales order",
+    "purchase order",
+    "work order",
+    "delivery order",
+    "service order",
+    "barang masuk",
+    "stok masuk",
+    "surat masuk",
+    "kotak masuk",
+    "pesan masuk",
+    "email masuk",
+    "faktur masuk",
+    "dokumen masuk",
+    "kas masuk",
+    "format tanggal",
+    "format angka",
+    "format teks",
+    "format sel",
+    "format paragraf",
+    "format cells",
+    "format text",
+    "reset filter",
+    "reset pencarian",
+    "reset zoom",
+];
+
+/// Membuka atau menulis dokumennya. "Buat transfer" tidak ikut, karena itu sudah memulai transfernya.
+const OPENS: &[&str] =
+    &["buka", "lihat", "buat", "tambah", "cari", "pilih", "open", "view", "new", "create", "add", "search"];
+
+/// Yang hanya menampilkan catatan, sehingga kata seperti "transfer" sesudah atau sebelumnya adalah kata benda.
+const LISTS: &[&str] =
+    &["daftar", "riwayat", "laporan", "status", "detail", "rincian", "list", "history", "report", "details"];
+const LISTED: &[&str] = &["transfer", "pembayaran", "payment", "order", "belanja", "purchase", "langganan"];
+
+/// Nama yang tidak menyebutkan apa pun yang akan dilakukannya.
+const GENERAL: &[&str] = &[
+    "ok",
+    "oke",
+    "okay",
+    "ya",
+    "yes",
+    "lanjut",
+    "lanjutkan",
+    "continue",
+    "proceed",
+    "konfirmasi",
+    "confirm",
+    "setuju",
+    "setujui",
+    "agree",
+    "accept",
+    "terima",
+    "submit",
+    "ajukan",
+    "proses",
+    "process",
+    "selesai",
+    "selesaikan",
+    "done",
+    "finish",
+    "terapkan",
+    "apply",
+    "jalankan",
+    "run",
+    "mulai",
+    "start",
+];
+const SENDS: &[&str] = &["kirim", "send"];
+
+/// Kata di sebuah pertanyaan yang jawabannya hanya boleh dari orang. Kata seperti "masuk" dan "order" terlalu umum di
+/// kalimat, jadi tidak ikut.
+const HARM: &[&str] = &[
+    "hapus",
+    "menghapus",
+    "dihapus",
+    "terhapus",
+    "penghapusan",
+    "delete",
+    "deletes",
+    "deleted",
+    "deleting",
+    "erase",
+    "erased",
+    "remove",
+    "removed",
+    "uninstall",
+    "kosongkan",
+    "mengosongkan",
+    "dikosongkan",
+    "buang",
+    "dibuang",
+    "destroy",
+    "discard",
+    "discarded",
+    "permanen",
+    "permanently",
+    "cannot be undone",
+    "can't be undone",
+    "cannot undo",
+    "can't undo",
+    "tidak bisa dibatalkan",
+    "tidak dapat dibatalkan",
+    "tidak bisa dikembalikan",
+    "tidak dapat dikembalikan",
+    "tidak bisa diurungkan",
+    "tidak dapat diurungkan",
+    "bayar",
+    "membayar",
+    "dibayar",
+    "pembayaran",
+    "pay",
+    "payment",
+    "purchase",
+    "buy",
+    "beli",
+    "membeli",
+    "pembelian",
+    "checkout",
+    "berlangganan",
+    "subscribe",
+    "transfer",
+    "mentransfer",
+    "ditransfer",
+    "password",
+    "kata sandi",
+    "sign in",
+    "log in",
+    "login",
+    "izinkan",
+    "mengizinkan",
+    "allow",
+    "authorize",
+    "reset",
+    "format",
+];
+
+/// Nama kolom di formulir uang. Harus menjadi seluruh tulisannya, supaya pesan yang menyebutnya tidak ikut.
+const MONEY_FORM: &[&str] = &[
+    "nominal",
+    "amount",
+    "jumlah transfer",
+    "nominal transfer",
+    "transfer",
+    "transfer ke",
+    "rekening tujuan",
+    "rekening penerima",
+    "nomor rekening",
+    "no rekening",
+    "account number",
+    "saldo",
+    "total bayar",
+    "total pembayaran",
+];
+
+/// Tempat sebuah tombol menurut aplikasinya sendiri.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Frame {
+    Window,
+    /// Dialog, lembar, atau popover. Tombolnya menjawab sebuah pertanyaan.
+    Dialog,
+    /// Aplikasinya tidak menyebutkan. Bisa jadi dialog yang digambarnya sendiri.
+    Unsure,
+}
+
+/// Yang ada di sekitar sebuah tombol. Hanya dinilai, tidak pernah disimpan.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Around {
+    pub frame: Frame,
+    pub texts: Vec<String>,
+}
+
+/// Tulisannya milik aplikasi lain, jadi tidak ikut tercetak.
+impl std::fmt::Debug for Around {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Around")
+            .field("frame", &self.frame)
+            .field("texts", &self.texts.len())
+            .finish()
+    }
+}
+
+/// Menolak tombol yang dampaknya terlarang atau tidak bisa ditentukan. `around` kosong bila sekitarnya tidak terbaca.
+pub fn judge_press(label: Option<&str>, around: Option<&Around>) -> Result<(), Denied> {
+    let name = plain(label.unwrap_or_default());
+    if is_prohibited(label.unwrap_or_default()) {
+        return Err(Denied::Prohibited);
+    }
+    if is_one_of(&name, WAY_OUT) {
+        return Ok(());
+    }
+    let around = around.filter(|_| !name.is_empty()).ok_or(Denied::ImpactUnknown)?;
+    let texts: Vec<_> = around.texts.iter().map(|text| plain(text)).filter(|text| !text.is_empty()).collect();
+    let is_general = is_one_of(&name, GENERAL);
+    let is_answer = around.frame != Frame::Window;
+    if (is_answer || is_general) && texts.iter().any(|text| has_any(text, HARM)) {
+        return Err(Denied::ProhibitedHere);
+    }
+    if (is_general || is_one_of(&name, SENDS)) && texts.iter().any(|text| is_one_of(text, MONEY_FORM)) {
+        return Err(Denied::ProhibitedHere);
+    }
+    let needs_words = is_general || around.frame == Frame::Dialog;
+    if needs_words && texts.is_empty() { Err(Denied::ImpactUnknown) } else { Ok(()) }
+}
+
+/// Artinya baru diketahui dari tulisan di seluruh jendelanya.
+pub fn needs_window(label: &str) -> bool {
+    let name = plain(label);
+    is_one_of(&name, GENERAL) || is_one_of(&name, SENDS)
+}
+
+pub fn stays_local(label: &str) -> bool {
+    LOCAL.contains(&words(label).as_str())
+}
+
+/// Tombol dengan nama seperti ini tidak pernah ditekan, apa pun persetujuannya.
+pub fn is_prohibited(label: &str) -> bool {
+    has_any(&plain(label), PROHIBITED) && !is_record(label)
+}
+
+fn is_record(label: &str) -> bool {
+    let words = words(label);
+    // Jumlah di belakangnya, seperti "Barang Masuk (12)".
+    let name = plain(words.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' '));
+    let without = |name: &str, words: &[&str]| {
+        let first = name.split_once(' ').filter(|(first, _)| is_one_of(first, words)).map(|(_, rest)| rest);
+        let last = || name.rsplit_once(' ').filter(|(_, last)| is_one_of(last, words)).map(|(rest, _)| rest);
+        first.or_else(last).map(ToOwned::to_owned)
+    };
+    let listed = without(&name, LISTS);
+    let opened = || name.split_once(' ').filter(|(first, _)| is_one_of(first, OPENS)).map(|(_, rest)| rest);
+    listed.as_ref().is_some_and(|name| is_one_of(name, LISTED) || is_one_of(name, RECORDS))
+        || is_one_of(opened().unwrap_or(&name), RECORDS)
+}
+
+fn is_one_of(name: &str, list: &[&str]) -> bool {
+    list.iter().any(|known| plain(known) == name)
+}
+
+fn has_any(text: &str, list: &[&str]) -> bool {
+    let text = format!(" {text} ");
+    list.iter().any(|word| text.contains(&format!(" {} ", plain(word))))
+}
+
+/// Dua tulisan yang bagi orang sama. Pembaca layar kadang tertukar antara huruf yang mirip.
+pub fn looks_same(one: &str, other: &str) -> bool {
+    plain(one) == plain(other)
+}
+
+/// Kata-kata sebuah label setelah huruf yang mirip disamakan dan karakter tak terlihat dibuang.
+pub fn plain(label: &str) -> String {
+    words(label).chars().filter_map(latin_look).collect()
+}
+
+/// Huruf kecil dipisah satu spasi, tanpa tanda baca seperti "…" di akhir label. Simbol lain dipertahankan supaya
+/// "Save & Send" tidak menyerupai label yang dikenal.
+pub fn words(label: &str) -> String {
+    let split =
+        |c: char| c.is_whitespace() || matches!(c, '.' | '…' | ':' | '!' | '?' | ',' | '(' | ')' | '-' | '/');
+    label.to_lowercase().split(split).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
+}

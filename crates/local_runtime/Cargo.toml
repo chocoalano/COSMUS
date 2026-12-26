@@ -1,0 +1,36 @@
+[package]
+name = "cosmus-local-runtime"
+description = "Lifecycle runtime GGUF di dalam sandbox."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[test]]
+name = "sandbox_macos"
+harness = false
+
+[[test]]
+name = "penjaga_macos"
+harness = false
+
+[dependencies]
+cosmus-domain.workspace = true
+getrandom.workspace = true
+secrecy.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+cosmus-platform-bridge.workspace = true
+proptest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
+

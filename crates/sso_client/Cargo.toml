@@ -1,0 +1,39 @@
+[package]
+name = "cosmus-sso-client"
+description = "Login SSO-AUTH lewat browser sistem dan callback loopback."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Sesi dari lisensi uji coba, tanpa ESAS. Tidak pernah aktif di build SSO, lihat docs/12-pilot-macos.md.
+pilot = []
+
+[dependencies]
+base64.workspace = true
+chrono.workspace = true
+cosmus-domain.workspace = true
+cosmus-egress.workspace = true
+cosmus-presence.workspace = true
+cosmus-secure-store.workspace = true
+cosmus-storage-sqlite.workspace = true
+getrandom.workspace = true
+http.workspace = true
+openidconnect.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+cosmus-presence = { workspace = true, features = ["test-support"] }
+sha2.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

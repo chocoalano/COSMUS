@@ -1,0 +1,5 @@
+error[E0451]: field `scope` of struct `EgressPermit` is private
+ --> tests/tipe/kirim_dibuat_sendiri.rs:4:28
+  |
+4 |     let _ = EgressPermit { scope: EgressScope { run_id: String::new(), digest: [0; 32] } };
+  |                            ^^^^^ private field

@@ -1,0 +1,26 @@
+; Sandbox runtime GGUF di macOS. Semua yang tidak disebut di sini ditolak.
+(version 1)
+(deny default)
+
+(allow process-exec (literal (param "BINARY")))
+(deny process-fork)
+
+(allow file-read*
+  (literal "/")
+  (literal (param "MODEL"))
+  (subpath (param "RUNTIME"))
+  (subpath "/System/Library")
+  (subpath "/System/Volumes/Preboot/Cryptexes")
+  (subpath "/usr/lib")
+  (literal "/dev/null")
+  (literal "/dev/random")
+  (literal "/dev/urandom"))
+(allow file-write-data (literal "/dev/null"))
+; Kunci sekali pakai datang lewat pipa ini. Setelah dibaca, pipanya sudah ditutup di sisi pengirim.
+(allow file-read-data (literal "/dev/fd/0"))
+(allow sysctl-read)
+
+; Tidak ada jaringan IP, masuk maupun keluar. Satu-satunya pintu adalah Unix socket milik COSMUS.
+(allow file-write-create file-write-unlink (literal (param "SOCKET")))
+(allow network-bind (local unix-socket (path-literal (param "SOCKET"))))
+(allow network-inbound (local unix-socket (path-literal (param "SOCKET"))))

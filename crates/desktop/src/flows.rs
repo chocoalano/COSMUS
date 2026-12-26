@@ -1,0 +1,1346 @@
+//! Halaman Workflow: penghentian, aplikasi yang diizinkan, langkah, dan run-nya. Tidak ada yang dijalankan dari sini.
+//! Persetujuannya ada di `consent.rs`, dan penyusunannya di `builder.rs`.
+
+use std::{borrow::Cow, sync::Arc};
+
+use cosmus_app_core::{
+    AppError, AppGrant, AppService, Board, Change, Confirmation, Definition, Flow, FoundApp, OpenedWorkspace,
+    Part, PlanRequest, Standing, StepDraft, Workflow, WorkflowVersion,
+    automation::{ActionKey, Author, FlowStatus, LABEL_CHARS, StepStatus, VALUE_CHARS, WorkflowState},
+    new_id,
+    rules::Ability,
+    spelled, standing,
+};
+use cosmus_presence::{Act, Purpose};
+use gpui::{AnyElement, Context, Div, Entity, Role, SharedString, Stateful, Window, div, prelude::*, px};
+
+use crate::{
+    builder::Builder,
+    consent::{Consent, is_waiting, told},
+    feed::{Feed, Snapshot},
+    safekeeping::{Said, confirm, said},
+    schedules::Planning,
+    shell::{FarStop, Goal, Page, Shell},
+    text::{self, Notice, Tone},
+    text_field::{Kind, TextField},
+    theme,
+    widgets::{
+        self, Look, button, chip, choice_row, columns, fact, line, muted, notice, panel, passage, section,
+        title,
+    },
+};
+
+const RELEASE: &str = "mengizinkan otomasi berjalan lagi";
+const GOAL_CHARS: usize = 1_000;
+/// Paling banyak satu pertanyaan untuk tiap langkah.
+const ANSWERS: [&str; 20] = [
+    "jawaban-1",
+    "jawaban-2",
+    "jawaban-3",
+    "jawaban-4",
+    "jawaban-5",
+    "jawaban-6",
+    "jawaban-7",
+    "jawaban-8",
+    "jawaban-9",
+    "jawaban-10",
+    "jawaban-11",
+    "jawaban-12",
+    "jawaban-13",
+    "jawaban-14",
+    "jawaban-15",
+    "jawaban-16",
+    "jawaban-17",
+    "jawaban-18",
+    "jawaban-19",
+    "jawaban-20",
+];
+
+/// Yang tampil di kanan.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) enum Shown {
+    #[default]
+    Guide,
+    Found(Vec<FoundApp>),
+    App(String),
+    Workflow(String),
+    Schedule(String),
+    Flow(String),
+}
+
+/// Bagian Workflow dari meja kerja.
+pub(crate) struct FlowDesk {
+    shown: Shown,
+    /// Aksi yang dipilih untuk aplikasi yang tampil.
+    allowed: Vec<ActionKey>,
+    name: Entity<TextField>,
+    is_naming: bool,
+    pub builder: Option<Builder>,
+    pub planning: Option<Planning>,
+    /// Jawaban untuk pertanyaan versi yang aktif, dengan pertanyaannya.
+    answers: Vec<(String, Entity<TextField>)>,
+    pub consent: Option<Consent>,
+    /// Tujuan yang rencananya akan disusun model.
+    goal: Entity<TextField>,
+}
+
+impl FlowDesk {
+    pub fn new(cx: &mut Context<Shell>) -> Self {
+        let name = "Nama workflow";
+        let goal = "Tujuan";
+        let example = "Misalnya: isi judul dengan Laporan akhir, lalu simpan";
+        Self {
+            shown: Shown::Guide,
+            allowed: Vec::new(),
+            name: cx.new(|cx| TextField::new("nama-workflow", Kind::Text, name, name, LABEL_CHARS, cx)),
+            is_naming: false,
+            builder: None,
+            planning: None,
+            answers: Vec::new(),
+            consent: None,
+            goal: cx.new(|cx| TextField::new("tujuan", Kind::Lines, goal, example, GOAL_CHARS, cx).rows(3)),
+        }
+    }
+
+    /// Yang sudah ditulis sebagai jawaban, menurut urutan pertanyaannya.
+    pub fn answered(&self, cx: &gpui::App) -> Vec<String> {
+        self.answers.iter().map(|(_, field)| field.read(cx).text().to_owned()).collect()
+    }
+
+    /// Yang tidak ikut saat layarnya ditinggalkan. Langkah dan jadwal yang sedang ditulis tetap ada.
+    pub fn leave(&mut self) {
+        self.consent = None;
+        if matches!(self.shown, Shown::Found(_)) {
+            self.shown = Shown::Guide;
+        }
+    }
+}
+
+// Penghentian
+
+impl Shell {
+    pub(crate) fn stop_automation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Pintasannya tetap terdaftar di profil yang menahan otomasi, padahal tidak ada yang bisa dihentikan.
+        if !self.offers(Part::Apps) {
+            return;
+        }
+        // Langsung di sini, tanpa menunggu pekerjaan lain selesai.
+        let stopped = self.feed.app.stop_automation();
+        self.feed.refresh();
+        let latest = self.feed.latest();
+        self.show(latest, window, cx);
+        if stopped.is_err() {
+            self.notice = Some(Notice::new(
+                Tone::Attention,
+                "Otomasi sudah berhenti, tetapi catatannya belum bisa disimpan. Periksa sisa ruang disk.",
+            ));
+        }
+    }
+
+    fn release_automation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.needs_pin() {
+            self.open_browser(Goal::Release, window, cx);
+            return;
+        }
+        let work = |feed: &Feed| release(feed, confirm(feed, Purpose::ReleaseStop, RELEASE)?);
+        self.run("Menunggu verifikasi…", work, |shell, result, _, _| shell.notice = said(result), window, cx);
+    }
+
+    fn request_permission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let work = |app: &AppService| app.request_automation_permission();
+        self.act("Meminta izin…", work, |_, (), _, _| {}, window, cx);
+    }
+
+    fn request_screen_permission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let work = |app: &AppService| app.request_screen_permission();
+        self.act("Meminta izin…", work, |_, (), _, _| {}, window, cx);
+    }
+}
+
+pub(crate) fn release(feed: &Feed, proof: Confirmation) -> Said {
+    feed.app.release_automation(proof).map_err(|error| text::app_error(&error))?;
+    Ok(Notice::new(Tone::Good, "Otomasi boleh berjalan. Run yang dihentikan tidak dilanjutkan."))
+}
+
+// Aplikasi
+
+/// Izin yang akan diberikan pada satu aplikasi.
+#[derive(Clone)]
+pub(crate) struct NewGrant {
+    id: String,
+    version: u32,
+    name: String,
+    allowed: Vec<ActionKey>,
+}
+
+impl NewGrant {
+    pub fn act(&self) -> Act {
+        Act::on(Purpose::GrantTarget, &self.id)
+    }
+}
+
+/// Hanya dipanggil dari thread yang boleh memblokir.
+pub(crate) fn grant(feed: &Feed, new: &NewGrant, proof: Confirmation) -> Said {
+    let enabling = feed.app.enable_target(&new.id, new.version, &new.allowed, proof);
+    tokio::runtime::Handle::current().block_on(enabling).map_err(|error| text::app_error(&error))?;
+    let text = format!("{} diizinkan. Setiap run tetap menunggu persetujuan Anda.", spelled(&new.name));
+    Ok(Notice::new(Tone::Good, text))
+}
+
+/// Yang boleh dipilih untuk sebuah aplikasi.
+fn offered(grant: &AppGrant) -> &'static [ActionKey] {
+    match standing(&grant.app, false) {
+        Standing::Allowed => ActionKey::PLANNABLE,
+        Standing::ReadOnly => ActionKey::READING,
+        Standing::Blocked => &[],
+    }
+}
+
+impl Shell {
+    pub(crate) fn change_flows(&mut self, change: impl FnOnce(&mut FlowDesk), cx: &mut Context<Self>) {
+        if let Some(desk) = &mut self.desk {
+            change(&mut desk.flows);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn show_in_workflows(&mut self, shown: Shown, cx: &mut Context<Self>) {
+        self.notice = None;
+        if let Some(desk) = &mut self.desk {
+            desk.asking = None;
+        }
+        self.change_flows(
+            |flows| {
+                flows.is_naming = false;
+                flows.shown = shown;
+            },
+            cx,
+        );
+    }
+
+    fn find_apps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let work = async |feed: Arc<Feed>| feed.app.running_apps().await;
+        let then = |shell: &mut Self, found: Result<_, AppError>, _: &mut Window, cx: &mut Context<Self>| {
+            match found {
+                Ok(found) => shell.show_in_workflows(Shown::Found(found), cx),
+                Err(error) => shell.note(&error),
+            }
+        };
+        self.run_async("Mencari aplikasi…", work, then, window, cx);
+    }
+
+    fn register_app(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let work = async move |feed: Arc<Feed>| feed.app.register_app(&id).await;
+        let then =
+            |shell: &mut Self, id: Result<_, AppError>, _: &mut Window, cx: &mut Context<Self>| match id {
+                Ok(id) => shell.show_app(id, cx),
+                Err(error) => shell.note(&error),
+            };
+        self.run_async("Mendaftarkan…", work, then, window, cx);
+    }
+
+    fn target(&self, id: &str) -> Option<&AppGrant> {
+        self.board()?.targets.iter().find(|target| target.id == id)
+    }
+
+    fn show_app(&mut self, id: String, cx: &mut Context<Self>) {
+        let known = self.target(&id).map(|target| target.allowed.clone()).filter(|known| !known.is_empty());
+        self.show_in_workflows(Shown::App(id), cx);
+        // Membaca saja sudah cukup untuk mulai. Sisanya dipilih sendiri.
+        self.change_flows(|flows| flows.allowed = known.unwrap_or_else(|| vec![ActionKey::Read]), cx);
+    }
+
+    fn toggle_action(&mut self, key: ActionKey, cx: &mut Context<Self>) {
+        self.change_flows(
+            |flows| {
+                let is_chosen = |known: &ActionKey| (*known == key) != flows.allowed.contains(known);
+                flows.allowed = ActionKey::PLANNABLE.iter().copied().filter(is_chosen).collect();
+            },
+            cx,
+        );
+    }
+
+    fn permit_app(&mut self, target: &AppGrant, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(allowed) = self.desk.as_ref().map(|desk| desk.flows.allowed.clone()) else { return };
+        if allowed.is_empty() {
+            self.notice = Some(Notice::new(Tone::Attention, "Pilih paling sedikit satu aksi."));
+            cx.notify();
+            return;
+        }
+        let new =
+            NewGrant { id: target.id.clone(), version: target.version, name: target.name.clone(), allowed };
+        if self.needs_pin() {
+            self.open_browser(Goal::Grant(new), window, cx);
+            return;
+        }
+        let work = move |feed: &Feed| {
+            let proof = confirm(feed, new.act(), "mengizinkan COSMUS mengendalikan satu aplikasi")?;
+            grant(feed, &new, proof)
+        };
+        self.run("Menunggu verifikasi…", work, |shell, result, _, _| shell.notice = said(result), window, cx);
+    }
+
+    fn forbid_app(&mut self, target: &AppGrant, window: &mut Window, cx: &mut Context<Self>) {
+        let (id, version) = (target.id.clone(), target.version);
+        let work = move |app: &AppService| app.disable_target(&id, version);
+        self.act("Mencabut izin…", work, |_, (), _, _| {}, window, cx);
+    }
+}
+
+// Rencana dari model
+
+impl Shell {
+    /// Proyek yang sedang dilihat, atau yang pertama.
+    fn current_project(&self) -> Option<String> {
+        let board = self.board()?;
+        board.view.project_id.clone().or_else(|| Some(board.projects.first()?.id.clone()))
+    }
+
+    /// Membaca aplikasinya sekali dan menyiapkan tugas. Model baru dipanggil saat tugasnya dijalankan.
+    fn plan_app(&mut self, target_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(goal) = self.desk.as_ref().map(|desk| desk.flows.goal.read(cx).text().to_owned()) else {
+            return;
+        };
+        if goal.trim().is_empty() {
+            self.notice = Some(Notice::new(Tone::Attention, "Tulis tujuannya dulu."));
+            cx.notify();
+            return;
+        }
+        let Some(project) = self.current_project() else { return };
+        let opened = self.snapshot().and_then(|snapshot| snapshot.opened.as_ref());
+        let agent = opened.and_then(|opened| opened.office.agents.iter().find(|agent| agent.is_active));
+        let agent = agent.map(|agent| agent.id.clone());
+        let (key, shown) = (new_id(), project.clone());
+        let work = async move |feed: Arc<Feed>| {
+            let request = PlanRequest {
+                target_id: &target_id,
+                project_id: &project,
+                agent_id: agent.as_deref(),
+                goal: &goal,
+            };
+            feed.app.plan_with_model(&request, &key).await
+        };
+        let then =
+            |shell: &mut Self, task: Result<_, AppError>, window: &mut Window, cx: &mut Context<Self>| {
+                match task {
+                    Ok(task) => {
+                        if let Some(desk) = &shell.desk {
+                            desk.flows.goal.update(cx, |field, cx| field.clear(window, cx));
+                        }
+                        shell.open_task(shown, task, window, cx);
+                    }
+                    Err(error) => shell.note(&error),
+                }
+            };
+        self.run_async("Membaca aplikasi…", work, then, window, cx);
+    }
+
+    /// Menyimpan jawaban model sebagai workflow yang belum aktif, lalu memperlihatkannya untuk ditinjau.
+    pub(crate) fn accept_plan(&mut self, run_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let work = move |app: &AppService| app.accept_plan(&run_id);
+        let then = |shell: &mut Self, id: String, window: &mut Window, cx: &mut Context<Self>| {
+            shell.open_workflow(id, window, cx);
+        };
+        self.act("Memeriksa usulan…", work, then, window, cx);
+    }
+
+    /// Dari halaman lain. Langkah yang sedang disusun tidak dibuang.
+    pub(crate) fn open_workflow(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn_to(Page::Workflows, window, cx);
+        self.show_workflow(id, window, cx);
+    }
+}
+
+// Workflow dan run
+
+fn read(version: Option<&WorkflowVersion>) -> Option<Definition> {
+    Definition::read(&version?.definition).ok()
+}
+
+/// Satu kolom untuk tiap pertanyaan versi yang aktif, diisi dengan `written` selama jumlahnya masih cocok.
+pub(crate) fn answers_for(
+    workflow: &Workflow,
+    written: &[String],
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> Vec<(String, Entity<TextField>)> {
+    let active = read(workflow.active.as_ref());
+    let asks: Vec<_> = active
+        .iter()
+        .flat_map(Definition::asks)
+        .map(|(_, question, is_long)| (question.to_owned(), is_long))
+        .collect();
+    let written = if written.len() == asks.len() { written } else { &[] };
+    let answers = ANSWERS.iter().zip(asks).enumerate().map(|(index, (id, (question, is_long)))| {
+        let label = SharedString::from(spelled(&question).into_owned());
+        let kind = if is_long { Kind::Lines } else { Kind::Text };
+        let rows = if is_long { 4 } else { 1 };
+        let field = cx.new(|cx| TextField::new(id, kind, label, "Jawaban", VALUE_CHARS, cx).rows(rows));
+        if let Some(text) = written.get(index) {
+            field.update(cx, |field, cx| field.set_text(text, window, cx));
+        }
+        (question, field)
+    });
+    answers.collect()
+}
+
+impl Shell {
+    pub(crate) fn find_workflow(&self, id: &str) -> Option<&Workflow> {
+        self.board()?.workflows.iter().find(|workflow| workflow.id == id)
+    }
+
+    pub(crate) fn show_workflow(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let workflow = self.find_workflow(&id).cloned();
+        let answers = workflow.map(|workflow| answers_for(&workflow, &[], window, cx)).unwrap_or_default();
+        self.show_in_workflows(Shown::Workflow(id), cx);
+        self.change_flows(|flows| flows.answers = answers, cx);
+    }
+
+    fn name_workflow(&mut self, cx: &mut Context<Self>) {
+        self.show_in_workflows(Shown::Guide, cx);
+        self.change_flows(|flows| flows.is_naming = true, cx);
+    }
+
+    fn create_workflow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(project), Some(desk)) = (self.current_project(), &self.desk) else { return };
+        let (name, key) = (desk.flows.name.read(cx).text().to_owned(), new_id());
+        let work = move |app: &AppService| app.create_workflow(&project, &name, &key);
+        let then = |shell: &mut Self, id: String, window: &mut Window, cx: &mut Context<Self>| {
+            if let Some(desk) = &shell.desk {
+                desk.flows.name.update(cx, |field, cx| field.clear(window, cx));
+            }
+            shell.show_workflow(id.clone(), window, cx);
+            shell.compose(&id, cx);
+        };
+        self.act("Membuat workflow…", work, then, window, cx);
+    }
+
+    /// Membuka penyusun dengan langkah versi terbaru.
+    fn compose(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(workflow) = self.find_workflow(id) else { return };
+        let steps = read(workflow.latest.as_ref()).map(|latest| latest.steps).unwrap_or_default();
+        let builder = Builder::new(workflow.id.clone(), workflow.version, steps, cx);
+        self.change_flows(|flows| flows.builder = Some(builder), cx);
+        self.scroll.to_top();
+    }
+
+    fn activate(&mut self, workflow: &Workflow, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(latest) = &workflow.latest else { return };
+        let (id, version, latest) = (workflow.id.clone(), workflow.version, latest.id.clone());
+        let shown = id.clone();
+        let then = |shell: &mut Self, (), window: &mut Window, cx: &mut Context<Self>| {
+            shell.show_workflow(shown, window, cx);
+        };
+        let work = move |app: &AppService| app.activate_workflow(&id, version, &latest);
+        self.act("Mengaktifkan…", work, then, window, cx);
+    }
+
+    fn archive_workflow(&mut self, workflow: &Workflow, window: &mut Window, cx: &mut Context<Self>) {
+        let (id, version) = (workflow.id.clone(), workflow.version);
+        if self.is_sure(&id, cx) {
+            let work = move |app: &AppService| app.set_workflow_state(&id, version, WorkflowState::Archived);
+            let then = |shell: &mut Self, (), _: &mut Window, cx: &mut Context<Self>| {
+                shell.show_in_workflows(Shown::Guide, cx);
+            };
+            self.act("Mengarsipkan…", work, then, window, cx);
+        }
+    }
+
+    /// Mengajukan run dari versi yang aktif. Belum ada yang dijalankan sampai rencananya disetujui.
+    fn request_flow(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(desk) = &self.desk else { return };
+        let answers = desk.flows.answered(cx);
+        if answers.iter().any(String::is_empty) {
+            self.notice = Some(Notice::new(Tone::Attention, "Jawab semua pertanyaannya dulu."));
+            cx.notify();
+            return;
+        }
+        let key = new_id();
+        let work = move |app: &AppService| app.request_flow(&id, &answers, &key);
+        self.act("Mengajukan…", work, Self::show_requested, window, cx);
+    }
+
+    fn repeat_flow(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let key = new_id();
+        let work = move |app: &AppService| app.repeat_flow(&id, &key);
+        self.act("Mengajukan…", work, Self::show_requested, window, cx);
+    }
+
+    /// Mengajukan langkah yang belum selesai dari run yang berhenti.
+    fn resume_flow(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let key = new_id();
+        let work = move |app: &AppService| app.resume_flow(&id, &key);
+        self.act("Mengajukan…", work, Self::show_requested, window, cx);
+    }
+
+    fn show_requested(&mut self, id: String, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_in_workflows(Shown::Flow(id), cx);
+    }
+
+    fn cancel_flow(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.act("Membatalkan…", move |app| app.cancel_flow(&id), |_, (), _, _| {}, window, cx);
+    }
+
+    fn resolve_flow(&mut self, id: String, happened: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let work = move |app: &AppService| app.resolve_flow(&id, happened);
+        self.act("Menyimpan…", work, |_, (), _, _| {}, window, cx);
+    }
+}
+
+// Gambar
+
+impl Shell {
+    pub(crate) fn workflows_page(
+        &self,
+        snapshot: &Snapshot,
+        opened: &OpenedWorkspace,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (Some(desk), board) = (&self.desk, &*opened.board) else {
+            return self.scroll.body().into_any_element();
+        };
+        let flows = &desk.flows;
+        if let Some(consent) = &flows.consent {
+            return theme::solidly(|| self.consent_page(consent, cx));
+        }
+        let runs_apps = self.offers(Part::Apps);
+        let head = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(280.))
+                    .child(title("judul", if runs_apps { "Workflow dan jadwal" } else { "Jadwal" })),
+            )
+            .child(button(
+                "ke-tugas",
+                "Kembali ke Tugas",
+                Look::Secondary,
+                true,
+                cx.listener(|shell, _, window, cx| shell.turn_to(Page::Tasks, window, cx)),
+            ));
+        let main = match (&flows.builder, &flows.shown) {
+            (Some(builder), _) => self.builder_panel(builder, board, cx),
+            _ if let Some(planning) = &flows.planning => self.planning_panel(planning, board, cx),
+            (None, Shown::Found(found)) => self.found_panel(found, board, cx),
+            (None, Shown::App(id)) => match board.targets.iter().find(|target| target.id == *id) {
+                Some(target) => self.app_panel(flows, board, target, cx),
+                None => guide(self.far_stop, runs_apps),
+            },
+            (None, Shown::Workflow(id)) => match board.workflows.iter().find(|known| known.id == *id) {
+                Some(workflow) => self.workflow_panel(flows, board, workflow, cx),
+                None => guide(self.far_stop, runs_apps),
+            },
+            (None, Shown::Schedule(id)) => match board.schedules.iter().find(|known| known.id == *id) {
+                Some(schedule) => self.schedule_panel(schedule, board, cx),
+                None => guide(self.far_stop, runs_apps),
+            },
+            (None, Shown::Flow(id)) => match board.flows.iter().find(|flow| flow.id == *id) {
+                Some(flow) => self.flow_panel(board, flow, cx),
+                None => guide(self.far_stop, runs_apps),
+            },
+            (None, Shown::Guide) => guide(self.far_stop, runs_apps),
+        };
+        self.scroll
+            .body()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(head)
+            .when(runs_apps && snapshot.automation.is_stopped, |page| page.child(self.stopped_panel(cx)))
+            .when(runs_apps && !snapshot.automation.has_permission, |page| {
+                page.child(self.permission_panel(cx))
+            })
+            .when(runs_apps && !snapshot.automation.can_see_screen && needs_screen(board), |page| {
+                page.child(self.screen_permission_panel(cx))
+            })
+            .child(columns(self.width, self.workflows_side(flows, board, cx), main))
+            .into_any_element()
+    }
+
+    fn stopped_panel(&self, cx: &mut Context<Self>) -> Div {
+        let row = panel().px_4().py_3().flex().flex_wrap().items_center().gap_3().child(
+            div().flex_1().min_w(px(280.)).child(line(
+                "berhenti",
+                "Otomasi dihentikan. Selama berhenti, tidak ada run yang bisa diajukan atau disetujui. COSMUS selalu \
+                 mulai dalam keadaan ini, dan kembali ke sini setiap kali terkunci.",
+            )),
+        );
+        if !self.may(Ability::ReleaseStop) {
+            return row;
+        }
+        row.child(button(
+            "lepas-otomasi",
+            self.busy.unwrap_or("Izinkan berjalan"),
+            Look::Secondary,
+            self.busy.is_none(),
+            cx.listener(|shell, _, window, cx| shell.release_automation(window, cx)),
+        ))
+    }
+
+    fn screen_permission_panel(&self, cx: &mut Context<Self>) -> Div {
+        let text = "COSMUS belum mendapat izin Perekaman Layar, jadi aplikasi yang tidak menyebutkan kontrolnya belum \
+                    bisa dibaca. Berikan di Pengaturan Sistem, bagian Privasi & Keamanan, lalu Perekaman Layar. macOS \
+                    bisa meminta COSMUS dibuka ulang sesudahnya.";
+        let request = button(
+            "minta-izin-layar",
+            "Minta izin",
+            Look::Secondary,
+            self.busy.is_none(),
+            cx.listener(|shell, _, window, cx| shell.request_screen_permission(window, cx)),
+        );
+        panel()
+            .px_4()
+            .py_3()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .child(div().flex_1().min_w(px(280.)).child(line("tanpa-izin-layar", text)))
+            .when(self.may(Ability::Automate), |row| row.child(request))
+    }
+
+    fn permission_panel(&self, cx: &mut Context<Self>) -> Div {
+        let text = "COSMUS belum mendapat izin Aksesibilitas, jadi tidak bisa membaca atau mengisi aplikasi lain. \
+                    Berikan di Pengaturan Sistem, bagian Privasi & Keamanan, lalu Aksesibilitas. Izin ini bisa \
+                    dicabut di sana kapan saja.";
+        let row = panel().px_4().py_3().flex().flex_wrap().items_center().gap_3();
+        let row = row.child(div().flex_1().min_w(px(280.)).child(line("tanpa-izin", text)));
+        if !self.may(Ability::Automate) {
+            return row;
+        }
+        row.child(button(
+            "minta-izin",
+            "Minta izin",
+            Look::Secondary,
+            self.busy.is_none(),
+            cx.listener(|shell, _, window, cx| shell.request_permission(window, cx)),
+        ))
+    }
+
+    fn workflows_side(&self, flows: &FlowDesk, board: &Board, cx: &mut Context<Self>) -> Div {
+        // Selama ada yang disusun, pindah pilihan akan membuang yang sudah ditulis.
+        let is_ready = self.busy.is_none() && flows.builder.is_none() && flows.planning.is_none();
+        if !self.offers(Part::Apps) {
+            return self.schedule_list(board, &flows.shown, is_ready, cx);
+        }
+        let may_change = self.may(Ability::Automate);
+        let workflows = board.workflows.iter().enumerate().map(|(index, workflow)| {
+            let (id, state) = (workflow.id.clone(), state_of(workflow));
+            let name = spelled(&workflow.title).into_owned();
+            choice_row(
+                format!("workflow-{index}"),
+                format!("{name}, {}", state.text),
+                flows.shown == Shown::Workflow(workflow.id.clone()),
+                is_ready,
+                cx.listener(move |shell, _, window, cx| shell.show_workflow(id.clone(), window, cx)),
+            )
+            .child(div().truncate().child(name))
+            .child(chip("keadaan", &state))
+        });
+        let workflows: Vec<_> = workflows.collect();
+        let targets = board.targets.iter().enumerate().map(|(index, target)| {
+            let (id, state) = (target.id.clone(), grant_state(target));
+            let name = spelled(&target.name).into_owned();
+            choice_row(
+                format!("aplikasi-{index}"),
+                format!("{name}, {}", state.text),
+                flows.shown == Shown::App(target.id.clone()),
+                is_ready,
+                cx.listener(move |shell, _, _, cx| shell.show_app(id.clone(), cx)),
+            )
+            .child(div().truncate().child(name))
+            .child(chip("keadaan", &state))
+        });
+        let targets: Vec<_> = targets.collect();
+        let runs = board.flows.iter().enumerate().map(|(index, flow)| {
+            let (id, state) = (flow.id.clone(), text::flow_status(flow.status));
+            let (name, at) = (spelled(&flow.title).into_owned(), text::when(flow.created_at_ms));
+            choice_row(
+                format!("run-{index}"),
+                format!("{name}, {}, {at}", state.text),
+                flows.shown == Shown::Flow(flow.id.clone()),
+                is_ready,
+                cx.listener(move |shell, _, _, cx| shell.show_in_workflows(Shown::Flow(id.clone()), cx)),
+            )
+            .child(div().truncate().child(name))
+            .child(chip("keadaan", &state))
+            .child(muted("waktu", at).text_size(px(13.)))
+        });
+        let runs: Vec<_> = runs.collect();
+        let list = |id, label| div().flex().flex_col().gap_2().child(muted(id, label));
+        div()
+            .flex()
+            .flex_col()
+            .gap_6()
+            .child(
+                list("workflow-label", "Workflow")
+                    .when(workflows.is_empty(), |list| {
+                        list.child(line("tanpa-workflow", "Belum ada workflow."))
+                    })
+                    .children(workflows)
+                    .when(may_change, |list| list.child(self.new_workflow(flows, board, is_ready, cx))),
+            )
+            .child(self.schedule_list(board, &flows.shown, is_ready, cx))
+            .child(
+                list("aplikasi-label", "Aplikasi")
+                    .when(targets.is_empty(), |list| {
+                        list.child(line("tanpa-aplikasi", "Belum ada aplikasi yang terdaftar."))
+                    })
+                    .children(targets)
+                    .when(may_change, |list| {
+                        list.child(button(
+                            "cari-aplikasi",
+                            "Tambah aplikasi",
+                            Look::Secondary,
+                            is_ready,
+                            cx.listener(|shell, _, window, cx| shell.find_apps(window, cx)),
+                        ))
+                    }),
+            )
+            .when(!runs.is_empty(), |side| side.child(list("run-label", "Riwayat run").children(runs)))
+    }
+
+    fn new_workflow(&self, flows: &FlowDesk, board: &Board, is_ready: bool, cx: &mut Context<Self>) -> Div {
+        if board.projects.is_empty() {
+            return muted("tanpa-proyek", "Buat proyek di Tugas dulu. Workflow selalu milik sebuah proyek.");
+        }
+        let column = div().flex().flex_col().gap_2();
+        if !flows.is_naming {
+            return column.child(button(
+                "workflow-baru",
+                "Workflow baru",
+                Look::Secondary,
+                is_ready,
+                cx.listener(|shell, _, _, cx| shell.name_workflow(cx)),
+            ));
+        }
+        column.child(flows.name.clone()).child(button(
+            "buat-workflow",
+            "Buat workflow",
+            Look::Primary,
+            is_ready,
+            cx.listener(|shell, _, window, cx| shell.create_workflow(window, cx)),
+        ))
+    }
+
+    // Panel aplikasi
+
+    fn found_panel(&self, found: &[FoundApp], board: &Board, cx: &mut Context<Self>) -> Div {
+        let is_ready = self.busy.is_none();
+        let rows = found.iter().enumerate().map(|(index, found)| {
+            let known =
+                board.targets.iter().find(|target| target.app == found.app).map(|known| known.id.clone());
+            let (id, name) = (found.app.id.clone(), spelled(&found.name).into_owned());
+            let label = if known.is_some() { "Lihat" } else { "Daftarkan" };
+            let about = format!("{} · {}", found.app.id, text::signer(&found.app.signer));
+            div()
+                .id(("ditemukan", index))
+                .role(Role::Group)
+                .aria_label(name.clone())
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(220.))
+                        .child(line("nama", name.clone()))
+                        .child(muted("asal", about)),
+                )
+                .child(
+                    button(
+                        format!("daftarkan-{index}"),
+                        label,
+                        Look::Secondary,
+                        is_ready,
+                        cx.listener(move |shell, _, window, cx| match &known {
+                            Some(known) => shell.show_app(known.clone(), cx),
+                            None => shell.register_app(id.clone(), window, cx),
+                        }),
+                    )
+                    .aria_label(format!("{label} {name}")),
+                )
+        });
+        let rows: Vec<_> = rows.collect();
+        section("ditemukan-judul", "Aplikasi yang sedang berjalan")
+            .child(muted(
+                "ditemukan-bantuan",
+                "Nama aplikasi bisa ditiru, jadi cocokkan identitas dan penanda tangannya. Terminal, pengelola \
+                 password, pengaturan sistem, pengelola file, dan aplikasi yang tidak bertanda tangan resmi tidak \
+                 ditawarkan. Buka dulu aplikasinya bila belum ada di sini.",
+            ))
+            .when(rows.is_empty(), |list| list.child(line("tidak-ada", "Tidak ada aplikasi yang bisa didaftarkan.")))
+            .children(rows)
+    }
+
+    fn app_panel(&self, flows: &FlowDesk, board: &Board, target: &AppGrant, cx: &mut Context<Self>) -> Div {
+        let (offered, may_change) = (offered(target), self.may(Ability::Automate));
+        let is_ready = self.busy.is_none() && may_change;
+        let shown = |key: &ActionKey| {
+            if may_change { flows.allowed.contains(key) } else { target.allowed.contains(key) }
+        };
+        let actions = offered.iter().map(|key| {
+            let (key, is_chosen) = (*key, shown(key));
+            button(
+                format!("aksi-{}", key.as_str()),
+                text::action_key(key),
+                if is_chosen { Look::Chosen } else { Look::Secondary },
+                is_ready,
+                cx.listener(move |shell, _, _, cx| shell.toggle_action(key, cx)),
+            )
+            .role(Role::CheckBox)
+            .aria_toggled(is_chosen.into())
+        });
+        let actions: Vec<_> = actions.collect();
+        let is_changed = !target.is_enabled || flows.allowed != target.allowed;
+        let (permitted, forbidden) = (target.clone(), target.clone());
+        let permit = button(
+            "izinkan-aplikasi",
+            self.busy.unwrap_or(if target.is_enabled { "Simpan izin" } else { "Izinkan" }),
+            Look::Primary,
+            is_ready && is_changed,
+            cx.listener(move |shell, _, window, cx| shell.permit_app(&permitted, window, cx)),
+        );
+        let forbid = button(
+            "cabut-aplikasi",
+            "Cabut izin",
+            Look::Secondary,
+            is_ready,
+            cx.listener(move |shell, _, window, cx| shell.forbid_app(&forbidden, window, cx)),
+        );
+        let is_read_only = standing(&target.app, false) == Standing::ReadOnly;
+        let may_plan = may_change
+            && target.is_enabled
+            && target.allowed.iter().any(|key| ActionKey::READING.contains(key));
+        let card = panel()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(widgets::heading("aplikasi-nama", spelled(&target.name).into_owned()))
+            .child(chip("aplikasi-izin", &grant_state(target)))
+            .child(fact("identitas", "Identitas", widgets::mono("identitas-nilai", &target.app.id)))
+            .child(fact("penanda", "Penanda tangan", line("penanda-nilai", text::signer(&target.app.signer))))
+            .child(muted(
+                "aksi-bantuan",
+                if is_read_only {
+                    "Browser hanya boleh dibaca. Mengisi dan menekan tombol di browser belum didukung."
+                } else {
+                    "Pilih yang boleh dipakai workflow. Mengubah pilihan ini membatalkan run yang belum selesai."
+                },
+            ))
+            .child(div().id("aksi").role(Role::Group).aria_label("Aksi").flex().flex_wrap().gap_2().children(actions))
+            .child(muted(
+                "aksi-layar-bantuan",
+                "Yang lewat layar untuk aplikasi yang tidak menyebutkan kontrolnya. COSMUS menangkap jendelanya, \
+                 membaca tulisannya di perangkat ini, dan gambarnya langsung dilepas. Setiap ketikan dan klik lewat \
+                 layar selalu meminta persetujuan dan verifikasinya sendiri.",
+            ))
+            .when(may_change, |panel| {
+                panel.child(
+                    div().flex().flex_wrap().gap_3().child(permit).when(target.is_enabled, |row| row.child(forbid)),
+                )
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(card)
+            .when(may_plan, |panels| panels.child(self.plan_panel(flows, board, target, cx)))
+    }
+
+    fn plan_panel(&self, flows: &FlowDesk, board: &Board, target: &AppGrant, cx: &mut Context<Self>) -> Div {
+        let card = panel()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(widgets::heading("rencana-judul", "Rencanakan dengan AI"));
+        if board.projects.is_empty() {
+            return card.child(muted("rencana-tanpa-proyek", "Buat proyek di Tugas dulu."));
+        }
+        let id = target.id.clone();
+        card.child(muted(
+            "rencana-bantuan",
+            "COSMUS membaca aplikasinya sekali, lalu menyiapkan tugas. Model baru dipanggil saat Anda menjalankan tugas \
+             itu. Jawabannya hanya usulan yang Anda tinjau, dan setiap perubahan tetap menunggu persetujuan Anda. \
+             Pembacaan layar yang pertama bisa memakan waktu sekitar satu menit.",
+        ))
+        .child(flows.goal.clone())
+        .child(div().flex().child(button(
+            "rencanakan",
+            self.busy.unwrap_or("Baca aplikasi dan siapkan tugas"),
+            Look::Secondary,
+            self.busy.is_none(),
+            cx.listener(move |shell, _, window, cx| shell.plan_app(id.clone(), window, cx)),
+        )))
+    }
+
+    // Panel workflow
+
+    fn workflow_panel(
+        &self,
+        flows: &FlowDesk,
+        board: &Board,
+        workflow: &Workflow,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let is_ready = self.busy.is_none();
+        let may_change = self.may(Ability::Automate);
+        let active = read(workflow.active.as_ref());
+        let is_asking = self.desk.as_ref().is_some_and(|desk| desk.asking.as_ref() == Some(&workflow.id));
+        let edited = workflow.id.clone();
+        let archived = workflow.clone();
+        let changes = button(
+            "ubah-langkah",
+            "Ubah langkah",
+            Look::Secondary,
+            is_ready,
+            cx.listener(move |shell, _, _, cx| shell.compose(&edited, cx)),
+        );
+        let archive = button(
+            "arsip-workflow",
+            if is_asking { "Ya, arsipkan" } else { "Arsipkan" },
+            Look::Plain,
+            is_ready,
+            cx.listener(move |shell, _, window, cx| shell.archive_workflow(&archived, window, cx)),
+        );
+        let steps = active.as_ref().map(|active| {
+            let rows = active.steps.iter().enumerate();
+            rows.map(|(index, step)| step_row(board, index, step)).collect::<Vec<_>>()
+        });
+        let is_unread = workflow.active.is_some() && active.is_none();
+        div().flex().flex_col().gap_4().children(self.proposed(board, workflow, active.as_ref(), cx)).child(
+            panel()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(widgets::heading("workflow-nama", spelled(&workflow.title).into_owned()))
+                .child(chip("workflow-keadaan", &state_of(workflow)))
+                .when(is_unread, |panel| {
+                    let text = "Versi yang aktif tidak bisa dibaca, jadi tidak bisa dijalankan.";
+                    panel.child(notice("rusak", &Notice::new(Tone::Danger, text)))
+                })
+                .when_some(active.as_ref(), |panel, active| {
+                    panel.child(chip("workflow-risiko", &text::risk(active.risk())))
+                })
+                .children(steps.map(step_list))
+                .children(active.as_ref().and_then(|active| chat_command(board, workflow, active)))
+                .when_some(active.filter(|_| self.may(Ability::RequestRun)), |panel, _| {
+                    panel.child(self.request_form(flows, workflow, cx))
+                })
+                .when(may_change, |panel| {
+                    panel.child(div().flex().flex_wrap().gap_3().child(changes).child(archive))
+                }),
+        )
+    }
+
+    /// Versi terbaru yang belum aktif, dengan bedanya dari versi yang aktif.
+    fn proposed(
+        &self,
+        board: &Board,
+        workflow: &Workflow,
+        active: Option<&Definition>,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let version = workflow.latest.as_ref()?;
+        if workflow.active.as_ref().is_some_and(|active| active.id == version.id) {
+            return None;
+        }
+        let heading = widgets::heading("versi-baru", format!("Versi {} belum aktif", version.number));
+        let card = panel().id("versi-usulan").flex().flex_col().gap_4().child(heading);
+        let author = match version.author {
+            Some(Author::ModelSuggestion) => Some("Usulan model · belum ditinjau"),
+            Some(Author::Import) => Some("Dari cadangan atau impor · belum ditinjau"),
+            Some(Author::User) => None,
+            None => Some("Asalnya tidak dikenal · belum ditinjau"),
+        };
+        let card = card
+            .child(muted(
+                "versi-oleh",
+                format!("Disimpan {} oleh {}", text::when(version.created_at_ms), spelled(&version.by)),
+            ))
+            .children(author.map(|author| chip("versi-asal", &Notice::new(Tone::Attention, author))));
+        let Some(latest) = read(Some(version)) else {
+            let text = "Versi ini tidak bisa dibaca, jadi tidak bisa diaktifkan.";
+            return Some(card.child(notice("versi-rusak", &Notice::new(Tone::Danger, text))));
+        };
+        let rows = latest.changes(active).into_iter().enumerate().map(|(index, (change, step))| {
+            let mark = match change {
+                Change::Same => Notice::new(Tone::Info, "Tetap"),
+                Change::Added => Notice::new(Tone::Good, "Baru"),
+                Change::Removed => Notice::new(Tone::Danger, "Dihapus"),
+            };
+            step_row(board, index, step).child(chip("perubahan", &mark))
+        });
+        let rows = rows.collect();
+        let chosen = workflow.clone();
+        let may_change = self.may(Ability::Automate);
+        Some(
+            card.child(muted(
+                "versi-bantuan",
+                "Periksa setiap langkah dan nilainya. Mengaktifkan versi ini belum menjalankan apa pun, dan \
+                 membatalkan run yang belum selesai.",
+            ))
+            .child(chip("versi-risiko", &text::risk(latest.risk())))
+            .child(step_list(rows))
+            .when(may_change, |card| {
+                card.child(div().flex().child(button(
+                    "aktifkan",
+                    format!("Aktifkan versi {}", version.number),
+                    Look::Primary,
+                    self.busy.is_none(),
+                    cx.listener(move |shell, _, window, cx| shell.activate(&chosen, window, cx)),
+                )))
+            }),
+        )
+    }
+
+    fn request_form(&self, flows: &FlowDesk, workflow: &Workflow, cx: &mut Context<Self>) -> Div {
+        let (id, scheduled) = (workflow.id.clone(), workflow.id.clone());
+        let is_stopped = self.is_automation_stopped();
+        let answers = flows.answers.iter().enumerate().map(|(index, (question, field))| {
+            div()
+                .id(("jawaban", index))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(line("pertanyaan", spelled(question).into_owned()))
+                .child(field.clone())
+        });
+        let answers: Vec<_> = answers.collect();
+        div()
+            .pt_4()
+            .border_t_1()
+            .border_color(theme::now().border)
+            .flex()
+            .flex_col()
+            .gap_3()
+            .children(answers)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(button(
+                        "ajukan",
+                        self.busy.unwrap_or("Ajukan run"),
+                        Look::Primary,
+                        self.busy.is_none() && !is_stopped,
+                        cx.listener(move |shell, _, window, cx| shell.request_flow(id.clone(), window, cx)),
+                    ))
+                    .child(button(
+                        "jadwalkan-workflow",
+                        "Jadwalkan",
+                        Look::Secondary,
+                        self.busy.is_none(),
+                        cx.listener(move |shell, _, window, cx| {
+                            shell.schedule_workflow(scheduled.clone(), window, cx);
+                        }),
+                    )),
+            )
+            .child(muted(
+                "ajukan-bantuan",
+                if is_stopped {
+                    "Otomasi sedang berhenti. Izinkan berjalan dulu di atas."
+                } else {
+                    "Sesudah diajukan, Anda meninjau rencananya. Belum ada yang dijalankan sebelum itu."
+                },
+            ))
+    }
+
+    // Panel run
+
+    fn flow_panel(&self, board: &Board, flow: &Flow, cx: &mut Context<Self>) -> Div {
+        let steps = flow.plan.steps.iter().zip(&flow.steps).enumerate().map(|(index, (step, run))| {
+            let app = spelled(&step.target.name).into_owned();
+            let mut details = told(&step.action);
+            details.extend(waits(step.wait_s));
+            let row = row(flow.plan.number(index + 1), text::deed(&step.target.name, &step.action), details);
+            row.child(chip("hasil", &text::step_status(run.status)))
+                .children(run.read.as_ref().map(|read| outside(&app, read, run.is_cut)))
+                .when(run.is_gone, |row| {
+                    let text = "Yang terbaca sudah dihapus karena masa simpannya tujuh hari.";
+                    row.child(muted("terhapus", text))
+                })
+        });
+        let steps = steps.collect();
+        let end = flow.code.as_deref().map(text::flow_end);
+        let is_ready = self.busy.is_none();
+        let may_request = self.may(Ability::RequestRun);
+        let is_unsure = flow.status == FlowStatus::NeedsConfirmation;
+        let run = |id: &str| (id.to_owned(), is_ready);
+        let (asked, may_ask) = run(&flow.id);
+        let actions = div()
+            .flex()
+            .flex_wrap()
+            .gap_3()
+            .when(is_waiting(flow) && self.may(Ability::Approve), |row| {
+                let step = flow.steps.iter().position(|step| step.status == StepStatus::AwaitingApproval);
+                let label = step.map_or("Tinjau rencana".into(), |at| {
+                    format!("Tinjau langkah {}", flow.plan.number(at + 1))
+                });
+                row.child(button(
+                    "tinjau",
+                    self.busy.map_or(label, Into::into),
+                    Look::Primary,
+                    may_ask,
+                    cx.listener(move |shell, _, window, cx| shell.open_consent(asked.clone(), window, cx)),
+                ))
+            })
+            .when(may_request && !flow.status.is_final(), |row| {
+                let (id, is_ready) = run(&flow.id);
+                row.child(button(
+                    "batalkan-run",
+                    "Batalkan",
+                    Look::Secondary,
+                    is_ready,
+                    cx.listener(move |shell, _, window, cx| shell.cancel_flow(id.clone(), window, cx)),
+                ))
+            })
+            .when(may_request && flow.can_resume(), |row| {
+                let (id, is_ready) = run(&flow.id);
+                let is_ready = is_ready && !self.is_automation_stopped();
+                row.child(button(
+                    "lanjutkan-run",
+                    format!("Lanjutkan dari langkah {}", flow.plan.number(flow.done() + 1)),
+                    Look::Primary,
+                    is_ready,
+                    cx.listener(move |shell, _, window, cx| shell.resume_flow(id.clone(), window, cx)),
+                ))
+            })
+            .when(may_request && flow.status.is_final() && !is_unsure, |row| {
+                let (id, is_ready) = run(&flow.id);
+                row.child(button(
+                    "ajukan-lagi",
+                    "Ajukan lagi",
+                    Look::Secondary,
+                    is_ready,
+                    cx.listener(move |shell, _, window, cx| shell.repeat_flow(id.clone(), window, cx)),
+                ))
+            });
+        // Run yang lebih lama bisa sudah tidak ada di riwayat yang tampil.
+        let link = |id: &'static str, label: &'static str, run: &Option<String>, cx: &mut Context<Self>| {
+            let run = run.clone().filter(|run| board.flows.iter().any(|known| known.id == *run))?;
+            Some(button(
+                id,
+                label,
+                Look::Plain,
+                is_ready,
+                cx.listener(move |shell, _, _, cx| shell.show_in_workflows(Shown::Flow(run.clone()), cx)),
+            ))
+        };
+        let before = link("run-sebelumnya", "Lihat run sebelumnya", &flow.resumed_from, cx);
+        let after = link("run-lanjutan", "Lihat lanjutannya", &flow.next, cx);
+        let has_link = before.is_some() || after.is_some();
+        let part = flow.plan.part.as_ref().map(|part| {
+            format!("Melanjutkan run sebelumnya dari langkah {} dari {}.", part.from, part.total)
+        });
+        panel()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(widgets::heading("run-nama", spelled(&flow.title).into_owned()))
+            .child(chip("run-status", &text::flow_status(flow.status)))
+            .child(muted(
+                "run-asal",
+                format!(
+                    "Versi {} · diajukan {} oleh {}",
+                    flow.number,
+                    text::when(flow.created_at_ms),
+                    text::requester(flow)
+                ),
+            ))
+            .children(part.map(|part| line("run-bagian", part)))
+            .children(end.filter(|_| !is_unsure).map(|end| line("run-akhir", end)))
+            .when(may_request && flow.can_resume(), |panel| {
+                panel.child(muted(
+                    "lanjutkan-bantuan",
+                    "Langkah yang sudah selesai tidak diulang. Sisanya Anda tinjau dan setujui lagi.",
+                ))
+            })
+            .when(is_waiting(flow) && !self.may(Ability::Approve), |panel| {
+                let text = "Hanya pemilik, admin, atau peninjau yang bisa menyetujui.";
+                panel.child(line("bukan-peninjau", text))
+            })
+            .when(is_unsure, |panel| panel.child(self.unsure(flow, may_request, cx)))
+            .when(!is_unsure, |panel| panel.child(actions))
+            .when(has_link, |panel| {
+                panel.child(div().flex().flex_wrap().gap_3().children(before).children(after))
+            })
+            .child(step_list(steps))
+    }
+
+    /// Hanya orang yang bisa memastikan efek yang tidak terbaca COSMUS.
+    fn unsure(&self, flow: &Flow, may_answer: bool, cx: &mut Context<Self>) -> Div {
+        let steps = flow.plan.steps.iter().zip(&flow.steps);
+        let step =
+            steps.clone().find(|(_, run)| run.status == StepStatus::NeedsConfirmation).map(|(step, _)| step);
+        let text = step.map_or_else(
+            || "Periksa aplikasinya sebelum mengajukan lagi.".into(),
+            |step| {
+                format!(
+                    "COSMUS tidak bisa memastikan langkah ini: {}. Buka {} dan periksa. COSMUS tidak akan \
+                     mengulanginya sendiri.",
+                    text::deed(&step.target.name, &step.action),
+                    spelled(&step.target.name)
+                )
+            },
+        );
+        let answer = |id: &'static str, label: &'static str, happened: bool, cx: &mut Context<Self>| {
+            let run_id = flow.id.clone();
+            button(
+                id,
+                label,
+                Look::Secondary,
+                self.busy.is_none(),
+                cx.listener(move |shell, _, window, cx| {
+                    shell.resolve_flow(run_id.clone(), happened, window, cx);
+                }),
+            )
+        };
+        let card = div().flex().flex_col().gap_3();
+        let card = card.child(notice("perlu-verifikasi", &Notice::new(Tone::Danger, text)));
+        if !may_answer {
+            return card;
+        }
+        card.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_3()
+                .child(answer("sudah-terjadi", "Sudah terjadi", true, cx))
+                .child(answer("tidak-terjadi", "Tidak terjadi", false, cx)),
+        )
+    }
+}
+
+/// Yang dibaca sebelum ada yang dipilih. Tanpa otomasi aplikasi, yang bisa dijadwalkan hanya tugas.
+fn guide(far_stop: FarStop, runs_apps: bool) -> Div {
+    if !runs_apps {
+        return section("panduan", "Cara kerjanya")
+            .child(line("panduan-1", "1. Buka sebuah tugas, lalu pilih Jadwalkan untuk mengulangnya."))
+            .child(line(
+                "panduan-2",
+                "2. Setiap kali waktunya tiba, COSMUS membuat tugas baru dengan isi yang sama.",
+            ))
+            .child(line("panduan-3", "3. Hasilnya menunggu Anda tinjau di Tugas, seperti tugas lain."))
+            .child(muted(
+                "panduan-batas",
+                "Jadwal bekerja di perangkat ini selama COSMUS terbuka dan masa uji coba masih berlaku.",
+            ));
+    }
+    let far_stop = match far_stop {
+        FarStop::MenuAndShortcut => {
+            "Dari aplikasi mana pun, hentikan otomasi dengan ⌃⌥⌘. (Control, Option, Command, titik) atau lewat COSMUS \
+             di bar menu."
+        }
+        FarStop::MenuOnly => {
+            "Dari aplikasi mana pun, hentikan otomasi lewat COSMUS di bar menu. Pintasan ⌃⌥⌘. sedang dipakai aplikasi \
+             lain."
+        }
+        FarStop::Missing => "Di perangkat ini otomasi hanya bisa dihentikan dari jendela COSMUS.",
+    };
+    section("panduan", "Cara kerjanya")
+        .child(line("panduan-1", "1. Tambahkan aplikasi yang sedang berjalan, lalu izinkan aksi yang diperlukan."))
+        .child(line("panduan-2", "2. Susun langkahnya dari yang terlihat di aplikasi itu, atau minta usulan AI, lalu aktifkan versinya."))
+        .child(line("panduan-3", "3. Ajukan run, tinjau rencananya, dan setujui setiap langkah yang mengubah sesuatu."))
+        .child(line("panduan-4", "4. Jadwalkan workflow atau tugas yang berulang. Usulan run-nya menunggu Anda di sini."))
+        .child(muted(
+            "panduan-batas",
+            "Tidak ada langkah yang dijalankan tanpa persetujuan Anda, dan tidak ada tombol untuk menyetujui semuanya \
+             sekaligus.",
+        ))
+        .child(muted("panduan-berhenti", far_stop))
+}
+
+/// Ada aplikasi yang diizinkan memakai aksi lewat layar.
+fn needs_screen(board: &Board) -> bool {
+    let is_on_screen = |key: &ActionKey| {
+        matches!(key, ActionKey::ScreenRead | ActionKey::ScreenType | ActionKey::ScreenPress)
+    };
+    board.targets.iter().any(|target| target.is_enabled && target.allowed.iter().any(is_on_screen))
+}
+
+fn state_of(workflow: &Workflow) -> Notice {
+    match (&workflow.active, &workflow.latest) {
+        (Some(active), _) => Notice::new(Tone::Good, format!("Aktif: versi {}", active.number)),
+        (None, Some(_)) => Notice::new(Tone::Attention, "Belum ada versi yang aktif"),
+        (None, None) => Notice::new(Tone::Info, "Belum punya langkah"),
+    }
+}
+
+fn grant_state(target: &AppGrant) -> Notice {
+    if target.is_enabled {
+        Notice::new(Tone::Good, "Diizinkan")
+    } else {
+        Notice::new(Tone::Info, "Belum diizinkan")
+    }
+}
+
+/// Teks dari luar COSMUS, berbingkai dengan asalnya supaya tidak menyamar sebagai COSMUS.
+pub(crate) fn outside(app: &str, read: &str, is_cut: bool) -> Div {
+    let label = if is_cut { format!("Dari {app}, dipotong") } else { format!("Dari {app}") };
+    let exact = if read.is_empty() { Cow::Borrowed("(kosong)") } else { spelled(read) };
+    div()
+        .w_full()
+        .p_3()
+        .rounded(px(theme::RADIUS_INSET))
+        .bg(theme::now().muted)
+        .border_1()
+        .border_color(theme::now().border)
+        .child(muted("asal", label))
+        .child(passage("terbaca", exact))
+}
+
+pub(crate) fn step_list(rows: Vec<Stateful<Div>>) -> Stateful<Div> {
+    div().id("langkah").role(Role::List).aria_label("Langkah").flex().flex_col().gap_3().children(rows)
+}
+
+/// Berapa lama kontrolnya ditunggu, bila penyusunnya memilih sendiri.
+pub(crate) fn waits(seconds: Option<u16>) -> Option<Div> {
+    seconds.map(|seconds| muted("tunggu", format!("Ditunggu sampai {seconds} detik.")))
+}
+
+fn row(number: usize, deed: String, details: Vec<Div>) -> Stateful<Div> {
+    div()
+        .id(("baris-langkah", number))
+        .role(Role::ListItem)
+        .p_3()
+        .rounded(px(theme::RADIUS_INSET))
+        .border_1()
+        .border_color(theme::now().border)
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(line("kalimat", format!("{number}. {deed}")))
+        .children(details)
+}
+
+/// Satu langkah dari sebuah definisi, dengan nilai literalnya.
+pub(crate) fn step_row(board: &Board, index: usize, step: &StepDraft) -> Stateful<Div> {
+    let target = board.targets.iter().find(|target| target.id == step.target_id);
+    let app = target.map_or("aplikasi yang tidak terdaftar", |target| target.name.as_str());
+    let mut details = match &step.ask {
+        Some(question) => {
+            vec![muted("ditanyakan", format!("Ditanyakan setiap kali: “{}”", spelled(question)))]
+        }
+        None => told(&step.action),
+    };
+    details.extend(waits(step.wait_s));
+    row(index + 1, text::deed(app, &step.action), details)
+}
+
+/// Cara mengajukannya dari chat, hanya selama ada chat yang terpasang.
+fn chat_command(board: &Board, workflow: &Workflow, active: &Definition) -> Option<Div> {
+    board.telegram.bot.as_ref().filter(|bot| bot.chat.is_some())?;
+    Some(if active.asks().next().is_some() {
+        muted("perintah-chat", "Workflow ini meminta isian, jadi hanya bisa diajukan dari komputer.")
+    } else {
+        let command = format!("/run {}", workflow.slug);
+        fact("perintah-chat", "Dari Telegram", widgets::mono("perintah-chat-nilai", &command))
+    })
+}

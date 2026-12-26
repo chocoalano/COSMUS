@@ -1,0 +1,76 @@
+[package]
+name = "cosmus-desktop"
+description = "Entrypoint GPUI dan komposisi layanan."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "cosmus_desktop"
+
+[[bin]]
+name = "cosmus"
+path = "src/main.rs"
+
+[features]
+default = ["runtime-shaders"]
+# Kompilasi shader Metal saat aplikasi dibuka. Paket rilis macOS memakai --no-default-features dengan Metal
+# Toolchain terpasang, supaya shader sudah jadi di dalam binary.
+runtime-shaders = ["gpui_platform/runtime_shaders"]
+# Profil uji coba macOS tanpa SSO. Aturannya di `docs/12-pilot-macos.md`.
+pilot = ["cosmus-app-core/pilot"]
+# Mencetak waktu sampai frame pertama. Hanya untuk mengukur baseline.
+baseline = []
+
+[dependencies]
+chrono.workspace = true
+cosmus-app-core.workspace = true
+cosmus-local-runtime.workspace = true
+cosmus-office-sim.workspace = true
+cosmus-platform-bridge.workspace = true
+cosmus-presence.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+secrecy.workspace = true
+tokio.workspace = true
+unicode-segmentation.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui = { workspace = true, features = ["font-kit"] }
+gpui_platform = { workspace = true, features = ["font-kit"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui = { workspace = true, features = ["wayland", "x11"] }
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+gpui = { workspace = true, features = ["windows-manifest"] }
+
+[dev-dependencies]
+base64.workspace = true
+cosmus-ai-gateway.workspace = true
+cosmus-approval.workspace = true
+cosmus-domain.workspace = true
+cosmus-egress = { workspace = true, features = ["test-support"] }
+cosmus-pilot.workspace = true
+cosmus-presence = { workspace = true, features = ["test-support"] }
+cosmus-secure-store.workspace = true
+cosmus-sso-client.workspace = true
+cosmus-storage-sqlite.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+openidconnect.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+url.workspace = true
+
+[[test]]
+name = "uji_coba"
+required-features = ["pilot"]
+
+[lints]
+workspace = true

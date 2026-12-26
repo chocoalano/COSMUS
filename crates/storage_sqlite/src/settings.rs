@@ -1,0 +1,149 @@
+//! Pengaturan perangkat dan kantor. Yang belum pernah diubah memakai nilai bawaan.
+
+use cosmus_domain::{OfficeView, Theme};
+use rusqlite::{OptionalExtension, params};
+use serde_json::json;
+
+use crate::{Outcome, Registry, StoreError, Workspace};
+
+/// Berlaku untuk seluruh perangkat, juga sebelum ada yang masuk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceSettings {
+    /// 1 sampai 60. Kunci otomatis tidak bisa dimatikan.
+    pub lock_after_minutes: u8,
+    pub theme: Theme,
+    /// 1 sampai 60. Model yang menganggur selama ini dilepas dari memori.
+    pub unload_model_after_minutes: u8,
+    /// Tetap menyala saat jendelanya ditutup, supaya Telegram tetap dilayani.
+    pub keep_running: bool,
+}
+
+impl Default for DeviceSettings {
+    fn default() -> Self {
+        Self {
+            lock_after_minutes: 15,
+            // Profil uji coba memakai gaya layar perkenalan, yang gelap.
+            theme: if cfg!(feature = "pilot") { Theme::Dark } else { Theme::System },
+            unload_model_after_minutes: 5,
+            keep_running: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OfficePreferences {
+    pub view: OfficeView,
+    pub reduce_motion: bool,
+    /// Tingkat dan XP agen tampil di kantor.
+    pub show_xp: bool,
+    pub version: i64,
+}
+
+impl Registry {
+    pub fn device_settings(&self) -> Result<DeviceSettings, StoreError> {
+        let sql =
+            "SELECT lock_after_minutes, theme, unload_model_after_minutes, keep_running FROM device_settings";
+        let stored = self.conn.query_row(sql, [], |row| {
+            Ok(DeviceSettings {
+                lock_after_minutes: row.get(0)?,
+                theme: Theme::parse(row.get_ref(1)?.as_str()?).unwrap_or_default(),
+                unload_model_after_minutes: row.get(2)?,
+                keep_running: row.get(3)?,
+            })
+        });
+        Ok(stored.optional()?.unwrap_or_default())
+    }
+
+    pub fn save_device_settings(
+        &self,
+        principal_id: &str,
+        session_id: &str,
+        settings: &DeviceSettings,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        let DeviceSettings { lock_after_minutes, theme, unload_model_after_minutes, keep_running } =
+            *settings;
+        if [lock_after_minutes, unload_model_after_minutes].iter().any(|minutes| !(1..=60).contains(minutes))
+        {
+            return Err(StoreError::InvalidSetting);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO device_settings (slot, lock_after_minutes, theme, changed_by, updated_at_ms, \
+             unload_model_after_minutes, keep_running) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                lock_after_minutes,
+                theme.as_str(),
+                principal_id,
+                now_ms,
+                unload_model_after_minutes,
+                keep_running
+            ],
+        )?;
+        let details = json!({
+            "lock_after_minutes": lock_after_minutes,
+            "theme": theme.as_str(),
+            "unload_model_after_minutes": unload_model_after_minutes,
+            "keep_running": keep_running,
+        });
+        self.record(
+            &tx,
+            Some(principal_id),
+            Some(session_id),
+            "device.settings_changed",
+            Outcome::Allowed,
+            details,
+            now_ms,
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Terpisah dari [`DeviceSettings`], karena perkenalan selesai sebelum ada akun yang bisa dicatat.
+    pub fn has_seen_intro(&self) -> Result<bool, StoreError> {
+        Ok(self.conn.prepare("SELECT 1 FROM device_intro")?.exists([])?)
+    }
+
+    pub fn intro_was_seen(&self, now_ms: i64) -> Result<(), StoreError> {
+        let sql = "INSERT INTO device_intro (slot, seen_at_ms) VALUES (1, ?1) ON CONFLICT DO NOTHING";
+        self.conn.execute(sql, [now_ms])?;
+        Ok(())
+    }
+}
+
+impl Workspace {
+    pub fn office_preferences(&self) -> Result<OfficePreferences, StoreError> {
+        self.conn
+            .query_row(
+                "SELECT office_view, reduce_motion, show_xp, version FROM workspace_preferences",
+                [],
+                |row| {
+                    Ok(OfficePreferences {
+                        view: OfficeView::parse(&row.get::<_, String>(0)?).unwrap_or_default(),
+                        reduce_motion: row.get(1)?,
+                        show_xp: row.get(2)?,
+                        version: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or(StoreError::Missing)
+    }
+
+    /// `wanted.version` adalah versi yang tadi dibaca. Mengembalikan nilai dengan versi barunya.
+    pub fn save_office_preferences(
+        &self,
+        wanted: &OfficePreferences,
+        now_ms: i64,
+    ) -> Result<OfficePreferences, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE workspace_preferences SET office_view = ?1, reduce_motion = ?2, show_xp = ?3, \
+             version = version + 1, updated_at_ms = ?4 WHERE version = ?5",
+            params![wanted.view.as_str(), wanted.reduce_motion, wanted.show_xp, now_ms, wanted.version],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::VersionConflict);
+        }
+        Ok(OfficePreferences { version: wanted.version + 1, ..*wanted })
+    }
+}

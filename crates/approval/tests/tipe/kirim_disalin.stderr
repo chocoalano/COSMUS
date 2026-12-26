@@ -1,0 +1,13 @@
+error[E0308]: mismatched types
+ --> tests/tipe/kirim_disalin.rs:4:5
+  |
+3 | fn twice(permit: &EgressPermit) -> EgressPermit {
+  |                                    ------------ expected `EgressPermit` because of return type
+4 |     permit.clone()
+  |     ^^^^^^^^^^^^^^ expected `EgressPermit`, found `&EgressPermit`
+  |
+note: `EgressPermit` does not implement `Clone`, so `&EgressPermit` was cloned instead
+ --> tests/tipe/kirim_disalin.rs:4:5
+  |
+4 |     permit.clone()
+  |     ^^^^^^

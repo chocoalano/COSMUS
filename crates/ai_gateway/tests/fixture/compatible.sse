@@ -1,0 +1,14 @@
+: SIMULASI. Disusun menurut bentuk Chat Completions milik OpenAI, bukan rekaman panggilan sungguhan.
+
+data: {"id":"chatcmpl-uji-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-uji-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"Brief: Kopi Susu Pagi, "},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-uji-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"Rp18.000 ☕, buka 07.00."},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-uji-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}
+
+data: {"id":"chatcmpl-uji-1","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":420,"completion_tokens":210,"total_tokens":630,"prompt_tokens_details":{"cached_tokens":100},"completion_tokens_details":{"reasoning_tokens":64}}}
+
+data: [DONE]
+

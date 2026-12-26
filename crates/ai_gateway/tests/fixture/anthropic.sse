@@ -1,0 +1,38 @@
+: SIMULASI. Disusun menurut dokumentasi provider, bukan rekaman panggilan sungguhan.
+
+event: message_start
+data: {"type":"message_start","message":{"id":"msg_uji_1","role":"assistant","content":[],"stop_reason":null,"usage":{"input_tokens":300,"cache_creation_input_tokens":20,"cache_read_input_tokens":100,"output_tokens":3}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"RAHASIA PIKIRAN"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: ping
+data: {"type":"ping"}
+
+event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Brief: Kopi Susu Pagi, "}}
+
+event: peristiwa_baru
+data: {"type":"peristiwa_baru","isi":1}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Rp18.000 ☕, buka 07.00."}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":1}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":210}}
+
+event: message_stop
+data: {"type":"message_stop"}
+

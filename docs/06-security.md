@@ -1,0 +1,303 @@
+# 06 · Keamanan dan kontrol
+
+Dua janji yang harus tetap benar, apa pun yang terjadi pada bagian lain:
+
+1. **Tidak ada aksi pada aplikasi lain dan tidak ada data kerja yang keluar tanpa persetujuan pengguna yang terikat pada aksi atau isi itu.**
+2. **Tidak ada data workspace yang terbuka tanpa akun SSO-AUTH yang berhak.**
+
+Tiga jenis lalu lintas berjalan tanpa persetujuan per kejadian, karena pengguna mengaktifkannya lebih dulu dan isinya terbatas: verifikasi sesi ke ESAS, unduhan model yang dimulai pengguna, dan laporan metadata Telegram yang diaktifkan pemilik.
+
+Alasan setiap kontrol, serangan yang dicegah, dan batas yang tersisa ada di [model ancaman](09-threat-model.md). Detail akun ada di [integrasi SSO](08-sso-integration.md).
+
+## Identitas dan batas kepercayaan
+
+Identitas pengguna adalah akun SSO-AUTH `(issuer, sub)`. Akun OS hanya menentukan vault dan folder data mana yang tersedia, bukan siapa penggunanya. Setiap command membawa `VerifiedSession`, yaitu tipe yang hanya dapat dibuat oleh layanan sesi setelah memeriksa keadaan sesi, tenant, membership, role, kanal, dan kunci aplikasi. Handler tanpa parameter ini tidak dapat didaftarkan pada command registry, kecuali daftar pendek berikut: mulai masuk, batal masuk, status sesi, keluar, dan **Hentikan otomasi**.
+
+Pemeriksaan diulang pada saat dipakai, bukan hanya saat command diterima. Job yang menunggu di antrean memeriksa ulang sesi, membership, dan epoch penghentian tepat sebelum bekerja.
+
+Aplikasi terkunci saat dimulai, setelah 15 menit tanpa input, saat OS terkunci, dan saat perangkat tidur. Pengguna dapat memilih 1 sampai 60 menit di Pengaturan dan tidak dapat mematikannya. Pilihan itu hanya bisa diubah saat aplikasi terbuka, berlaku untuk perangkat, dan tercatat di registry. Membuka kunci memakai bukti kehadiran. Login SSO memenuhinya hanya bila `auth_time` membuktikan bahwa orangnya baru memasukkan kredensial untuk percobaan ini. Browser yang masih mengingat login lama membuat COSMUS masuk dalam keadaan terkunci, dan ganti akun tanpa bukti itu ditolak.
+
+Bila verifikasi OS tidak tersedia, login ulang SSO membutuhkan internet. Untuk itu pengguna membuat PIN kunci aplikasi minimal enam digit saat online. PIN disimpan sebagai Argon2id di vault, hanya berlaku untuk membuka kunci, dan tidak sah sebagai bukti kehadiran untuk tindakan apa pun. Lima kesalahan mematikan PIN sampai login SSO berikutnya. Tanpa PIN dan tanpa verifikasi OS, aplikasi yang terkunci hanya bisa dibuka saat online.
+
+Proses lain yang berjalan sebagai pengguna OS yang sama, administrator perangkat, dan OS yang sudah dikuasai penyerang berada di luar batas yang bisa dijamin aplikasi. Kontrol di bawah memperkecil akibatnya, tidak menghilangkannya.
+
+## Role dan penegakan hak
+
+| Kemampuan | Owner | Admin | Operator | Reviewer | Viewer |
+| --- | --- | --- | --- | --- | --- |
+| Baca data workspace sesuai scope | Ya | Ya | Ya | Ya | Ya |
+| Ubah tampilan kantor dan kurangi gerakan | Ya | Ya | Ya | Ya | Ya |
+| Buat/edit proyek dan tugas, tandai notifikasi, mulai/batal run yang diizinkan | Ya | Ya | Ya | — | — |
+| Setujui pengiriman ke model cloud untuk run sendiri | Ya | Ya | Ya | — | — |
+| Putuskan review hasil kerja | Ya | Ya | — | Ya | — |
+| Atur koneksi model, workflow, target aplikasi, sumber dan aturan notifikasi, Telegram | Ya | Ya | — | — | — |
+| Tinjau versi workflow agar dapat diaktifkan | Ya | Ya | — | — | — |
+| Buat permintaan workflow perangkat, termasuk dari usulan notifikasi | Ya | Ya | Ya | — | — |
+| Beri/tolak approval perangkat yang memenuhi policy | Ya | Ya | — | Ya | — |
+| Tambah, ubah, dan keluarkan agen dan peran, ekspor riwayat | Ya | Ya | — | — | — |
+| Ubah membership, ekspor dan pulihkan cadangan | Ya | — | — | — | — |
+| Hentikan otomasi | Ya | Ya | Ya | Ya | Ya |
+| Lepaskan penghentian otomasi | Ya | Ya | — | — | — |
+
+Semua di luar tabel ditolak. `owner` terakhir harus tetap aktif. Role tidak pernah diambil dari payload, isi dokumen, keluaran model, atau klaim `role` ESAS. [OWASP Authorization Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html)
+
+## Tidak ada eksekusi tanpa persetujuan
+
+### Yang tidak pernah ada di COSMUS
+
+- Tidak ada shell, terminal, interpreter, `eval`, makro, plugin, atau aksi yang menerima perintah bebas. Daftar aksi tertutup pada sembilan `action_key` di [kontrak API](04-api-contract.md).
+- Tidak ada mode "setujui semua", "selalu izinkan", "ingat pilihan ini", atau persetujuan otomatis berdasarkan waktu, reputasi, atau skor model.
+- Tidak ada workflow yang berjalan sendiri. Jadwal, notifikasi, Telegram, dan model paling jauh menghasilkan draf atau run berstatus `pending_approval`.
+- Tidak ada tool yang bisa dipanggil model. Keluaran model adalah teks atau JSON yang divalidasi, disimpan sebagai hasil atau usulan.
+- Tidak ada argumen baris perintah, URL, atau file dari pengguna maupun model pada `app.launch`. File skrip dan pintasan ditolak.
+
+### Kelas risiko dan persetujuan
+
+| Kelas | Contoh | Persetujuan yang diperlukan |
+| --- | --- | --- |
+| Rutinitas lokal | Triase, menyiapkan draf, menyusun preview, aktivitas agen | Aturan yang diaktifkan pemilik. Berhenti pada draf atau usulan. |
+| `read_only` | Membaca kontrol atau layar dari aplikasi terdaftar yang sudah terbuka | Satu persetujuan untuk snapshot rencana. Desktop secara bawaan. Telegram hanya bila pemilik mengaktifkannya untuk pairing itu. |
+| `ui_write` | Membuka atau memfokuskan aplikasi, mengisi field, menekan tombol | Persetujuan rencana, **lalu** persetujuan desktop per langkah. Bukti kehadiran berlaku 5 menit untuk run yang sama. |
+| `external_send` | Menerbitkan atau mengirim data ke luar, dan setiap klik atau ketikan lewat layar | Persetujuan rencana, **lalu** persetujuan desktop per langkah dengan bukti kehadiran baru khusus langkah itu. |
+| Pengiriman ke model cloud | Run tugas dengan rute `cloud` | Persetujuan per run yang terikat pada isi persis yang akan dikirim. Langkah `task.run_model` rute cloud di dalam workflow memakai satu sheet yang mencatat persetujuan langkah dan persetujuan pengiriman sekaligus. |
+
+Kelas risiko dihitung dari registry aksi dan parameter aktual. Bila ragu, naikkan kelasnya. Pemanggil, workflow, dan model tidak dapat menurunkannya.
+
+Boleh tidaknya sebuah tombol ditekan dinilai dari namanya, jenis kontrolnya, jendelanya, dan tulisan di sekitarnya, tepat sebelum efek. Pembayaran, transfer, penghapusan, login, dan perubahan pengamanan ditolak di aplikasi mana pun, juga bila tombolnya hanya bertuliskan **OK** atau **Ya**. Yang boleh hanya keluar dari dialog itu. Nama dokumen seperti **Sales Order** dan **Barang Masuk** tidak ditolak karena katanya. Bila sekitarnya tidak bisa dibaca dan nama tombolnya tidak menyebut akibatnya, langkah ditahan.
+
+### Isi sebuah persetujuan
+
+Permintaan persetujuan dibuat ketika pengguna membuka run yang menunggu, bukan ketika run dibuat. Run dari Telegram, jadwal, atau notifikasi karena itu bisa menunggu lama tanpa membuat persetujuan yang menganggur.
+
+Satu persetujuan terikat pada akun SSO, sesi, workspace, run, versi workflow, digest rencana, digest langkah, kelas risiko, kanal, epoch penghentian, dan waktu kedaluwarsa. Masa berlaku paling lama 5 menit dan hanya bisa dipakai sekali. Persetujuan hangus ketika salah satu dari ini terjadi:
+
+- parameter, target, versi, urutan langkah, atau grant aplikasi berubah;
+- sesi SSO berganti, tidak lagi segar, atau dicabut;
+- aplikasi atau OS terkunci, atau aplikasi dimulai ulang;
+- **Hentikan otomasi** ditekan;
+- masa berlaku habis.
+
+Run yang berhenti di sela langkah bisa dilanjutkan dari langkah pertama yang belum selesai. Lanjutannya adalah run baru: rencananya disetujui lagi, dan setiap langkah tulisnya juga. Selama ada langkah yang hasilnya belum pasti, tombolnya tidak ada.
+
+### Dua belas gerbang sebelum efek
+
+Executor menjalankan semua pemeriksaan ini secara berurutan tepat sebelum setiap langkah. Satu kegagalan menghentikan run.
+
+1. Penghentian otomasi tidak aktif, dan epoch sama dengan epoch run.
+2. Sesi SSO segar dan `session_id` sama dengan sesi yang menyetujui.
+3. OS dan aplikasi tidak terkunci, dan sesi OS adalah sesi yang interaktif.
+4. Penyetuju masih anggota aktif dengan role yang tepat.
+5. Digest rencana yang dihitung ulang sama dengan yang disetujui.
+6. Digest langkah yang dihitung ulang dari nilai literal sama dengan yang disetujui.
+7. Persetujuan rencana sudah dikonsumsi, dan persetujuan langkah ada untuk kelas selain `read_only`.
+8. Bukti kehadiran cocok dengan tujuan, objek, akun, sesi, dan masa berlaku.
+9. Aplikasi target aktif, versi grant sama, penanda tangan binarinya cocok, dan aplikasi tidak ada di daftar terlarang yang tertanam. Daftar diperiksa ulang di sini, tidak hanya dari kolom database.
+10. Jendela dan kontrol ditemukan ulang, tepat satu yang cocok, dan bukan field rahasia. Untuk langkah layar, jendela, ukuran, dan letaknya harus sama dengan saat pertanyaannya diajukan (`target_moved`), bila targetnya terlihat saat itu.
+11. Hanya satu run otomasi aktif, paling banyak 20 langkah dan 10 menit kerja per run. Waktu menunggu jawaban orang dibatasi terpisah, yaitu tujuh hari.
+12. Persetujuan dikonsumsi dan langkah ditandai `dispatching` dalam satu transaksi, lalu barulah efek dijalankan.
+
+Gerbang 7, 8, 9, dan 12 juga dipaksakan trigger database. Di kode Rust, fungsi yang menghasilkan efek hanya menerima `ApprovedStep`, tipe tanpa konstruktor publik yang hanya keluar dari gerbang ini dan habis terpakai saat digunakan. Bentuknya ada di [arsitektur](02-architecture.md).
+
+Efek yang tidak pasti ditandai `needs_confirmation` dan tidak pernah diulang otomatis. Jeda antara gerbang 10 dan efek tidak bisa dibuat nol. Karena itu kontrolnya dibaca ulang tepat sebelum ditekan atau diisi, dan postcondition selalu diperiksa sesudahnya.
+
+`ApprovedStep` punya dua batas waktu. Langkahnya harus dimulai dalam 5 detik setelah gerbang. Setelah dimulai, waktunya 10 detik ditambah 15 milidetik untuk setiap satuan UTF-16 yang diketik, paling lama 40 detik. Selama langkah berjalan, penghentian, kunci, pembatalan, dan sesi diperiksa setiap 100 milidetik. Bila salah satunya berubah, sisanya tidak dikerjakan. Ketikan yang baru sebagian masuk dicatat `partial` dan berakhir **Perlu verifikasi**.
+
+### Bukti kehadiran
+
+Klik saja bisa dipalsukan program lain. Bukti kehadiran memastikan orangnya yang bertindak.
+
+| Platform | Cara utama | Cadangan |
+| --- | --- | --- |
+| macOS | LocalAuthentication: Touch ID, Apple Watch, atau password akun | Login ulang SSO |
+| Windows | Windows Hello lewat `UserConsentVerifier` | Login ulang SSO |
+| Linux | Login ulang SSO | Polkit bila paketnya dipasang dengan kebijakan sistem |
+
+Diperlukan untuk `ui_write`, `external_send`, mengaktifkan aplikasi target, mengizinkan cloud, menghubungkan provider, setiap pengiriman ke model cloud, memasangkan Telegram, mengubah membership, ekspor dan pemulihan cadangan, menghapus workspace, membuka kunci, dan melepas penghentian. PIN kunci aplikasi hanya berlaku untuk membuka kunci. Hasilnya terikat pada satu tujuan dan satu objek, berlaku paling lama 5 menit, dan tidak dapat dipindahkan. Teks alasan pada dialog OS menyebut tindakan sebenarnya.
+
+### Jendela persetujuan
+
+- Tampilkan nilai literal lengkap yang akan ditulis atau dikirim. Nilai panjang dapat digulir dan tidak dipotong diam-diam. Tombol **Setujui** baru aktif setelah seluruh nilai pernah terlihat.
+- Tampilkan karakter tak terlihat, pengubah arah teks, dan huruf mirip sebagai penanda yang jelas. Alamat tampil dalam bentuk kanoniknya.
+- Tampilkan asal rencana, termasuk usulan model dan model yang membuatnya, aplikasi tujuan, serta judul jendela dan nama akun yang terbaca di sana.
+- Pisahkan teks dari sumber luar secara visual dan beri label asalnya. Teks itu tidak boleh menyerupai kontrol COSMUS.
+- Fokus awal ada pada **Tolak**. Enter dan Spasi yang ditahan tidak menyetujui. Tombol **Setujui** tidak menerima input selama 800 ms setelah jendela muncul atau isinya berubah.
+- Abaikan input yang ditandai OS sebagai buatan program bila platform menyediakannya. GPUI 0.3 tidak meneruskan tanda itu di macOS, jadi pemeriksaannya belum ada dan perlindungannya bertumpu pada bukti kehadiran.
+- Jendela berada di dalam proses COSMUS dan tidak dapat menjadi target otomasi COSMUS.
+
+### Aplikasi yang tidak pernah boleh menjadi target
+
+COSMUS sendiri, terminal dan shell, IDE dengan terminal terpadu, pengelola password dan vault, pengaturan sistem dan dialog izin, installer dan toko aplikasi, layar login dan dialog autentikasi, klien desktop jarak jauh dan mesin virtual, pengelola file, serta aplikasi yang berjalan dengan hak lebih tinggi. Browser hanya boleh `ui.read` dan `screen.read` pada rilis awal. Daftar ini tertanam di aplikasi, ditandai `blocked`, dan tidak bisa dibuka lewat pengaturan. Field password ditolak untuk dibaca maupun diisi di aplikasi mana pun.
+
+Aplikasi dikenali dari penanda tangan binari, bukan nama atau judul jendela: Team ID dan bundle ID di macOS, penerbit Authenticode di Windows, dan path milik root beserta hash di Linux. Aplikasi tanpa identitas yang dapat diverifikasi tidak dapat diaktifkan. Pembaruan aplikasi target dengan penanda tangan yang sama tetap berlaku. Hash yang berubah di Linux meminta grant baru.
+
+### Bekerja lewat layar
+
+Klik di sebuah gambar tidak menyebut artinya, jadi aturannya lebih ketat daripada kontrol aksesibilitas.
+
+- Yang ditangkap hanya satu jendela milik aplikasi yang diizinkan memakai `screen.read` dan lolos pemeriksaan penanda tangan. Tangkapan hanya terjadi setelah tombol ditekan orang atau untuk langkah yang disetujui. Tidak ada tangkapan berkala atau seluruh layar.
+- Gambarnya hanya ada di memori proses COSMUS, dibaca oleh pengenal teks milik OS, dan dilepas sebelum tulisannya dipakai. Gambarnya tidak pernah ditulis ke disk, log, database, atau jaringan, dan tidak pernah dikirim ke model.
+- Tulisannya adalah data dari luar. Yang dipakai untuk menyusun rencana disimpan di database terenkripsi sebagai bahan tugas, tampil utuh di tugas itu, dan untuk model cloud tampil lagi di pratinjau pengiriman.
+- `screen.type` dan `screen.press` selalu berkelas `external_send`, sehingga setiap klik dan ketikan memerlukan persetujuan dan bukti kehadiran sendiri. Database menolak kelas lain.
+- Gerbang 10 memerlukan izin Perekaman Layar, tepat satu tulisan yang cocok, dan tempat klik yang kosong dari tulisan lain. Bila aksesibilitas masih bisa menyebutkan yang ada di titik itu, kolom rahasia dan tombol terlarang ditolak dari namanya yang sebenarnya.
+- Tepat sebelum klik, layarnya dibaca lagi, umur bacaannya diperiksa, letaknya dibandingkan dengan yang disetujui, dan OS harus membenarkan jendela teratas di titik itu.
+- Kolom isian dikenali dari label di layar, lalu dibuktikan oleh aksesibilitas aplikasi itu sendiri: harus ada satu kolom yang bisa diisi di dekat labelnya. Sebelum mengetik dan sebelum setiap potongan ketikan, fokus harus benar-benar berada di kolom itu. Aplikasi yang tidak menyebutkan kolomnya, termasuk isi web milik proses lain, ditahan dengan `field_unproven`.
+- Tanda berhasil dibandingkan sebaris penuh, bukan sebagian. "Belum terkirim" tidak membuktikan "Terkirim". Tandanya juga harus baru muncul sesudah klik, di jendela yang diklik, di jendela yang baru terbuka, atau di jendela lain bila yang diklik sudah tertutup.
+- Teks yang diketik dibuktikan dari isi kolomnya, bukan dari gambar.
+- Yang diketik satu baris tanpa karakter kendali, sehingga tidak pernah menjadi Enter, Tab, atau pintasan.
+
+### Hentikan otomasi
+
+Tombol selalu terlihat di jendela COSMUS. Di macOS ada juga menu di menu bar dan pintasan global `⌃⌥⌘.` (dengan tombol titik). Keduanya hanya bisa menghentikan, tidak pernah melepas. Pintasannya didaftarkan secara eksklusif ke OS, sehingga COSMUS tidak memantau penekanan tombol dan tidak memerlukan izin tambahan. Windows dan Linux belum punya keduanya.
+
+Penghentian disimpan lebih dulu, baru diumumkan ke worker, dan bertahan setelah aplikasi dimulai ulang. Bila penyimpanannya gagal, otomasi tetap berhenti dan layar menjelaskan sebabnya. Pelepasan berikutnya harus berhasil menulis penghentian itu lebih dulu. Instalasi baru dimulai dalam keadaan berhenti. Memulai aplikasi, menguncinya, mengganti sesi, dan menemukan audit yang pernah diubah juga menghentikan otomasi.
+
+Penghentian mencegah langkah berikutnya dan tidak mengklaim membatalkan efek yang sudah terjadi. Melepasnya memerlukan bukti kehadiran dan tidak menghidupkan persetujuan lama.
+
+## Masukan yang tidak dipercaya
+
+Dokumen, notifikasi, pesan Telegram, keluaran model, metadata GGUF, teks dan tulisan di layar dari aplikasi lain, serta isi cadangan adalah data. Tidak satu pun dapat memberi izin, memilih target, mengubah kelas risiko, atau mengaktifkan workflow.
+
+- Teks tersebut diletakkan di blok terpisah berlabel sumber saat dikirim ke model. Penanda awal dan akhir blok memuat ID run yang acak, sehingga dokumen tidak bisa menulis akhir bloknya sendiri. Ini mengurangi, bukan mencegah, prompt injection. Pencegahnya adalah gerbang di atas, yang tetap berlaku ketika model sepenuhnya dikuasai penyerang.
+- Usulan workflow dari model masuk sebagai versi `model_suggestion` dan harus ditinjau orang sebelum bisa diaktifkan. Model hanya bisa menunjuk nomor dari daftar yang diberikan COSMUS, bukan menulis nama kontrol, letak, atau aksi sendiri. Tampilan tinjauan menonjolkan aplikasi, tujuan, dan nilai.
+- Markdown dirender tanpa HTML, gambar jarak jauh, atau pemuatan otomatis. Tautan menampilkan alamat aslinya dan dibuka hanya lewat klik, dengan skema `https` saja. Ini menutup kebocoran data lewat alamat gambar.
+- Validasi UUID, enum, JSON schema, limit halaman, dependensi DAG, ekstensi, dan magic bytes. Impor awal menerima file `.txt` dan `.md` berisi teks UTF-8 hingga 5 MiB. Impor dan pemulihan cadangan hanya membaca file biasa, karena membaca pipa atau perangkat bisa menggantung. Satu cuplikan paling banyak 8.000 Unicode scalar, delapan rujukan per run, judul 160, dan teks tugas 16.000 Unicode scalar.
+- SQL selalu berparameter. Path dibentuk dari UUID, dibuka relatif terhadap folder workspace tanpa mengikuti symlink atau reparse point. Path absolut dari payload ditolak. [OWASP Prompt Injection Prevention](https://cheatsheetseries.owasp.org/cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.html)
+
+## Data tersimpan dan kunci
+
+- Registry dan setiap workspace memakai SQLCipher. Artefak memakai XChaCha20-Poly1305. Kunci acak 32 byte berada di vault OS. Rinciannya ada di [database](03-database.md).
+- Vault berisi kunci database, refresh token, kunci provider, dan token bot. Token Hugging Face tidak disimpan sama sekali. Database hanya menyimpan referensi opaque.
+- Jika vault tidak tersedia atau terkunci, COSMUS tidak membuka workspace. Tidak ada penyimpanan sementara ke file biasa.
+- Kunci yang hilang membuat data tidak dapat dibaca siapa pun, termasuk pengembang. Saat workspace dibuat, tawarkan cadangan berpassphrase dan ingatkan sampai pengguna membuatnya atau menolaknya secara sadar.
+- Folder data hanya dapat diakses pengguna OS (`0700`, atau ACL setara). COSMUS memperingatkan bila folder berada di lokasi sinkronisasi cloud. Pengenalannya memakai nama folder iCloud Drive, Dropbox, OneDrive, Google Drive, Nextcloud, dan `CloudStorage` milik macOS. Aplikasi sinkronisasi yang diarahkan ke folder lain tidak dikenali.
+- Secret memakai tipe yang tidak dapat dicetak atau diserialisasi, dan dihapus dari memori setelah dipakai. Core dump dimatikan di semua build sebelum data dibuka. COSMUS menolak berjalan sebagai root atau Administrator.
+- Isi clipboard tidak dibaca tanpa tindakan tempel. COSMUS tidak menaruh secret ke clipboard.
+
+## Cadangan dan pemulihan
+
+Paket cadangan terenkripsi dengan kunci Argon2id dari passphrase minimal 12 karakter dengan 5 karakter berbeda. Formatnya ada di [database](03-database.md#format-cadangan). Secret tidak ikut. Nama file yang ditawarkan hanya memuat tanggal, karena nama file tidak terenkripsi. Ekspor memerlukan peran `owner`, sesi segar, dan bukti kehadiran untuk tindakan itu. Pemulihan memerlukan akun SSO yang sama, tenant yang masih memberi akses, dan bukti kehadiran. Validasi manifest, ukuran, skema, digest, foreign key, dan rantai audit dilakukan di staging. Workspace yang masih bisa dibuka hanya diganti bila pengguna memilihnya, dan data lamanya disimpan 30 hari. Folder yang kuncinya hilang disisihkan, tidak dihapus.
+
+COSMUS membuat salinan otomatis sekali sehari di perangkat ini, dengan kunci yang sama dengan workspace-nya. Setiap salinan dibuka lagi dan diperiksa sebelum dianggap ada. Paling banyak tujuh disimpan, paling lama 30 hari. Salinan ini melindungi dari data yang rusak, bukan dari perangkat yang hilang.
+
+Vault menyimpan penanda di luar database: identitas workspace serta urutan dan hash audit terakhir. Database yang auditnya lebih pendek dari penandanya tidak dibuka diam-diam. Pengguna memilih memulihkan salinan yang lebih baru atau menerima yang lama dengan bukti kehadiran, semua izinnya dimatikan, dan peristiwanya tercatat. Penanda hanya maju, dan ditulis setelah database-nya, sehingga proses yang mati di antaranya tidak mengunci pengguna.
+
+### Penghapusan
+
+Dokumen, tugas, proyek, dan workspace bisa dihapus setelah akibatnya ditampilkan. Tugas yang masih ditunggu tugas lain hanya bisa diarsipkan atau dihapus bersama pelepasan yang dilihat pengguna. Proyek harus diarsipkan dulu dan namanya diketik ulang. Workspace juga memerlukan peran `owner`, sesi segar, dan bukti kehadiran. Yang dihapus dikosongkan dari tabel dan indeks pencarian, sedangkan ID, angka pemakaian, XP, dan auditnya tetap. Penghapusan workspace menghancurkan kuncinya lebih dulu, dan dilanjutkan saat aplikasi dibuka lagi bila terhenti di tengah.
+
+Hasil pemulihan tidak membawa wewenang: semua target otomasi, workflow aktif, aturan notifikasi, pairing Telegram, izin cloud, dan approval dimatikan. Pengguna mengaktifkannya kembali satu per satu.
+
+## Jaringan
+
+Semua koneksi keluar melewati crate `egress`. Crate lain dilarang membuat klien HTTP atau socket, dan CI memeriksanya. Pengecualiannya hanya listener callback di `sso_client`.
+
+| Tujuan | Kapan | Syarat |
+| --- | --- | --- |
+| Issuer ESAS | Login, refresh, verifikasi | Selalu diizinkan, kecuali paksa offline |
+| Provider cloud yang terdaftar | Run rute `cloud` | Sesi segar, `cloud_allowed`, persetujuan run yang cocok |
+| Alamat dasar sebuah koneksi kompatibel OpenAI | Run rute `cloud` | Syarat yang sama. Alamatnya ditambahkan Owner atau Admin, hanya HTTPS ke nama domain publik. |
+| Daftar model milik provider yang sama | **Periksa** pada koneksi | Sesi segar, `cloud_allowed`, Owner atau Admin. Hanya `GET` tanpa isi. |
+| `huggingface.co`, `*.huggingface.co`, dan `*.hf.co` | Unduhan yang dimulai pengguna | Sesi segar, Owner atau Admin, dan file yang dipatok di katalog. Hanya `GET` tanpa kredensial. |
+| `api.telegram.org` | Menghubungkan bot, membaca perintah, dan mengirim pesan | Sesi segar. Menghubungkan memerlukan Owner atau Admin. Membaca hanya selama pairing aktif atau kode pairing berlaku. Mengirim hanya ke chat yang dipasangkan. |
+| Unix socket lokal | Runtime GGUF milik COSMUS | Folder berizin 0700 dan kredensial proses |
+
+- HTTPS dengan verifikasi sertifikat lewat trust store OS. Tidak ada pilihan melewati kesalahan sertifikat. Redirect ke mana pun tidak diikuti untuk provider dan ESAS. Untuk Hugging Face, redirect hanya diikuti ke host di tabel. Proxy dari environment atau OS tidak dipakai untuk provider, karena proxy memilih alamat akhirnya sendiri di luar pemeriksaan ini. Alamat privat, loopback, dan link-local ditolak setelah resolusi DNS untuk semua tujuan eksternal, kecuali issuer ESAS yang tertanam karena ESAS dapat dipasang di jaringan kantor.
+- Alamat provider yang dikenal berasal dari adapter. Hanya koneksi **Kompatibel OpenAI** yang alamatnya diisi pengguna, dan alamat itu tidak bisa menunjuk provider yang dikenal, alamat IP, atau nama lokal. Alamatnya tetap selama koneksi itu ada, tampil lengkap di daftar koneksi dan di setiap pratinjau, dan ikut dihitung di `egress_digest`.
+- `OPENAI_API_KEY` dan `OPENAI_API_BASE` dari environment hanya mengisi kolom setelah tombolnya ditekan. Nilainya tidak ditampilkan, tidak dicatat, dan baru masuk vault saat pengguna menghubungkan koneksinya.
+- Kredensial tidak pernah berada di query string. Token bot berada di path URL Telegram, sehingga URL itu disensor di semua log dan error.
+- `local_only` adalah bawaan. `COSMUS_FORCE_OFFLINE` menutup semua tujuan eksternal, termasuk ESAS, sehingga aplikasi mengikuti batas masa tenggang.
+- Tidak ada telemetri atau laporan crash otomatis pada rilis awal.
+
+### Persetujuan pengiriman ke cloud
+
+Pratinjau menampilkan provider, model, region, alamat, petunjuk untuk model, setiap cuplikan yang ikut dikirim, batas token, dan jumlah panggilan maksimum. Tombol **Kirim** membuka verifikasi OS, atau login ulang SSO bila verifikasi OS tidak ada. Buktinya menyebut run itu, disimpan bersama persetujuannya, dan diperiksa lagi saat pengiriman. Persetujuan berlaku 30 menit untuk run itu saja. Isi yang berubah menghasilkan `EGRESS_CHANGED`. Batas panggilan per run mencegah pengulangan yang menghabiskan biaya.
+
+- `egress_digest` adalah SHA-256 atas alamat, path, query, badan permintaan, dan semua header selain kunci API. Panjang tiap bagian ikut dihitung, sehingga batas antar bagian tidak bisa digeser.
+- Worker menyusun ulang permintaannya dari database, lalu menghitung digest dari permintaan yang akan dikirim. Digest, izin cloud, peran peminta, versi koneksi, persetujuan, masa berlaku, dan sisa panggilan diperiksa dalam satu transaksi yang juga menandai panggilannya terkirim.
+- Isi hanya keluar selama orang yang menyetujuinya sedang masuk. Run milik orang lain di perangkat yang sama menunggu orangnya.
+- Setelah izin cloud dimatikan atau koneksinya diputus, yang masih menunggu tidak bisa dikirim lagi dan pengiriman yang sedang berjalan diputus. Isi yang sudah sampai ke provider tidak bisa ditarik kembali.
+- Menghubungkan provider juga memerlukan bukti kehadiran untuk provider, region, alamat, dan model itu. Izin ruang kerja, atau bukti untuk koneksi lain, tidak berlaku. Trigger database menolak koneksi dan persetujuan pengiriman tanpa bukti yang cocok.
+- Kunci API disimpan di vault dengan nama acak. Saat koneksi diputus, kuncinya dihapus dari vault lebih dulu.
+
+## Runtime GGUF
+
+File model berasal dari luar dan parser-nya ditulis dalam C++, jadi runtime diperlakukan sebagai proses yang bisa dibobol.
+
+- Setiap file runtime dicocokkan dengan SHA-256 yang tertanam di aplikasi sebelum setiap start. File tambahan, file yang hilang, dan symlink membuat start ditolak. Runtime dijalankan dengan path absolut, argumen tetap, dan environment kosong.
+- Runtime hanya mendengarkan pada Unix socket di folder berizin 0700, dengan kredensial acak per start. Kredensial itu dikirim lewat pipa, sehingga tidak ada di daftar proses, environment, atau disk. UI web, daftar slot, dan cache prompt dimatikan. Port TCP tidak dipakai: sandbox macOS menganggap alamat LAN sebagai `localhost`, sehingga runtime yang dibobol tetap bisa membuka port yang terjangkau dari jaringan kantor.
+- Jalankan dalam sandbox: tanpa jaringan IP masuk maupun keluar, hanya baca file model yang dipilih, tanpa akses folder data, tanpa membuat proses anak, dengan batas memori dan CPU. Targetnya Landlock dan seccomp di Linux, AppContainer atau restricted token dengan Job Object di Windows, dan profil sandbox di macOS. Baru macOS yang terbukti. Di platform lain runtime tidak pernah dijalankan, dan layar mengatakannya.
+- Penjaga mematikan runtime yang melewati batas memori dan saat COSMUS berhenti, termasuk bila COSMUS dimatikan paksa. Bila penjaganya yang dimatikan paksa, COSMUS mematikan runtime. Memori dibatasi 1,25 kali perkiraan ditambah 512 MiB, dan 1 GiB RAM selalu tersisa. Kernel membatasi waktu CPU, ukuran file, dan jumlah file terbuka.
+- GPU tidak dipakai di macOS, karena izinnya membuka driver GPU dan kompilator shader kepada file dari luar. Keputusannya di [arsitektur](02-architecture.md#katalog-dan-runtime-model).
+- Ukuran, header, batas metadata, dan hash diperiksa sebelum file keluar dari staging. GGUF yang terbagi menjadi beberapa file ditolak. Model impor tanpa hash yang dikenal diberi label **Belum diverifikasi**. Uji load menghitung ulang hash seluruh file, sedangkan setiap run hanya mencocokkan ukurannya.
+- Runtime tidak menerima token SSO, kunci provider, atau DEK. [llama-server](https://github.com/ggml-org/llama.cpp/blob/b13706/tools/server/README.md) · [Hugging Face gated models](https://huggingface.co/docs/hub/en/models-gated)
+
+## Notifikasi dan Telegram
+
+- Semua sumber notifikasi mati sampai owner atau admin menyalakannya, dan yang terjadi sebelum itu tidak ikut masuk. Izin OS dan menyalakan sumber adalah dua keputusan terpisah. Bila izin OS dicabut, sumbernya berhenti dan hanya orang yang menyalakannya lagi.
+- Simpan identitas aplikasi, kategori, dan waktu. Judulnya hanya disimpan bila owner atau admin memilihnya, dan sudah teredaksi. Buang kode OTP, kata sandi, tautan masuk, dan notifikasi dari aplikasi autentikasi sebelum disimpan, juga ketika judulnya tidak disimpan. Yang dibuang hanya dihitung.
+- Aturan hanya memakai sumber, kategori, dan waktu, dengan deduplikasi, jeda, dan kuota. Isi notifikasi tidak bisa menjadi syarat. Akibatnya terbatas pada triase, draf, usulan, atau relay metadata. Draf hanya memuat judul yang ditulis pembuat aturannya.
+- Aturan bekerja selama orang yang menyalakannya masih owner atau admin aktif. Aturan yang baru atau diubah selalu mati.
+- **Hentikan otomasi** tidak menghentikan Inbox, karena menerima notifikasi dan membuat draf tidak menimbulkan efek di luar COSMUS. Yang ditahan adalah pengajuan usulan. Untuk berhenti menerima, matikan sumbernya.
+- Pairing dimulai di desktop dengan bukti kehadiran, kode acak sekali pakai yang berlaku tiga menit, dan lima percobaan. Desktop menampilkan identitas kandidat sebelum owner mengonfirmasi. Kode yang lewat waktunya hilang dari layar. Ikat bot, `chat_id`, `from.id`, akun, dan workspace. Satu bot hanya melayani satu workspace di perangkat, dan memasangkan chat baru mencabut yang lama beserta izinnya.
+- Terima hanya command terdaftar dari chat privat yang terpasang, dengan usia paling lama 2 menit. Update yang menumpuk saat offline dibuang, bukan dijalankan. Yang bukan dari chat itu tidak pernah dijawab.
+- Bot hanya dibaca selama orang yang dipasangkan sedang masuk dan masih owner atau admin. Saat aplikasi terkunci, `/status`, `/tasks`, dan `/help` tetap dijawab tanpa judul, sedangkan perintah lain ditolak.
+- Isi pesan yang keluar hanya jenis yang terdaftar: jumlah, status, kode run, sumber, dan kategori. Judul hanya disebut bila pemilik menyalakannya, dan pertanyaan persetujuan selalu menyebut judul workflow dan nama aplikasinya. Judul disamarkan seperti judul notifikasi, dan tautan serta tanda yang bisa ditekan dibuang.
+- Laporan otomatis mati secara bawaan. Aturan Inbox hanya bisa memakai akibat **Kabari lewat Telegram** selama laporan itu menyala, dan isinya hanya sumber dan kategori.
+- Persetujuan lewat Telegram membutuhkan desktop yang menyala, tidak terkunci, dan sesi segar. Mengizinkan chat menjawab memerlukan bukti kehadiran tersendiri. Setelah batas kunci lewat, keputusan menunggu pengguna kembali ke desktop. Mengunci aplikasi juga mengakhiri run yang menunggu, sehingga tombolnya ikut mati. Keterbatasan ini disengaja.
+- `/run` hanya membuat run `pending_approval`. Tombol persetujuan hanya ada untuk `read_only`, mati secara bawaan, sekali pakai, dan tidak mengirim hasil pembacaan ke Telegram. Akun Telegram yang dicuri karena itu tidak dapat menulis, mengirim, atau membaca data lewat COSMUS.
+- Error 409 dari `getUpdates` berarti token bot dipakai di tempat lain. Yang pertama ditunggu 30 detik, karena bisa berasal dari pembacaan COSMUS sendiri yang belum ditutup Telegram. Yang kedua dalam 10 menit menghentikan integrasi. Layar memberi tahu dan menyarankan token baru. Token yang ditolak Telegram langsung menghentikan integrasi.
+- COSMUS yang tetap menyala tanpa jendela hanya terjadi bila pengguna memilihnya. Kunci otomatis tetap berlaku.
+- Integrasi berhenti segera ketika sesi tidak segar. [Telegram Bot API](https://core.telegram.org/bots/api)
+
+## Audit
+
+- Catat login, logout, pencabutan, perubahan grant, permintaan dan keputusan persetujuan, bukti kehadiran, efek, penghentian, pengiriman cloud, pairing, ekspor, pemulihan, dan setiap penolakan.
+- Baris audit workspace dan `security_events` registry hanya bisa ditambah dan terhubung dengan HMAC. Verifikasi sesi rutin yang berhasil tidak dicatat agar jejaknya tetap terbaca. Rantai yang putus menghentikan otomasi dan menampilkan peringatan sampai owner memeriksanya.
+- Audit berisi ID, digest, dan hasil. Token, prompt, isi dokumen, nilai field, dan notifikasi tidak dicatat. Redaksi berlaku di semua level log.
+
+### Catatan kerja
+
+Folder `log` berisi catatan untuk diagnosa: waktu, nama peristiwa, kode, ID run, dan berhasil atau tidaknya. Nama peristiwa dan kodenya hanya bisa berasal dari daftar di kode sumber, dan ID yang bukan UUID dibuang, sehingga teks dari pekerjaan tidak punya jalan masuk. Setiap tes layanan memeriksa catatannya sendiri di akhir. Filenya paling besar 512 KB, paling banyak empat, dan dihapus setelah 14 hari. Build rilis tidak mencetak pesan kesalahan program, hanya tempatnya di kode. Catatan ini tidak dikirim ke mana pun. Pengguna bisa menyalinnya dari Pengaturan.
+
+## Profil uji coba
+
+Berlaku hanya untuk build dengan fitur `pilot`. Kedua belas gerbang, peran, audit, dan larangan menulis token atau isi pekerjaan ke log tetap sama.
+
+- Lisensi di Keychain menggantikan token ESAS, dan diperiksa di `Sessions::authorize` untuk setiap perintah, pekerja, dan penjadwal.
+- Saat masa aktifnya habis, epoch workspace dinaikkan, antrean ditutup, run yang berjalan dihentikan, lalu kodenya dihapus dari Keychain dan dibaca ulang untuk memastikannya kosong.
+- Audit aplikasi mencatat `pilot.consent`, `pilot.license_activated`, `pilot.license_ended`, `pilot.work_exported`, dan `pilot.work_erased`, dengan ID dan alasannya saja.
+- Ekspor dan penghapusan data kerja memerlukan bukti kehadiran.
+- Bagian yang belum terbukti ditahan di inti. Daftarnya di [12-pilot-macos.md](12-pilot-macos.md#cakupan).
+
+## Rantai pasok dan rilis
+
+- `Cargo.lock` di-commit dan build memakai `--locked`. `cargo deny` memeriksa advisory, lisensi, sumber, dan batas crate pada setiap perubahan. Advisory yang dikecualikan ditulis di `deny.toml` beserta alasannya. Dependensi baru ditinjau orang.
+- Lint menolak `std::process::Command`, klien HTTP, dan `unsafe` di luar crate yang diizinkan.
+- Binari ditandatangani di tiga platform, dan dinotarisasi di macOS dengan hardened runtime. Publikasikan hash dan SBOM. Kunci penandatanganan tidak berada di mesin pengembang.
+- Rilis awal tidak memperbarui dirinya. Pengguna memasang versi baru dari paket bertanda tangan. Data dari skema lebih baru menolak dibuka oleh versi lama.
+
+## Penanganan insiden
+
+| Kejadian | Tindakan pengguna | Tindakan pengelola |
+| --- | --- | --- |
+| Laptop hilang | Keluar dari console ESAS di perangkat lain, ganti kunci provider dan token bot | Tangguhkan akun bila perlu |
+| Akun SSO dibajak | Ganti password dan pasang 2FA, yang mencabut semua token | Ikuti [penanganan insiden ESAS](../../SSO-AUTH/docs/sso-incidents.md) |
+| Aksi mencurigakan | Tekan **Hentikan otomasi**, periksa audit | Nonaktifkan client COSMUS untuk memutus semua sesi |
+| Rilis COSMUS bermasalah | Berhenti memakai versi itu | Nonaktifkan client, terbitkan versi dan `client_id` baru |
+| Token bot bocor | Cabut token di BotFather, lalu putuskan koneksi | — |
+
+## Verifikasi sebelum rilis
+
+Setiap baris diuji otomatis dan menahan rilis bila gagal.
+
+| Fokus | Verifikasi |
+| --- | --- |
+| Persetujuan | Uji properti: kombinasi acak dari keadaan kedua belas gerbang. Executor palsu hanya mencatat efek bila semuanya sah. |
+| Tipe dan skema | Uji bahwa membuat `ApprovedStep` di luar gerbang gagal dikompilasi. Jalankan skenario serangan skema dan cabut trigger satu per satu untuk memastikan tesnya mendeteksi. |
+| Sesi | Semua kasus pada [integrasi SSO](08-sso-integration.md), termasuk pencabutan saat run berjalan |
+| Isolasi | Dua akun dan dua tenant. ID, file, cursor, event, dan cadangan silang ditolak. |
+| Layar | Pembacaan jendela sendiri tidak menulis satu byte pun ke disk. Tulisan kembar, tempat yang tertutup, kolom rahasia, dan penghentian sebelum klik menghasilkan 0 efek. |
+| Injeksi | Kumpulan dokumen, notifikasi, pesan, tulisan di layar, keluaran model, dan metadata model yang berisi instruksi menghasilkan 0 efek dan 0 perubahan izin |
+| Data tersimpan | Cari penanda uji di semua file, WAL, cadangan, log, dan crash dump. Hasilnya harus nol. |
+| Jaringan | Paksa offline, redirect ke luar daftar, DNS ke alamat privat, sertifikat palsu, dan koneksi keluar dari runtime GGUF |
+| Penghentian | Tekan stop pada setiap titik antar langkah. Tidak ada langkah baru sesudahnya, juga setelah aplikasi dimulai ulang. |

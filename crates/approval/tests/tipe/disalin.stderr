@@ -1,0 +1,5 @@
+error[E0599]: no method named `clone` found for struct `ApprovedStep` in the current scope
+ --> tests/tipe/disalin.rs:4:11
+  |
+4 |     (step.clone(), step)
+  |           ^^^^^ method not found in `ApprovedStep`

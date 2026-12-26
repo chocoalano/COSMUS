@@ -1,0 +1,8 @@
+: SIMULASI. Disusun menurut dokumentasi provider, bukan rekaman panggilan sungguhan.
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"RAHASIA PIKIRAN","thought":true}]}}],"usageMetadata":{"promptTokenCount":420,"totalTokenCount":420},"responseId":"gem-uji-1"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Brief: Kopi Susu Pagi, "}]}}],"usageMetadata":{"promptTokenCount":420,"candidatesTokenCount":10,"thoughtsTokenCount":64,"totalTokenCount":494},"responseId":"gem-uji-1"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Rp18.000 ☕, buka 07.00."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":420,"cachedContentTokenCount":100,"candidatesTokenCount":146,"thoughtsTokenCount":64,"totalTokenCount":630},"responseId":"gem-uji-1"}
+

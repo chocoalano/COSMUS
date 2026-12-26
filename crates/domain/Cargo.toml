@@ -1,0 +1,16 @@
+[package]
+name = "cosmus-domain"
+description = "ID, status, model domain, dan aturan transisi. Tanpa database, jaringan, atau UI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+jiff.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

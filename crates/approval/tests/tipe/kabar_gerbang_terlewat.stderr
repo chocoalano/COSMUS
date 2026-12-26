@@ -1,0 +1,5 @@
+error[E0063]: missing field `session` in initializer of `RelayGates<'_>`
+ --> tests/tipe/kabar_gerbang_terlewat.rs:5:13
+  |
+5 |     let _ = RelayGates { dispatch: &open };
+  |             ^^^^^^^^^^ missing `session`

@@ -1,0 +1,17 @@
+error[E0382]: use of moved value: `step`
+ --> tests/tipe/dipakai_dua_kali.rs:7:13
+  |
+5 | fn misuse(step: ApprovedStep) {
+  |           ---- move occurs because `step` has type `ApprovedStep`, which does not implement the `Copy` trait
+6 |     perform(step);
+  |             ---- value moved here
+7 |     perform(step);
+  |             ^^^^ value used here after move
+  |
+note: consider changing this parameter type in function `perform` to borrow instead if owning the value isn't necessary
+ --> tests/tipe/dipakai_dua_kali.rs:3:15
+  |
+3 | fn perform(_: ApprovedStep) {}
+  |    -------    ^^^^^^^^^^^^ this parameter takes ownership of the value
+  |    |
+  |    in this function

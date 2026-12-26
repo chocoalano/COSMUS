@@ -1,0 +1,31 @@
+[package]
+name = "cosmus-egress"
+description = "Satu-satunya klien jaringan COSMUS dan daftar tujuannya."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Mengarahkan provider ke server palsu. `scripts/check.sh` menolak fitur ini di aplikasi.
+test-support = []
+
+[dependencies]
+cosmus-approval.workspace = true
+cosmus-domain.workspace = true
+http.workspace = true
+reqwest.workspace = true
+secrecy.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+cosmus-egress = { path = ".", features = ["test-support"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

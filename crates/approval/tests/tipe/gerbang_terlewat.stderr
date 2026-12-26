@@ -1,0 +1,9 @@
+error[E0046]: not all trait items implemented, missing: `lock`, `can_see_screen`, `asked_spot`
+ --> tests/tipe/gerbang_terlewat.rs:6:1
+  |
+6 | impl Live for Forgetful {
+  | ^^^^^^^^^^^^^^^^^^^^^^^ missing `lock`, `can_see_screen`, `asked_spot` in implementation
+  |
+  = help: implement the missing item: `fn lock(&self) -> Lock { todo!() }`
+  = help: implement the missing item: `fn can_see_screen(&self) -> bool { todo!() }`
+  = help: implement the missing item: `fn asked_spot(&self) -> Option<Spot> { todo!() }`

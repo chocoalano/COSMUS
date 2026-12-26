@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>id.cosmus.pengembangan</string>
+	<key>CFBundleName</key>
+	<string>COSMUS</string>
+	<key>CFBundleDisplayName</key>
+	<string>COSMUS</string>
+	<key>CFBundleExecutable</key>
+	<string>cosmus</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>id</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.productivity</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>COSMUS membaca judul dan waktu acara yang segera dimulai untuk mengisi Inbox di Mac ini. Kalender tidak diubah dan isinya tidak dikirim.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>COSMUS membaca judul dan waktu pengingat yang jatuh tempo untuk mengisi Inbox di Mac ini. Pengingat tidak diubah dan isinya tidak dikirim.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>

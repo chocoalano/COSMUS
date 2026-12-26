@@ -1,0 +1,20 @@
+: SIMULASI. Disusun menurut dokumentasi provider, bukan rekaman panggilan sungguhan.
+
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_uji_1","status":"in_progress","usage":null}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","item":{"type":"reasoning","id":"rs_1"}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_1","delta":"Brief: Kopi Susu Pagi, "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_1","delta":"Rp18.000 ☕, buka 07.00."}
+
+event: response.output_text.done
+data: {"type":"response.output_text.done","item_id":"msg_1","text":"Brief: Kopi Susu Pagi, Rp18.000 ☕, buka 07.00."}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_uji_1","status":"completed","usage":{"input_tokens":420,"input_tokens_details":{"cached_tokens":100,"cache_write_tokens":20},"output_tokens":210,"output_tokens_details":{"reasoning_tokens":64},"total_tokens":630}}}
+

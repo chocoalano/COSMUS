@@ -1,0 +1,523 @@
+//! Tugas, pengetahuan, pemakaian, dan cadangan dari sudut pengguna.
+//! AC-04, AC-05, AC-06, AC-10, AC-11, AC-15, AC-16, AC-42.
+
+mod common;
+
+use std::{fs, path::PathBuf, sync::Arc, sync::atomic::Ordering::SeqCst, time::Duration};
+
+use common::{Backstage, until, window::Window};
+use cosmus_ai_gateway::{NoModel, Simulator};
+use cosmus_app_core::{Board, rules::TaskStatus};
+use cosmus_desktop::Screen;
+use cosmus_presence::Purpose;
+use cosmus_storage_sqlite::{Binding, Workspace};
+use gpui::{TestAppContext, px, size};
+
+const PHRASE: &str = "kopi hujan lampu 27 sepeda";
+
+/// Ruang kerja terbuka di halaman Tugas.
+fn tasks(back: Backstage, cx: &mut TestAppContext) -> Window<'_> {
+    let mut window = Window::open(back, cx);
+    window.sign_in(|_| {});
+    window.create("Studio");
+    window.click("menu-tugas");
+    window.wait(Screen::Tasks);
+    window
+}
+
+fn board(window: &Window) -> Arc<Board> {
+    window.back.app.opened().unwrap().unwrap().board
+}
+
+fn task_is(window: &mut Window, title: &str, status: TaskStatus) {
+    until(&format!("{title} menjadi {status:?}"), || {
+        window.cx.run_until_parked();
+        board(window).tasks.iter().any(|task| task.title == title && task.status == status)
+    });
+    window.settle();
+}
+
+fn project(window: &mut Window) {
+    window.fill("nama-proyek", "Kampanye");
+    window.click("buat-proyek");
+    window.wait_for("Belum ada tugas");
+}
+
+/// Tugas baru untuk Raka.
+fn task(window: &mut Window, title: &str, kind: &'static str, instructions: &str) {
+    window.click("tugas-baru");
+    window.fill("judul-tugas", title);
+    window.fill("instruksi", instructions);
+    window.click(kind);
+    window.click("agen-0");
+    window.click("simpan-tugas");
+    window.wait_for(&format!("Tugas terpilih: {title}"));
+}
+
+/// Tanda lulus M3: brief, naskah, lalu checklist lokal, semuanya lewat layar.
+#[gpui::test]
+fn the_example_is_finished_from_the_screen(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::new(), cx);
+    window.click("proyek-contoh");
+    window.wait_for("Contoh: promosi kopi");
+    for (row, title) in
+        [("tugas-0", "Brief promosi"), ("tugas-1", "Naskah promosi"), ("tugas-2", "Checklist tayang")]
+    {
+        window.click(row);
+        window.wait_for(&format!("Tugas terpilih: {title}"));
+        window.click("jalankan");
+        task_is(&mut window, title, TaskStatus::Review);
+        window.wait_for("Menunggu tinjauan");
+        if title == "Checklist tayang" {
+            window.wait_for("Siap dijadwalkan. COSMUS tidak menerbitkan apa pun.");
+        } else {
+            window.wait_for("Contoh dari simulator. Tidak ada model yang dipanggil.");
+        }
+        window.click("setujui");
+        task_is(&mut window, title, TaskStatus::Approved);
+        window.wait_for("Hasilnya disetujui.");
+    }
+
+    window.click("menu-pemakaian");
+    window.wait(Screen::Usage);
+    for shown in ["1.100", "500", "1.600", "420 masuk + 210 keluar", "0 token", "simulator-cosmus · Simulasi"]
+    {
+        window.wait_for(shown);
+    }
+    window.click("rute-rules");
+    window.assert_hidden("420 masuk + 210 keluar");
+    window.wait_for("Checklist tayang");
+    window.click("rute-gguf");
+    window.assert_hidden("Checklist tayang");
+    window.wait_for("420 masuk + 210 keluar");
+
+    window.click("menu-kantor");
+    window.wait_for("Token kerja 1.600");
+    window.click("agen-raka");
+    window.wait_for("Tingkat 1 · 15 XP");
+}
+
+/// AC-40. Riwayat yang diubah di luar COSMUS diumumkan, dan cadangan baru ditolak.
+#[gpui::test]
+fn an_edited_audit_is_announced(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::new(), cx);
+    project(&mut window);
+    window.click("menu-kantor");
+    window.wait(Screen::Workspace);
+    assert!(!window.has("audit-rusak"));
+    let opened = window.back.app.opened().unwrap().unwrap();
+    window.click("tutup");
+    window.wait(Screen::Home);
+    let binding =
+        Binding { workspace_id: opened.id, issuer: window.back.esas.issuer(), tenant_id: "t-1".into() };
+    Workspace::open(&window.back.data, &*window.back.vault, &binding)
+        .unwrap()
+        .connection()
+        .execute_batch(
+            "DROP TRIGGER audit_no_update; UPDATE audit_events SET action = 'x' WHERE sequence = 1",
+        )
+        .unwrap();
+
+    window.click("buka-0");
+    window.wait(Screen::Workspace);
+    window.wait_for("Riwayat keamanan ruang kerja ini tidak utuh");
+    window.click("menu-pengaturan");
+    window.wait_for("Tidak utuh");
+}
+
+/// AC-04.
+#[gpui::test]
+fn a_task_is_written_checked_and_archived(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::new(), cx);
+    project(&mut window);
+    window.click("tugas-baru");
+    window.click("simpan-tugas");
+    window.wait_for("Nama atau judul harus diisi");
+    window.fill("judul-tugas", "Brief");
+    window.click("simpan-tugas");
+    window.wait_for("Tugas terpilih: Brief");
+    window.wait_for("Lengkapi instruksi dan agennya");
+    assert!(!window.has("jalankan"), "draf belum bisa dijalankan");
+
+    window.click("ubah-tugas");
+    window.fill("instruksi", "Baris satu");
+    window.press("enter");
+    window.cx.simulate_input("baris dua");
+    window.click("agen-0");
+    window.click("simpan-tugas");
+    task_is(&mut window, "Brief", TaskStatus::Ready);
+    assert_eq!(board(&window).tasks[0].instructions, "Baris satu\nbaris dua");
+
+    task(&mut window, "Periksa", "jenis-checklist", "cari: kopi");
+    window.click("ubah-tugas");
+    window.click("prasyarat-0");
+    window.click("simpan-tugas");
+    window.wait_for("Menunggu disetujui: Brief");
+    window.click("jalankan");
+    assert_eq!(board(&window).tasks[1].status, TaskStatus::Ready, "tombolnya mati selama prasyarat terbuka");
+
+    window.click("arsip-tugas");
+    window.wait_for("Ya, arsipkan");
+    assert_eq!(board(&window).tasks.len(), 2, "klik pertama hanya bertanya");
+    window.click("arsip-tugas");
+    until("diarsipkan", || {
+        window.cx.run_until_parked();
+        board(&window).tasks.len() == 1
+    });
+}
+
+/// AC-10, AC-11. Hasil lama, catatan, dan alasannya tetap bisa dibaca.
+#[gpui::test]
+fn a_revision_keeps_the_earlier_result_and_the_reason(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::new(), cx);
+    project(&mut window);
+    task(&mut window, "Naskah", "jenis-script", "Tulis tentang teh.");
+    window.click("jalankan");
+    task_is(&mut window, "Naskah", TaskStatus::Review);
+    window.click("minta-revisi");
+    window.wait_for("Tulis dulu apa yang perlu diperbaiki");
+    assert_eq!(board(&window).tasks[0].status, TaskStatus::Review);
+    window.fill("catatan", "Terlalu panjang.");
+    window.click("minta-revisi");
+    task_is(&mut window, "Naskah", TaskStatus::RevisionRequested);
+    window.wait_for("ikut dikirim ke model");
+    window.wait_for("Terlalu panjang.");
+
+    window.click("jalankan");
+    task_is(&mut window, "Naskah", TaskStatus::Review);
+    window.click("setujui");
+    task_is(&mut window, "Naskah", TaskStatus::Approved);
+    for shown in ["Pengerjaan 1", "Pengerjaan 2", "Terlalu panjang.", "Peninjau meminta revisi."] {
+        window.wait_for(shown);
+    }
+    window.click("hasil-1");
+    window.wait_for("Hasil pengerjaan 1");
+    assert_eq!(board(&window).xp.values().sum::<i64>(), 25, "revisi tidak memberi XP");
+}
+
+/// AC-06, AC-15.
+#[gpui::test]
+fn an_excerpt_is_picked_in_a_document_and_named_with_the_result(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::new(), cx);
+    project(&mut window);
+    task(&mut window, "Brief", "jenis-brief", "Ringkas bahannya.");
+    window.click("tambah-cuplikan");
+    window.wait(Screen::Knowledge);
+    window.wait_for("Belum ada dokumen");
+
+    let path = window.back.data.join("catatan.md");
+    fs::write(&path, "Harga kopi Rp18.000.\nRahasia dapur.").unwrap();
+    pick(&mut window, "impor", Some(path.clone()));
+    window.click("dokumen-0");
+    window.wait_for("Harga kopi Rp18.000.");
+    window.click("pakai-cuplikan");
+    window.wait_for("Pilih teksnya dulu");
+    window.click("bacaan");
+    window.press("cmd-up");
+    window.press("shift-end");
+    window.click("pakai-cuplikan");
+    window.wait(Screen::Tasks);
+    window.wait_for("catatan, versi 1, karakter 1 sampai 20");
+    window.click("jalankan");
+    task_is(&mut window, "Brief", TaskStatus::Review);
+    let run = board(&window).detail.as_ref().unwrap().runs[0].clone();
+    assert_eq!(run.sources[0].text, "Harga kopi Rp18.000.");
+    assert!(!run.result.unwrap().contains("Rahasia dapur"), "hanya cuplikan yang dikirim");
+
+    // Versi baru tidak mengubah yang sudah dipakai.
+    fs::write(&path, "Harga kopi Rp20.000.").unwrap();
+    window.click("menu-pengetahuan");
+    pick(&mut window, "impor-versi", Some(path));
+    window.wait_for("Harga kopi Rp20.000.");
+    // Hasilnya sedang ditinjau, jadi bahannya tidak bisa ditambah lagi.
+    window.click("bacaan");
+    window.press("cmd-a");
+    window.click("pakai-cuplikan");
+    window.settle();
+    assert_eq!(window.screen(), Screen::Knowledge);
+    window.click("versi-1");
+    window.wait_for("Harga kopi Rp18.000.");
+    window.fill("cari", "20.000");
+    window.press("enter");
+    window.wait_for("Pencarian mencocokkan awal kata");
+    window.click("hapus-cari");
+    window.fill("cari", "Rp20.000");
+    window.press("enter");
+    window.wait_for("1 temuan");
+    window.click("temuan-0");
+    window.wait_for("Harga kopi Rp20.000.");
+    window.click("menu-tugas");
+    window.wait_for("catatan, versi 1, karakter 1 sampai 20");
+}
+
+fn pick(window: &mut Window, id: &'static str, path: Option<PathBuf>) {
+    window.click(id);
+    until("dialog berkas", || {
+        window.cx.run_until_parked();
+        window.cx.did_prompt_for_paths()
+    });
+    window.cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && !options.multiple);
+        path.map(|path| vec![path])
+    });
+    window.settle();
+}
+
+#[gpui::test]
+fn a_file_that_is_not_text_is_refused_with_a_reason(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::new(), cx);
+    project(&mut window);
+    window.click("menu-pengetahuan");
+    pick(&mut window, "impor", None);
+    assert!(!window.has("pesan"), "membatalkan dialog bukan kesalahan");
+    let path = window.back.data.join("foto.png");
+    fs::write(&path, [0, 159, 146, 150]).unwrap();
+    pick(&mut window, "impor", Some(path));
+    window.wait_for("Pilih file .txt atau .md");
+    assert!(board(&window).documents.is_empty());
+}
+
+/// AC-05. Tanpa model, aturan lokal tetap bekerja.
+#[gpui::test]
+fn without_a_model_only_checklists_run(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::with_model(Arc::new(NoModel)), cx);
+    project(&mut window);
+    task(&mut window, "Brief", "jenis-brief", "Tulis.");
+    window.wait_for("Belum ada model AI di perangkat ini");
+    window.click("jalankan");
+    assert_eq!(board(&window).tasks[0].status, TaskStatus::Ready);
+    task(&mut window, "Periksa", "jenis-checklist", "Lihat naskahnya");
+    window.click("jalankan");
+    task_is(&mut window, "Periksa", TaskStatus::Review);
+    window.wait_for("Periksa sendiri: Lihat naskahnya");
+}
+
+/// Kerja yang sedang berjalan bisa dihentikan, dan pemakaiannya jujur tidak diketahui.
+#[gpui::test]
+fn a_running_task_can_be_stopped(cx: &mut TestAppContext) {
+    let slow = Arc::new(Simulator::new(Duration::from_secs(600)));
+    let mut window = tasks(Backstage::with_model(slow), cx);
+    project(&mut window);
+    task(&mut window, "Brief", "jenis-brief", "Tulis.");
+    window.click("jalankan");
+    task_is(&mut window, "Brief", TaskStatus::Running);
+    window.click("menu-kantor");
+    window.click("agen-raka");
+    window.wait_for("Menyusun brief");
+    window.click("buka-tugas");
+    window.wait(Screen::Tasks);
+    window.click("batalkan-run");
+    task_is(&mut window, "Brief", TaskStatus::Ready);
+    window.wait_for("Dibatalkan");
+    window.wait_for("Tidak diketahui");
+}
+
+/// Yang sedang ditulis tidak tampil di layar kunci dan tidak hilang karenanya.
+#[gpui::test]
+fn a_lock_hides_the_work_but_keeps_the_draft(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::new(), cx);
+    project(&mut window);
+    task(&mut window, "Rahasia judul", "jenis-brief", "Rahasia isi");
+    window.click("tugas-baru");
+    window.fill("judul-tugas", "Rahasia draf");
+    window.back.app.lock();
+    window.wait(Screen::Locked);
+    window.assert_hidden("Rahasia");
+    window.click("buka-kunci");
+    until("terbuka", || window.screen() != Screen::Locked);
+    window.click("menu-tugas");
+    window.wait_for("Rahasia draf");
+
+    window.back.app.close_workspace();
+    window.click("menu-pengaturan");
+    window.click("menu-kantor");
+    window.wait(Screen::Home);
+    window.assert_hidden("Rahasia");
+    assert!(!window.has("menu-tugas"), "tanpa ruang kerja tidak ada halaman tugas");
+}
+
+/// AC-42.
+#[gpui::test]
+fn a_backup_is_offered_made_and_restored(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::new(), cx);
+    project(&mut window);
+    window.click("menu-kantor");
+    window.wait_for("Ruang kerja ini belum punya cadangan");
+    window.click("ke-cadangan");
+    window.wait(Screen::Settings);
+    let file = window.back.data.join("studio.cosmus");
+    let refused = [("pendek", "pendek", "paling sedikit 12"), (PHRASE, "kopi hujan", "tidak sama")];
+    for (phrase, again, reason) in refused {
+        window.fill("frasa", phrase);
+        window.fill("frasa-ulang", again);
+        window.click("buat-cadangan");
+        window.wait_for(reason);
+        assert!(!window.cx.did_prompt_for_new_path(), "{reason}");
+    }
+    window.fill("frasa", PHRASE);
+    window.fill("frasa-ulang", PHRASE);
+    window.assert_hidden(PHRASE);
+    window.back.os.refuses.store(true, SeqCst);
+    save(&mut window, &file);
+    window.wait_for("Verifikasi dibatalkan atau gagal");
+    assert!(!file.exists(), "tanpa verifikasi tidak ada file");
+
+    window.back.os.refuses.store(false, SeqCst);
+    window.fill("frasa", PHRASE);
+    window.fill("frasa-ulang", PHRASE);
+    save(&mut window, &file);
+    window.wait_for("Cadangan tersimpan");
+    assert!(file.exists());
+    assert_eq!(window.back.os.asked.lock().unwrap().last(), Some(&Purpose::ExportBackup.into()));
+
+    // Folder datanya hilang, misalnya karena perangkatnya rusak.
+    let id = window.back.app.opened().unwrap().unwrap().id;
+    window.click("menu-kantor");
+    window.assert_hidden("belum punya cadangan");
+    window.click("tutup");
+    window.wait(Screen::Home);
+    fs::remove_dir_all(window.back.data.join("workspaces").join(&id)).unwrap();
+    window.click("pulihkan");
+    window.fill("frasa-pulih", "kopi hujan lampu 28 sepeda");
+    pick(&mut window, "pilih-cadangan", Some(file.clone()));
+    window.wait_for("Frasa sandinya salah, atau file ini rusak.");
+    window.fill("frasa-pulih", PHRASE);
+    pick(&mut window, "pilih-cadangan", Some(file));
+    window.wait_for("dipulihkan");
+    assert_eq!(window.back.os.asked.lock().unwrap().last(), Some(&Purpose::RestoreBackup.into()));
+    window.click("buka-0");
+    window.wait(Screen::Workspace);
+    window.click("menu-tugas");
+    window.wait_for("Kampanye");
+}
+
+fn save(window: &mut Window, file: &std::path::Path) {
+    window.click("buat-cadangan");
+    until("dialog simpan", || {
+        window.cx.run_until_parked();
+        window.cx.did_prompt_for_new_path()
+    });
+    window.cx.simulate_new_path_selection(|_| Some(file.to_owned()));
+    window.settle();
+}
+
+/// Laptop yang ditinggal lalu terkunci tidak menyimpan frasa yang sudah diketik untuk orang berikutnya.
+#[gpui::test]
+fn locking_forgets_a_passphrase_that_was_typed(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::new(), cx);
+    window.click("menu-pengaturan");
+    window.fill("frasa", PHRASE);
+    window.fill("frasa-ulang", PHRASE);
+    lock_and_unlock(&mut window, Screen::Workspace);
+    window.click("menu-pengaturan");
+    window.click("buat-cadangan");
+    window.wait_for("paling sedikit 12");
+    assert!(!window.cx.did_prompt_for_new_path());
+
+    window.click("menu-kantor");
+    window.click("tutup");
+    window.wait(Screen::Home);
+    window.click("pulihkan");
+    window.fill("frasa-pulih", PHRASE);
+    lock_and_unlock(&mut window, Screen::Home);
+    window.click("pulihkan");
+    window.click("pilih-cadangan");
+    window.wait_for("Ketik frasa sandi cadangannya dulu.");
+}
+
+fn lock_and_unlock(window: &mut Window, back_to: Screen) {
+    window.click("kunci");
+    window.wait(Screen::Locked);
+    window.click("buka-kunci");
+    window.wait(back_to);
+}
+
+/// Untuk perangkat tanpa verifikasi OS, buktinya login ulang di browser.
+#[gpui::test]
+fn without_os_verification_the_browser_confirms_a_backup(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::new(), cx);
+    window.back.os.can_confirm.store(false, SeqCst);
+    window.click("menu-pengaturan");
+    window.fill("frasa", PHRASE);
+    window.fill("frasa-ulang", PHRASE);
+    let file = window.back.data.join("studio.cosmus");
+    save(&mut window, &file);
+    window.finish_login(|_| {});
+    window.wait_for("Cadangan tersimpan");
+    assert!(file.exists());
+}
+
+#[gpui::test]
+fn a_backup_can_be_declined_and_xp_can_be_hidden(cx: &mut TestAppContext) {
+    let mut window = Window::signed_in(cx);
+    window.create("Studio");
+    window.click("agen-raka");
+    window.wait_for("Tingkat 1 · 0 XP");
+    window.click("tanpa-cadangan");
+    until("tawaran hilang", || {
+        window.cx.run_until_parked();
+        !window.has("tanpa-cadangan")
+    });
+    window.click("menu-pengaturan");
+    window.wait_for("Anda memilih tanpa cadangan");
+    window.wait_for("Menunda cadangan");
+    window.click("tampilkan-xp");
+    window.settle();
+    window.click("menu-kantor");
+    window.assert_hidden("XP");
+}
+
+const SMALL: gpui::Size<gpui::Pixels> = size(px(960.), px(640.));
+
+/// Yang difokus lewat papan ketik selalu terlihat, juga di halaman yang lebih panjang dari jendelanya.
+#[gpui::test]
+fn keyboard_focus_stays_in_view(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::new(), cx);
+    window.cx.simulate_resize(SMALL);
+    window.click("menu-pengaturan");
+    window.wait(Screen::Settings);
+    let mut names = Vec::new();
+    for key in ["tab"; 40].into_iter().chain(["shift-tab"; 40]) {
+        window.press(key);
+        let Some((name, place)) = window.focused() else { continue };
+        assert!(place.top() >= px(0.) && place.bottom() <= SMALL.height, "{name} di {place:?}");
+        let is_covered = place.left() > px(80.) && place.top() < px(56.) && place.bottom() > px(56.);
+        assert!(!is_covered, "{name} tertutup header: {place:?}");
+        names.push(name);
+    }
+    for name in ["Terang", "Kunci API", "Ulangi frasa sandi", "Buat cadangan"] {
+        assert!(names.iter().any(|known| known == name), "{name} tidak bisa dicapai: {names:?}");
+    }
+}
+
+/// Tawaran cadangan membawa pengguna ke kolomnya, bukan hanya ke halamannya.
+#[gpui::test]
+fn the_backup_offer_leads_to_its_field(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::new(), cx);
+    window.cx.simulate_resize(SMALL);
+    window.click("menu-kantor");
+    window.wait(Screen::Workspace);
+    window.click("ke-cadangan");
+    window.wait(Screen::Settings);
+    let (name, place) = window.focused().expect("kolomnya difokus");
+    assert_eq!(name, "Frasa sandi, minimal 12 karakter");
+    assert!(place.top() >= px(56.) && place.bottom() <= SMALL.height, "{place:?}");
+}
+
+/// Alasan penolakan terlihat walaupun halamannya sedang digulir.
+#[gpui::test]
+fn a_refusal_is_seen_from_the_end_of_a_page(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::new(), cx);
+    window.cx.simulate_resize(SMALL);
+    window.click("menu-kantor");
+    window.click("ke-cadangan");
+    window.wait(Screen::Settings);
+    window.cx.simulate_input("pendek");
+    window.press("tab");
+    window.cx.simulate_input("pendek");
+    window.press("enter");
+    window.settle();
+    window.cx.run_until_parked();
+    let bounds = window.cx.debug_bounds("pesan").expect("alasan ditampilkan");
+    assert!(bounds.top() >= px(56.) && bounds.bottom() <= SMALL.height, "{bounds:?}");
+}

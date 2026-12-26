@@ -1,0 +1,26 @@
+[package]
+name = "cosmus-pilot-issuer"
+description = "Penerbit lisensi uji coba. Hanya untuk pemilik produk, tidak pernah ikut paket aplikasi."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cosmus-lisensi"
+path = "src/main.rs"
+
+[dependencies]
+cosmus-pilot.workspace = true
+cosmus-secure-store.workspace = true
+dirs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

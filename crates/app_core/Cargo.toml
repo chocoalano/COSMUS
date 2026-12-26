@@ -1,0 +1,49 @@
+[package]
+name = "cosmus-app-core"
+description = "Layanan aplikasi: sesi, organisasi, dan workspace di balik satu pintu."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Uji coba tanpa SSO. Build produksi tidak memuatnya, lihat docs/12-pilot-macos.md.
+pilot = ["dep:cosmus-pilot", "dep:serde", "cosmus-sso-client/pilot", "cosmus-storage-sqlite/pilot"]
+
+[dependencies]
+chrono.workspace = true
+cosmus-ai-gateway.workspace = true
+cosmus-approval.workspace = true
+cosmus-domain.workspace = true
+cosmus-egress.workspace = true
+cosmus-local-runtime.workspace = true
+cosmus-notifications.workspace = true
+cosmus-pilot = { workspace = true, optional = true }
+cosmus-platform-bridge.workspace = true
+cosmus-presence.workspace = true
+cosmus-secure-store.workspace = true
+cosmus-sso-client.workspace = true
+cosmus-storage-sqlite.workspace = true
+cosmus-telegram-bridge.workspace = true
+cosmus-workflow-engine.workspace = true
+dirs.workspace = true
+getrandom.workspace = true
+secrecy.workspace = true
+serde = { workspace = true, optional = true }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+cosmus-egress = { workspace = true, features = ["test-support"] }
+cosmus-presence = { workspace = true, features = ["test-support"] }
+openidconnect.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+url.workspace = true
+
+[lints]
+workspace = true

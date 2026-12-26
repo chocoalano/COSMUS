@@ -1,0 +1,13 @@
+# Batas yang dijaga di sini dijelaskan di docs/06-security.md dan docs/02-architecture.md.
+# Pengecualian ditulis di tempatnya dengan #[expect(..., reason = "...")] supaya terlihat saat ditinjau.
+disallowed-types = [
+  { path = "std::process::Command", reason = "hanya local_runtime dan adapter peluncuran platform_bridge" },
+  { path = "tokio::process::Command", reason = "hanya local_runtime dan adapter peluncuran platform_bridge", allow-invalid = true },
+]
+disallowed-methods = [
+  { path = "std::net::TcpStream::connect", reason = "semua koneksi keluar lewat egress" },
+  { path = "std::net::TcpStream::connect_timeout", reason = "semua koneksi keluar lewat egress" },
+  { path = "std::net::UdpSocket::bind", reason = "semua koneksi keluar lewat egress" },
+  { path = "tokio::net::TcpStream::connect", reason = "semua koneksi keluar lewat egress", allow-invalid = true },
+  { path = "tokio::net::UdpSocket::bind", reason = "semua koneksi keluar lewat egress", allow-invalid = true },
+]

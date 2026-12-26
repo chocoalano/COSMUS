@@ -1,0 +1,182 @@
+# 05 · Design system
+
+## Arah visual
+
+Gunakan prototipe `konsep-uiux-workspace-gpui.html` sebagai acuan susunan layar dan interaksi. Warnanya tidak diambil dari sana: palet COSMUS sama dengan SSO-AUTH, terang dan gelap, dengan hijau zamrud sebagai aksi utama. Denah kantor pixel-art bernuansa hangat menjadi pusat perhatian. Planner biru, Coder hijau, QA kuning, Ruang Rapat ungu, dan Coffee Corner jingga tetap mudah dikenali dari label serta perabotnya.
+
+Permukaannya memakai kaca bergaya macOS: desktop di belakang jendela terlihat buram di rail dan header, dan samar di balik kartu. Aturannya di bagian Kaca. Perkenalan sistem adalah satu-satunya layar dengan warna sendiri.
+
+Semua karakter merupakan agen yang dapat dipilih. Pada tampilan pertama setelah masuk, pengguna langsung melihat agen, status, aksi berikutnya, dan pemakaian token kerja. Desain memprioritaskan pekerjaan yang dapat dilakukan dan data yang perlu ditinjau.
+
+## Token visual
+
+Sumbernya `SSO-AUTH/resources/css/app.css`. Nama dan nilai token ditulis sama di `crates/desktop/src/theme.rs`. Bila palet SSO-AUTH berubah, tes ini gagal dan menyebut token yang berbeda:
+
+```bash
+cargo test -p cosmus-desktop --test tema -- --ignored
+```
+
+| Token | Terang | Gelap | Pemakaian |
+| --- | --- | --- | --- |
+| `background` | `oklch(1 0 0)` | `oklch(0.145 0 0)` | Latar halaman dan tombol kedua. |
+| `foreground` | `oklch(0.145 0 0)` | `oklch(0.985 0 0)` | Teks utama. |
+| `card` | `oklch(1 0 0)` | `oklch(0.205 0 0)` | Kartu, panel, dan balon. |
+| `sidebar` | `oklch(0.985 0 0)` | `oklch(0.205 0 0)` | Rail dan header. |
+| `muted` | `oklch(0.97 0 0)` | `oklch(0.269 0 0)` | Pilihan yang berlaku, baris terpilih, dan pesan. |
+| `muted-foreground` | `oklch(0.556 0 0)` | `oklch(0.708 0 0)` | Keterangan dan metadata. |
+| `primary` | `oklch(0.508 0.118 165.612)` | `oklch(0.432 0.095 166.913)` | Aksi utama. |
+| `primary-foreground` | `oklch(0.979 0.021 166.113)` | sama | Teks di atas aksi utama. |
+| `destructive` | `oklch(0.577 0.245 27.325)` | `oklch(0.704 0.191 22.216)` | Kesalahan, efek tak pasti, dan penghentian. |
+| `border` | `oklch(0.922 0 0)` | `oklch(1 0 0 / 10%)` | Pembatas halus. |
+| `input` | `oklch(0.922 0 0)` | `oklch(1 0 0 / 15%)` | Batas tombol dan kolom isian. |
+| `sidebar-primary` | `oklch(0.596 0.145 163.225)` | `oklch(0.696 0.17 162.48)` | Cincin fokus 2 dp dengan jarak 3 dp, dan penanda pilihan. |
+| `amber-600`, `amber-500` | `oklch(0.666 0.179 58.318)` | `oklch(0.769 0.188 70.08)` | Menunggu tinjauan, izin, dan peringatan. |
+
+Dua pemakaian berbeda dari SSO-AUTH karena keterbacaan. Fokus memakai `sidebar-primary`, sebab `ring` terlalu pucat sebagai satu-satunya penanda. Tombol utama yang disentuh memakai `chart-5` di tema terang dan `chart-4` di tema gelap, sebab `primary/80` menurunkan kontras teksnya.
+
+Tema bawaan mengikuti OS. Pengguna dapat memilih **Terang**, **Gelap**, atau **Ikuti sistem** di Pengaturan. Pilihannya berlaku untuk perangkat, termasuk layar masuk dan layar terkunci.
+
+### Kaca
+
+Desktop hanya terlihat bila OS menyediakan efek buram di belakang jendela dan pengguna tidak mengaktifkan **Kurangi transparansi**. Selain itu semua permukaan solid dengan warna di tabel atas. Saat ini baru macOS yang memakainya. Windows dan Linux solid sampai efeknya dibuktikan di sana. Perubahan pilihan OS diikuti tanpa membuka ulang COSMUS.
+
+Kacanya berlapis. Makin dekat ke teks panjang, makin pekat.
+
+| Lapis | Tembus | Dipakai untuk |
+| --- | --- | --- |
+| Jendela, `sidebar` | 24% di terang, 22% di gelap | Rail, header, layar masuk, dan layar terkunci. |
+| Lembar isi, `page` | Sebagian, di atas jendela | Halaman di sebelah rail, dengan sudut kiri atas membulat. |
+| Kartu, `card` | Sebagian, di atas lembar isi | Panel dan inspector, dengan garis cahaya `rim` di tepi atasnya. |
+| Melayang, `raised` | Tidak tembus | Panel akun, balon agen, dan cincin fokus. |
+
+- Kontras teks minimal 4,5:1 dan penanda minimal 3:1 di atas wallpaper hitam maupun putih, dua batas untuk semua wallpaper. `tests/tema.rs` menghitungnya untuk setiap lapis.
+- Karena itu `muted-foreground`, `destructive`, `success`, `warning`, dan `focus` di atas kaca satu tingkat lebih kuat dari tabel di atas. `foreground`, `primary`, dan `primary-foreground` tidak berubah.
+- **Sheet persetujuan, pratinjau pengiriman, dan halaman tinjauannya selalu solid.** Isi yang akan disetujui tidak boleh bercampur dengan apa pun di belakangnya. `theme::solidly` menjaganya, dan ada tes yang gagal bila dilepas.
+- GPUI hanya bisa memburamkan yang ada di belakang jendela, bukan yang ada di belakang sebuah elemen. Jadi yang melayang di atas isi COSMUS dibuat solid atau hampir solid, bukan kaca.
+
+Gunakan skala spacing 4, 8, 12, 16, 24, dan 32 dp. Radius mengikuti SSO-AUTH: tombol dan kolom isian 12 dp, pesan 14 dp, kartu dan modal 18 dp. Gunakan elevasi lebih kuat pada modal approval. Surface dengan notifikasi butuh batas dan teks yang eksplisit. Ikon memakai Lucide, sama seperti SSO-AUTH, dan artinya selalu tertulis di sebelahnya.
+
+Tipografi memakai font sistem dari masing-masing platform. Gunakan ukuran 34–42 dp pada judul layar, 18–22 dp pada panel utama, 14–15 dp untuk isi, dan 12–13 dp untuk metadata. Angka token, durasi, dan ID pendek memakai monospace dan angka tabular. Hindari pengunduhan font saat startup.
+
+### Palet uji coba
+
+Profil uji coba memakai warna perkenalan sistem di semua halaman, bukan palet SSO-AUTH: `PILOT_DARK` sebagai bawaan dan `PILOT_LIGHT` untuk pilihan terang. Hijaunya sama dengan perkenalan, bidangnya pekat, dan sudut serta kartunya mengikuti layar perkenalan. `tests/tema.rs` memeriksa kontras teks paling rendah 4,5 dan fokus paling rendah 3 di setiap bidang. Acuannya `crates/desktop/src/intro.rs` dan `theme::NEON`.
+
+## Tata letak jendela
+
+Ukuran jendela terkecil 720×560 dp. Rail selebar 80 dp memuat ikon dengan labelnya di semua ukuran.
+
+| Lebar jendela | Denah dan aksi |
+| --- | --- |
+| ≥ 1168 dp | Area denah proporsional 16:9, inspector 300 dp, aktivitas terbaru di bawahnya. Header menampilkan pilihan model dan token tugas setelah keduanya ada. |
+| 888–1167 dp | Inspector 256 dp. Kontrol daftar dan jeda selalu tersedia. |
+| 720–887 dp | Denah di atas, lalu inspector dan aktivitas terbaru berdampingan di bawahnya. Buka approval dan ledger sebagai sheet sesuai ukuran jendela. |
+
+Di macOS header menyatu dengan bilah judul. Ketiga tombol jendela berada di kiri header, ruang selebar 84 dp disisihkan untuknya, dan bagian header yang kosong bisa dipakai menggeser jendela. Di bawah lebar 1120 dp, label **Pengembangan** disingkat **Dev** supaya semua kontrol tetap muat. OS lain memakai bilah judulnya sendiri.
+
+Halaman Tugas, Inbox, dan Pengetahuan memakai dua kolom mulai lebar 900 dp, dan satu kolom di bawahnya.
+
+Navigasi utama mencakup Kantor, Tugas, Inbox, Pengetahuan, Pemakaian, Model AI, dan Pengaturan. Halaman tugas tidak dinamai Ruang Kerja, karena nama itu dipakai untuk wadah proyek dan datanya. Agen dibuka dari denah dan daftar di Kantor. Menu muncul bersama halamannya. Tugas, Pengetahuan, dan Pemakaian ada sejak M3, Model AI sejak M5, dan Inbox sejak M7. Kelimanya hanya tampil saat sebuah ruang kerja terbuka. Ikon Inbox membawa jumlah yang belum dibaca, dan teknologi bantu membacanya sebagai **Inbox, 2 belum dibaca**. Halaman **Workflow aplikasi** dibuka dari Tugas. Tombol **Persetujuan · 2** muncul di header selama ada run yang menunggu jawaban, dan angkanya adalah jumlah run itu. Bot Telegram dikelola di Pengaturan. Bila bot berhenti sendiri, Kantor menampilkan peringatannya dengan tombol **Buka Pengaturan**. Header menampilkan akun, organisasi, dan status sesi. Tombol **Hentikan otomasi** berada di header, didampingi teks **Otomasi siap** atau **Otomasi berhenti**. Pada layar tanpa header, seperti layar masuk dan layar terkunci, tombolnya di pojok kanan atas selama otomasi belum berhenti. Di bawah lebar 1120 dp, header memakai **Hentikan** dan hanya menampilkan status sesi. Nama lengkapnya tetap dibaca teknologi bantu.
+
+## Komponen dan keadaan
+
+| Komponen | Data yang ditampilkan | Aksi dan keadaan |
+| --- | --- | --- |
+| Perkenalan sistem | Pembuka dan tiga babak: kantor agen, persetujuan, dan data | Tampil satu kali sebelum layar masuk pertama. **Lewati** dan Escape selalu tersedia. Diputar ulang lewat **Lihat perkenalan sistem** di layar masuk atau **Putar perkenalan** di Pengaturan. Rinciannya di bagian Perkenalan sistem. |
+| Layar masuk | Nama produk, alamat ESAS yang dituju, status koneksi, dan versi | Tombol utama **Masuk dengan akun SSO** dan tombol kedua **Pakai akun lain**. Tidak ada kolom email atau password. Tanpa internet, jelaskan bahwa login pertama perlu koneksi. |
+| Menunggu browser | Sisa waktu dan petunjuk bila browser tidak kembali | **Buka browser lagi** dan **Batal**. Setelah satu menit, tampilkan petunjuk pemasangan 2FA. |
+| Pemilih organisasi | Nama organisasi yang memberi akses | Satu organisasi dipilih otomatis. Tidak ada organisasi menampilkan cara meminta akses ke admin. |
+| Status sesi | **Terverifikasi**, **Offline · sisa 6 hari**, **Perlu masuk ulang**, atau **Akses dicabut** | Buka panel akun berisi rincian, verifikasi sekarang, PIN, kunci, ganti akun, dan keluar. Pada mode offline, fitur yang tidak tersedia tetap terlihat dengan alasannya. |
+| Layar terkunci | Akun, alasan terkunci, dan status otomasi | **Buka kunci**, **Buka kunci lewat browser**, dan **Ganti akun**. Kolom PIN hanya muncul bila verifikasi OS tidak tersedia. Tampilkan sisa percobaan. Mengunci aplikasi menghentikan otomasi, jadi biasanya yang tampil hanya **Otomasi: Berhenti**. **Hentikan otomasi** muncul bila keadaannya tidak terbaca atau belum berhenti. Judul workspace, nama tugas, dan notifikasi tidak ditampilkan. |
+| Pengaturan | Tema, kurangi gerakan, waktu kunci otomatis, server SSO, dan versi | Waktu kunci 1, 5, 10, 15, 30, atau 60 menit, tanpa pilihan mematikannya. Bila folder data ikut disinkronkan ke cloud, peringatannya tampil di sini dan di daftar ruang kerja. Bila OS meminta gerakan dikurangi, pilihannya terkunci aktif dengan alasannya. Untuk ruang kerja yang terbuka ada pilihan menampilkan XP, model cloud, cadangan, dan riwayat keamanan. |
+| Tawaran cadangan | Akibat bila perangkat rusak atau hilang | **Buat cadangan** dan **Tanpa cadangan** di halaman Kantor. Tampil bagi pemilik sampai salah satunya dipilih. |
+| Pulihkan cadangan | Kolom frasa sandi dan pemilih file di daftar ruang kerja | Frasa sandi yang salah dan file yang rusak memakai pesan yang sama. |
+| Denah kantor | Ruang, pintu, sprite, highlight agen aktif, dan bubble singkat | Klik atau fokus agen untuk membuka inspector. Agen bergerak otomatis. Jeda dan mode daftar dapat diakses dari toolbar. |
+| Daftar agen | Nama, peran, ruang, aktivitas, dan status tugas | Setara dengan denah. Pilihan mengikuti fokus dan sinkron saat mode berubah. |
+| Inspector agen | Nama, peran, aktivitas lokal atau kerja, tugas, Lvl/XP bila diaktifkan | Aksi utama sesuai state, seperti Jalankan tugas, Tinjau hasil, atau Lihat persetujuan. |
+| Panel tugas | Model/rute, dependensi, versi hasil, sumber, dan error yang dapat ditindaklanjuti | Model lokal terpilih lebih dulu, dan bila ada beberapa, pilihannya tampil bersama model cloud. Nama model lokal diikuti **di perangkat ini**. Model cloud harus dipilih sendiri, dan tombolnya berubah menjadi **Tinjau pengiriman**. Start, batal, revisi, persetujuan, dan akses ledger per run. Saat antre/run aktif, tampilkan status yang sesuai. |
+| Penghitung dan ledger | Total input/output, jumlah panggilan belum diketahui, provider, task, call ID | Pilih tugas atau rentang waktu. Tampilkan `0 token` bagi aturan lokal, `Belum dilaporkan` saat receipt belum ada, dan label Simulasi untuk fixture. |
+| Halaman Model AI | Perangkat, **Pemasangan**, **Terpasang**, **Di memori**, dan **Katalog** | Tombol unduh menyebut ukurannya, dan mati bila perangkat tidak cukup, sesi tidak segar, atau ada pemindahan yang sama. Model impor ditandai **Belum diverifikasi**, kecuali isinya sama dengan katalog. Selain pemilik dan admin hanya melihat. Operator masih bisa melepas model dari memori. |
+| Kartu model GGUF | Nama, varian quantisasi, revision, ukuran, license metadata, konteks, dan status kecocokan | Status selalu disertai alasannya. Aksi impor, unduh, jeda, lanjut, dan uji load mengikuti status. Menghapus model dan membatalkan pemasangan meminta klik kedua. Model dipilih di panel tugas. |
+| Koneksi cloud | Provider, model ID, region jika berlaku, status credential, dan kondisi egress | Bagian **Model cloud** di Pengaturan. **Kompatibel OpenAI** meminta alamat dasarnya, dan sejak itu layanannya disebut dengan nama hostnya di mana pun. Bila `OPENAI_API_KEY` ada di environment, **Isi dari OPENAI_API_KEY** mengisi kolomnya dan pengguna tetap harus menghubungkan sendiri. Provider tidak dipilihkan, supaya kunci tidak terkirim ke provider yang salah. Kunci tidak pernah tampil lagi setelah disimpan. **Putuskan** meminta klik kedua. Selain pemilik dan admin hanya melihat daftarnya. |
+| Workflow aplikasi | Workflow, aplikasi terdaftar, riwayat run, dan panduan singkat | **Izinkan berjalan** melepas penghentian dengan bukti kehadiran. **Tambah aplikasi** menampilkan aplikasi yang sedang berjalan. Run yang belum selesai tampil paling atas. Alasan run berhenti ditulis sebagai kalimat, dan teks yang dibaca dari aplikasi lain selalu berbingkai dengan nama asalnya. |
+| Izin aplikasi | Identitas, penanda tangan, dan aksi yang boleh dipakai | Setiap aksi dipilih sendiri. **Izinkan** dan **Simpan izin** meminta bukti kehadiran. Browser hanya menawarkan **Membaca kontrol** dan **Membaca dari layar**. Bila izin Perekaman Layar belum ada, penjelasannya dan **Minta izin** hanya muncul selama ada aplikasi yang memakai aksi lewat layar. |
+| Rencanakan dengan AI | Kolom tujuan dan penjelasan bahwa hasilnya hanya usulan | Di halaman aplikasi yang boleh dibaca. **Baca aplikasi dan siapkan tugas** membaca satu kali, lalu membuka tugasnya di Tugas. Di sana **Yang terlihat di [aplikasi]** menampilkan persis daftar yang akan diterima model. Setelah model menjawab, **Jadikan workflow** membuka versinya untuk ditinjau. |
+| Builder workflow | Aplikasi, urutan aksi, nilai atau pertanyaan, dan tanda selesai | Menyusun dan menyimpan tidak menjalankan apa pun. **Periksa aplikasi** membaca nama kontrol dan tulisan di layar satu kali saat ditekan. Untuk mengetik lewat layar, pengguna memilih tulisan acuannya lalu letak kolomnya: **Tepat di tulisannya**, **Di kanannya**, atau **Di bawahnya**. Langkah bisa dinaikkan, diturunkan, dan dihapus. Versi baru tampil dengan perbedaan **Baru**, **Dihapus**, atau **Tetap** sebelum bisa diaktifkan. Versi usulan model diberi label **Usulan model · belum ditinjau**. |
+| Sheet persetujuan perangkat | Aplikasi, penanda tangan, jendela, kontrol, nilai persis, akibatnya, sumber permintaan, risiko, dan sisa waktu | **Tolak**, **Setujui rencana** atau **Setujui langkah ini**, dan **Lihat rencana** atau **Tutup**. Rinciannya di bagian Sheet persetujuan. Bila target berganti, run berhenti dengan alasannya dan harus diajukan lagi. |
+| Pratinjau pengiriman cloud | Tugas, provider, region, model, alamat, batas, lalu seluruh isi yang dikirim | Satu halaman penuh di Tugas. **Batal**, **Lanjut membaca**, dan **Kirim ke [provider]**. Nama tujuan selalu tertulis pada tombol. Aturannya sama dengan sheet persetujuan di bawah. |
+| Inbox, bagian Notifikasi | Kategori, sumber, waktu, prioritas, judul bila disimpan, lalu aturan yang cocok beserta alasan dan hasilnya | Membuka notifikasi menandainya dibaca. **Buka tugas** atau **Buka run**, **Simpan sebagai tugas**, **Abaikan**, **Buka draf**, dan **Ajukan usulan**. **Simpan sebagai tugas** hanya mengisi judul di isian tugas, dan orangnya yang menyimpan. Judul dari luar berbingkai dengan nama asalnya. |
+| Inbox, bagian Sumber | Keadaan tiap sumber, yang diambilnya, dan jumlah yang tersimpan | Dua langkah terpisah: **Minta izin** memanggil dialog OS, lalu **Nyalakan**. **Izin diperlukan** dan **Sumber belum didukung** disertai penjelasan. Sumber yang izinnya sempat dicabut hanya menyala lagi oleh orang. **Hapus yang tersimpan** meminta klik kedua. Selain pemilik dan admin hanya melihat. |
+| Inbox, bagian Aturan | Syarat, akibat, jeda, dan siapa yang menyalakannya | Isian aturan menampilkan berapa notifikasi tersimpan yang akan cocok. Aturan yang baru atau diubah tetap mati sampai dinyalakan. Bila sumbernya mati atau tujuannya sudah tidak ada, panelnya mengatakan itu. |
+| Bot Telegram | Nama bot, keadaannya, chat yang dipasangkan beserta nomor akunnya, dan sepuluh pesan terakhir | Bagian **Telegram** di Pengaturan. **Pasangkan chat** meminta bukti kehadiran, lalu menampilkan kode `/start` dan batas waktunya. Setelah ada yang mengirim kodenya, layar menampilkan nama dan nomor akun itu dengan **Ya, ini akun saya** dan **Bukan saya**. **Laporan otomatis**, **Sebutkan judul**, dan **Jawab run baca-saja dari chat** adalah tiga sakelar terpisah yang semuanya mati di awal. **Lepas chat** dan **Putuskan bot** meminta klik kedua. Pesan yang belum pasti sampai punya tombol **Kirim ulang**. Selain pemilik dan admin hanya melihat. |
+| Saat jendela ditutup | Pilihan **Tetap menyala** dan tempat COSMUS terlihat | Mati di awal, sehingga menutup jendela menutup COSMUS. Bila menyala, tombol **Tutup COSMUS** muncul di bagian yang sama. |
+| Perintah chat di halaman workflow | `/run` beserta kode workflow itu | Hanya tampil untuk workflow aktif tanpa isian. Yang lain menyebut bahwa workflow itu diajukan dari komputer. |
+| Kontrol stop otomasi | Status otomasi perangkat, run aktif, dan langkah yang membutuhkan verifikasi | Tombol **Hentikan otomasi** selalu terlihat. Melepasnya meminta bukti kehadiran. Aksi yang belum pasti masuk **Perlu verifikasi** dengan pilihan **Sudah terjadi** dan **Tidak terjadi**. Di macOS ada juga menu **COSMUS** di menu bar dan pintasan `⌃⌥⌘.` yang berlaku dari aplikasi mana pun. Keduanya hanya bisa menghentikan. Bila pintasannya sudah dipakai aplikasi lain, panduannya menyebut menu bar saja. |
+
+## Perkenalan sistem
+
+Perkenalan menjelaskan COSMUS sebelum orang diminta masuk. Isinya hanya menjelaskan: tidak membaca data, tidak mengirim apa pun, dan tidak punya tombol yang menyetujui sesuatu. Agennya memakai simulasi kantor yang sama, sehingga tetap 0 panggilan model dan 0 token.
+
+| Bagian | Isi | Gerak |
+| --- | --- | --- |
+| Pembuka | Judul, ajakan, **> Initialize System**, dan teknologi yang dipakai | Bilah atas turun dalam 0,8 detik. Judul, ajakan, tombol, dan baris teknologi naik bergantian mulai 0,2, 0,4, 0,6, dan 0,8 detik. |
+| 1 · Kantor | Denah dengan agen yang berpindah ruang | Garis pemindai turun tiap lima detik. |
+| 2 · Persetujuan | Dua belas gerbang dari [06-security.md](06-security.md) | Gerbang terbuka satu per satu, lalu selalu berhenti di **Jawaban Anda**. |
+| 3 · Data | Contoh isi yang berubah menjadi sandi, dan tempat kuncinya | Tersandi, lalu terbuka lagi, tiap delapan detik. |
+
+- Warnanya hanya untuk layar ini: latar `#050505`, neon `#00ff41`, dan teks redup `#a0d2ab`. Sesudahnya warna kembali ke palet SSO-AUTH.
+- Hujan digital di belakangnya dihitung dari waktu, tanpa keadaan dan tanpa angka acak. Hujannya memudar mulai 60% tinggi layar dan diredupkan di belakang teks. Kecepatannya kira-kira 30 gambar per detik, dan 60 selama babaknya baru masuk.
+- Bila gerakan dikurangi, semuanya langsung di tempat dan diam. Isi dan urutannya sama. Jendela yang tidak terlihat tidak digambar.
+- Enter melanjutkan, panah kiri dan kanan berpindah babak, dan Escape melewati. Panah kanan di babak terakhir tidak menutup perkenalan.
+- Mengunci aplikasi, atau sesi yang berganti, langsung menutupnya. Bila ada otomasi yang berjalan saat perkenalan diputar ulang, **Hentikan otomasi** tetap tampil.
+- Pernyataan di dalamnya harus benar. Bila jumlah gerbang, masa offline, atau tempat kunci berubah, teksnya ikut diubah.
+
+## Sheet persetujuan
+
+Persetujuan adalah kontrol keamanan, sehingga susunannya tetap dan tidak dapat diubah tema.
+
+1. **Apa yang akan terjadi**, satu kalimat dengan kata kerja: "Mengisi kolom Judul di Editor kerja".
+2. **Di mana**: ikon dan nama aplikasi, penanda tangan, jendela, dan kontrol.
+3. **Nilai persis** yang akan ditulis atau dikirim, dalam monospace, utuh, dan dapat digulir.
+4. **Siapa yang meminta**: pengguna, notifikasi, Telegram, atau usulan model. Teks dari luar memakai bingkai dan label **Dari [sumber]**.
+5. **Risiko dan sisa waktu** sebagai teks, bukan warna saja.
+6. Tombol **Tolak**, **Lihat rencana**, dan **Setujui langkah ini**. Pada persetujuan rencana, tombolnya **Tolak**, **Tutup**, dan **Setujui rencana**.
+
+Bagian 2 dan 3 berada di satu area yang bisa digulir. Bagian 1, 4, 5, dan 6 selalu terlihat. **Tutup** dan **Lihat rencana** tidak menjawab apa pun.
+
+| Aturan | Nilai |
+| --- | --- |
+| Fokus awal | **Tolak** |
+| Tombol **Setujui** aktif | Setelah 800 ms dan setelah seluruh nilai pernah terlihat. Hitungan diulang bila isi berubah. |
+| Keyboard | Enter pada **Setujui** hanya berlaku untuk penekanan baru setelah fokus dipindahkan ke sana. Penekanan yang ditahan diabaikan. |
+| Karakter tak terlihat dan pengubah arah | Tampil sebagai penanda seperti `[U+202E]` |
+| Nilai lebih dari satu layar | Tampilkan jumlah karakter dan posisi gulir |
+| Aksi tulis dan kirim | Setelah **Setujui**, dialog bukti kehadiran milik OS atau browser muncul |
+| Beberapa langkah | Satu sheet per langkah tulis atau kirim. Tidak ada "Setujui semua". |
+
+Kalimat pada sheet disusun dari data langkah oleh COSMUS. Ringkasan buatan model tidak ditampilkan di sini.
+
+Pratinjau pengiriman cloud memakai aturan yang sama dengan tiga ketentuan sendiri:
+
+- Fokus awal di **Batal**. **Kirim** aktif setelah 800 ms dan setelah seluruh isi pernah terlihat tanpa celah dari atas. Bagian yang dilompati tidak dihitung, dan jendela yang diubah lebarnya memulai bacaan dari awal karena barisnya bergeser.
+- Klik yang sekaligus mengaktifkan jendela diabaikan, karena ditujukan ke jendelanya.
+- Pratinjau tertutup saat pengguna menekan Escape, pindah halaman, atau aplikasi terkunci. Pengiriman yang ditolak juga menutupnya dan menjelaskan sebabnya, sehingga persetujuan selalu dimulai dari isi yang baru disusun.
+
+## Denah dan gerak
+
+- Pisahkan gambar denah, navgraph, sprite, dan overlay antarmuka. File denah tidak memuat karakter agar semua sprite bisa bergerak. `studio.json` memetakan badan agen, waypoint, pintu, tempat berdiri, dan furnitur yang menghalangi. Denah ditolak saat dibaca bila ada jalur yang menembus furnitur, tempat yang tidak terjangkau, atau dua pintu berurutan. Agen tidak pernah berdiri di belakang furnitur, jadi layer occlusion tidak diperlukan.
+- Gunakan kamera tetap 2D. Posisi dihitung langsung dari waktu, dengan empat pose berjalan per arah dan urutan gambar berdasarkan posisi Y. Sprite digambar dari kisi 24×32 di `crates/desktop/src/sprites.rs`, tanpa file atlas, sehingga tajam di semua skala layar dan dapat dipakai ulang antar agen. Hit target minimum rancangan 40×40 dp, dengan daftar sebagai alternatif.
+- Bubble muncul untuk agen terpilih dan paling banyak tiga agen lain yang baru berangkat. Setelah M3, agen yang sedang mengerjakan tugas didahulukan. Bubble memakai teks singkat seperti **Ke Ruang Rapat**, **Menulis naskah**, dan **Menunggu tinjauan**.
+- Gunakan micro-interaction 120–180 ms pada navigasi. Halaman yang dibuka memudar masuk selama 180 ms tanpa bergeser, supaya fokus dan target klik tidak berpindah. Halaman dengan tinjauan terbuka langsung tampil. Gunakan juga perayaan XP singkat setelah persetujuan. Kurangi animasi dengan memendekkan atau menghapus transisi posisi serta popover. Respect pengaturan OS dan aplikasi.
+- Denah punya dua gambar dengan susunan yang sama: siang untuk tema terang, malam untuk tema gelap. Papan nama ruang tidak ikut digelapkan supaya tetap terbaca. Keduanya dibuat `scripts/denah.sh`. Target WebP maksimal 350 KiB per gambar. Denah pertama 222 KiB dan 169 KiB. Resolusi asli, asal, dan lisensi aset dicatat di [manifest aset](../assets/README.md). Optimasi aset tidak boleh menggeser koordinat navgraph. Muat grafis tambahan saat dibutuhkan.
+
+## Status, aksesibilitas, dan urutan fokus
+
+Gunakan label teks dan ikon untuk **Aktivitas kantor · 0 token**, **Pekerjaan lokal · 0 token**, **Panggilan model**, **Menunggu persetujuan**, dan **Perlu verifikasi**. Label pengguna membedakan jenis aktivitas dan biaya yang diketahui. Gunakan status area yang dapat dibaca teknologi bantu untuk perubahan tugas dan keputusan, dengan pembaruan ambient yang dikelompokkan.
+
+- Kontrol yang menerima fokus dari keyboard selalu digulir ke area yang terlihat. Pesan hasil tindakan tampil di jalur tetap di atas isi halaman, sehingga tetap terbaca di posisi gulir mana pun.
+- Kolom frasa sandi dan PIN dikosongkan saat layar berganti atau aplikasi terkunci. Isinya tidak masuk ke pohon aksesibilitas.
+- `Ctrl+.` atau `Cmd+.` menghentikan otomasi dari layar mana pun di COSMUS. Di macOS, `⌃⌥⌘.` melakukan hal yang sama dari aplikasi lain.
+- `Ctrl+K` atau `Cmd+K` membuka command palette. Tab memindahkan fokus ke kelompok agen lalu ke panel aksi, dan hanya singgah di agen terpilih. Panah, Home, dan End berpindah di antara agen, sama di denah dan di daftar. Enter mengaktifkan pilihan, kecuali pada sheet persetujuan yang punya aturan sendiri. Escape menutup sheet dan mengembalikan fokus ke pemicu.
+- Modal mempertahankan fokus dan membaca judul, risiko, aplikasi, serta izin sebelum tombol persetujuan. Kontrol penghentian dapat dicapai dari toolbar dengan keyboard dan tetap terlihat selama pekerjaan perangkat berjalan.
+- Target desain 4,5:1 untuk teks ukuran normal dan 3:1 untuk teks besar. Uji kontras label di atas setiap kondisi denah dan semua status pada panel. Uji skala tampilan 125%/150%, pengurangan animasi, dan pembesaran teks. [W3C memahami kontras minimum](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum)
