@@ -591,7 +591,8 @@ fn a_run_that_stopped_halfway_offers_to_go_on(cx: &mut TestAppContext) {
     window.wait_for("Langkah 2 dari 3");
     approve(&mut window);
     until("langkah kedua selesai", || window.back.screen.effects().len() == 2);
-    window.settle();
+    // Tombol untuk langkah berikutnya muncul di sebelah kiri "Batalkan" dan menggesernya.
+    window.wait_for("Tinjau langkah 3");
     window.click("batalkan-run");
     window.wait_for("Dibatalkan");
     window.wait_for("Lanjutkan dari langkah 3");
