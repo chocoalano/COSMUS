@@ -92,7 +92,7 @@ code() {
   local targets=(--lib --bins --tests)
   [ "$(uname -s)" != Darwin ] || targets=(--all-targets)
   cargo clippy --locked "${packages[@]}" "${targets[@]}" -- -D warnings
-  cargo test --locked "${packages[@]}" "${targets[@]}"
+  cargo test --locked --no-fail-fast "${packages[@]}" "${targets[@]}"
 }
 
 case "${1:-all}" in

@@ -74,10 +74,16 @@ fn ten_agents_can_be_inspected_and_move_by_themselves(cx: &mut TestAppContext) {
         window.wait_for(&format!("Agen terpilih: {name}"));
         window.wait_for(&format!("{role} · Agen AI"));
     }
+    // Dilihat tiap tiga detik, karena agen bisa pergi lalu kembali ke mejanya dalam menit yang sama.
     let before = places(&mut window);
-    run(&mut window, 60);
-    let after = places(&mut window);
-    let moved = before.iter().zip(&after).filter(|(a, b)| a.origin != b.origin).count();
+    let mut has_moved = [false; CREW.len()];
+    for _ in 0..20 {
+        run(&mut window, 3);
+        for (has_moved, (a, b)) in has_moved.iter_mut().zip(before.iter().zip(places(&mut window))) {
+            *has_moved |= a.origin != b.origin;
+        }
+    }
+    let moved = has_moved.iter().filter(|has_moved| **has_moved).count();
     assert!(moved >= 5, "hanya {moved} agen yang berpindah dalam satu menit");
     window.wait_for("Belum ada aktivitas di ruang kerja ini.");
 }
