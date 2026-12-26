@@ -10,15 +10,11 @@ Yang belum selesai pada 26 Desember 2026. Temuan audit dicatat di [11-remediasi-
 
 | ID | Yang belum ada | Pemilik | Selesai bila |
 | --- | --- | --- | --- |
-| R1 | Sertifikat Developer ID Application dan akses notarisasi. Mac ini hanya punya sertifikat Apple Development | Pemilik akun Apple Developer | `scripts/rilis-macos.sh uji-coba --distribusi` lulus, termasuk `spctl` |
-| R2 | Isi `.env.pilot`: nama badan usaha, nomor WhatsApp, durasi, biaya, kontak, domisili sengketa, masa simpan | Pemilik produk | Skripnya tidak menyebut nilai yang kosong |
-| R3 | Tinjauan penasihat hukum Indonesia atas naskah versi 0.9 | Pemilik produk | Tinjauannya tertulis dan versinya dinaikkan ke 1.0 |
-| R4 | PDF yang benar-benar diterima di nomor uji yang diotorisasi | Pemilik produk | Tangkapan layar chat, dan sidik jari PDF yang diterima sama dengan yang dikirim |
-| R5 | Uji pemasangan di Mac kedua yang bersih: dari unduhan, dibuka dari Dock, sampai lisensi berakhir | Pemilik produk dan penguji | Daftar periksa di bawah terisi |
-| R6 | Dialog Touch ID atau kata sandi macOS yang disetujui orang | Pemilik Mac | Buka kunci berhasil pada paket rilis |
-| R7 | Peran insiden dan orang yang memantau laporan setiap hari | Pemilik produk | Nama dan penggantinya terisi di [prosedur insiden](legal/prosedur-insiden.md) |
-| R8 | Kepastian kewajiban pendaftaran PSE | Penasihat hukum | Jawaban tertulis, dan pendaftarannya bila wajib |
-| R9 | Urutan migrasi database yang final | Pengembang | Sesi audit selesai menambah migrasi, dan `skema.rs` lulus |
+| R2 | Isi `.env.pilot`: nama, alamat, nomor WhatsApp, kontak, kota pengadilan, dan kunci publik penerbit | Pemilik produk | `scripts/rilis-macos.sh uji-coba --tanpa-notarisasi` selesai |
+| R4 | PDF yang benar-benar diterima di nomor pemilik produk | Pemilik produk | Sidik jari PDF yang diterima sama dengan yang dikirim |
+| R5 | Uji pemasangan di Mac lain: dari unduhan, diizinkan manual, dibuka dari Dock, sampai lisensi berakhir | Pemilik produk | Daftar periksa di bawah terisi |
+| R6 | Dialog Touch ID atau kata sandi macOS yang disetujui orang | Pemilik produk | Buka kunci berhasil pada paket yang akan dibagikan |
+| R9 | Kode COMUS yang stabil dan urutan migrasi yang final | Pengembang | Sesi audit selesai, `scripts/check.sh pilot` lulus, dan paketnya dirakit dari kode itu |
 
 ## Ditahan di aplikasi
 
@@ -33,6 +29,8 @@ Yang belum selesai pada 26 Desember 2026. Temuan audit dicatat di [11-remediasi-
 
 | ID | Yang belum ada | Dampaknya |
 | --- | --- | --- |
+| R1 | Developer ID dan notarisasi | Peserta harus mengizinkan paketnya sendiri. Diperlukan sebelum uji coba diperluas |
+| R3 | Tinjauan penasihat hukum, termasuk pendaftaran PSE | Diperlukan sebelum ada peserta berbayar atau uji coba diperluas |
 | R40 | Pencabutan lisensi dari jauh | Akses satu peserta tidak bisa ditutup sebelum masa aktifnya habis. Pakai masa aktif yang pendek |
 | R41 | Penghapusan baris dan enkripsi untuk catatan penerbit | Catatannya teks biasa di Mac pemilik produk. Pakai FileVault dan hapus dengan penyunting teks |
 | R42 | Pengiriman bukti lewat WhatsApp Business Platform | Peserta melampirkan PDF sendiri |
@@ -46,7 +44,7 @@ Yang belum selesai pada 26 Desember 2026. Temuan audit dicatat di [11-remediasi-
 
 Isi dengan tanggal, nama penguji, versi paket, dan hasilnya.
 
-- [ ] Unduh, cocokkan SHA-256, pasang, dan buka dari Dock tanpa peringatan macOS.
+- [ ] Unduh, cocokkan SHA-256, pasang, izinkan lewat Privasi & Keamanan, lalu buka dari Dock. Bukaan kedua tidak menampilkan peringatan lagi.
 - [ ] Isi identitas, setujui syarat, simpan PDF, lalu baca PDF-nya.
 - [ ] Kirim PDF ke nomor uji, dan terbitkan lisensi satu hari dari PDF yang diterima.
 - [ ] Impor lisensi, masuk ke Kantor, tutup, lalu buka lagi dengan Touch ID.

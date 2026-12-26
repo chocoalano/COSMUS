@@ -715,10 +715,13 @@ fn a_copy_made_while_data_changes_is_consistent() {
 #[test]
 fn a_new_registry_finds_only_workspaces_of_this_member() {
     let (device, id, _, studio) = moved_in();
-    Registry::set_aside(device.dir.path(), &device.vault, T0).unwrap();
-    assert!(device.dir.path().join(format!("registry.db.lama-{T0}")).exists());
+    // Windows tidak bisa memindahkan berkas yang masih dibuka, dan aplikasinya juga memindahkan sebelum membuka.
+    let Device { dir, vault, registry, .. } = device;
+    drop(registry);
+    Registry::set_aside(dir.path(), &vault, T0).unwrap();
+    assert!(dir.path().join(format!("registry.db.lama-{T0}")).exists());
     let sign_in = |subject: &str, tenant: &str, session: &str| {
-        let registry = Registry::open(device.dir.path(), &device.vault).unwrap();
+        let registry = Registry::open(dir.path(), &vault).unwrap();
         let tenants = [Tenant {
             id: tenant.into(),
             slug: tenant.into(),
@@ -741,14 +744,14 @@ fn a_new_registry_finds_only_workspaces_of_this_member() {
             .unwrap();
         let who = account(subject).id;
         let by = Actor { principal_id: &who, session_id: session, now_ms: T0 + 9 };
-        let found = registry.find_workspaces(device.dir.path(), &device.vault, &by).unwrap();
+        let found = registry.find_workspaces(dir.path(), &vault, &by).unwrap();
         (found, registry.workspaces(&who).unwrap().len())
     };
     assert_eq!(sign_in("orang-lain", "t-1", "s-3"), (vec![], 0));
     assert_eq!(sign_in("pemilik", "t-2", "s-4"), (vec![], 0));
-    let key = device.vault.entries.borrow_mut().remove(&format!("workspace/{id}")).unwrap();
+    let key = vault.entries.borrow_mut().remove(&format!("workspace/{id}")).unwrap();
     assert_eq!(sign_in("pemilik", "t-1", "s-5"), (vec![], 0));
-    device.vault.entries.borrow_mut().insert(format!("workspace/{id}"), key);
+    vault.entries.borrow_mut().insert(format!("workspace/{id}"), key);
     let (found, listed) = sign_in("pemilik", "t-1", "s-6");
     assert_eq!((found.len(), listed), (1, 1));
     assert!(found[0].starts_with("Ruang kerja pulihan: "), "{found:?}");

@@ -60,7 +60,7 @@ fn an_unavailable_vault_gives_no_key() {
 #[test]
 fn a_lost_key_is_reported_and_never_replaced() {
     let vault = MemoryVault::default();
-    let existing = file!().rsplit_once("crates/secure_store/").map_or(file!(), |(_, tail)| tail);
+    let existing = "tests/kunci.rs";
     assert!(Path::new(existing).exists());
     assert!(matches!(key(&vault, existing), Err(KeyError::Lost)));
     assert!(vault.entries.borrow().is_empty(), "kunci baru akan menutup jalan pemulihan data lama");

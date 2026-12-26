@@ -48,7 +48,7 @@ fn save_task(window: &mut Window, title: &str) {
 
 fn replace(window: &mut Window, id: &'static str, text: &str) {
     window.click(id);
-    window.press("cmd-a");
+    window.press("secondary-a");
     window.cx.simulate_input(text);
 }
 

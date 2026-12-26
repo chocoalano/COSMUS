@@ -7,7 +7,7 @@ use cosmus_pilot::{Document, Facts, LegalError, Phone, PublicKey};
 use crate::{SettingsError, scope::Part};
 
 /// Diganti setiap kali naskahnya berubah. Persetujuan lama tetap memakai salinannya sendiri.
-pub const LEGAL_VERSION: &str = "0.9";
+pub const LEGAL_VERSION: &str = "1.0";
 const EFFECTIVE: &str = "9 Januari 2027";
 const TERMS: &str = include_str!("../../../../docs/legal/syarat-uji-coba.md");
 const PRIVACY: &str = include_str!("../../../../docs/legal/pemberitahuan-privasi.md");

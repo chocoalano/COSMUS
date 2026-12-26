@@ -387,7 +387,7 @@ fn a_task_repeats_by_itself_during_the_trial(cx: &mut TestAppContext) {
         [("jadwal-jam", format!("{:02}.{:02}", at / 60, at % 60)), ("jadwal-zona", "UTC".into())]
     {
         window.click(id);
-        window.press("cmd-a");
+        window.press("secondary-a");
         window.cx.simulate_input(&text);
     }
     window.click("simpan-jadwal");

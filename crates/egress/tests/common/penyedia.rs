@@ -123,6 +123,12 @@ impl Provider {
         provider
     }
 
+    /// Tes yang menyalakan runtime palsu hanya berjalan di Unix.
+    #[cfg(not(unix))]
+    pub fn on_socket(_: &std::path::Path, _: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        unreachable!("runtime palsu didengar di Unix socket")
+    }
+
     pub fn route(&self, path: &str, script: Script) {
         self.routes.lock().unwrap().insert(path.into(), script);
     }

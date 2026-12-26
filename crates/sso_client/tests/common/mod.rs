@@ -174,7 +174,7 @@ impl Esas {
     pub fn client_with(&self, options: Options) -> SsoClient {
         let issuer = Issuer::parse(&self.issuer(), Build::Development).unwrap();
         let limits =
-            Limits { connect: Duration::from_secs(2), total: Duration::from_secs(2), body: 64 * 1024 };
+            Limits { connect: Duration::from_secs(1), total: Duration::from_secs(2), body: 64 * 1024 };
         SsoClient::new(Egress::new(issuer, false, limits).unwrap(), CLIENT.into(), options)
     }
 }

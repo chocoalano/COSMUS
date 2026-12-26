@@ -4,7 +4,7 @@ name: rilis
 #
 # Repositorinya publik, jadi artefak bisa diunduh siapa pun yang masuk ke GitHub. Karena itu nilai privat uji coba tidak
 # pernah masuk ke sini, dan paket uji cobanya memakai isian contoh dengan kunci penerbit yang dibuang bersama mesinnya.
-# Paket untuk peserta dirakit di Mac pemilik produk: scripts/rilis-macos.sh uji-coba --distribusi
+# Paket untuk peserta dirakit di Mac pemilik produk: scripts/rilis-macos.sh uji-coba --tanpa-notarisasi
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
@@ -81,6 +81,9 @@ jobs:
       - name: Pustaka sistem GPUI
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev
+      - name: Perl untuk OpenSSL
+        if: runner.os == 'Windows'
+        run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
       - run: scripts/check.sh code
       - name: Profil uji coba
         if: runner.os == 'macOS'
@@ -167,6 +170,9 @@ jobs:
       - name: Pustaka sistem GPUI
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev
+      - name: Perl untuk OpenSSL
+        if: runner.os == 'Windows'
+        run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
       - name: Paket
         env:
           COSMUS_SSO_ISSUER: ${{ vars.COSMUS_SSO_ISSUER }}

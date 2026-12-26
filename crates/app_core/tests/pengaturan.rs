@@ -142,13 +142,15 @@ fn the_context_limit_stays_in_its_range() {
 /// Runtime dari folder pilihan tetap harus sama dengan manifest. Di build rilis foldernya tidak bisa dipilih.
 #[test]
 fn model_folders_can_only_be_moved_in_development() {
+    let root = if cfg!(windows) { "C:/lain" } else { "/lain" };
+    let (model, runtime) = (format!("{root}/model"), format!("{root}/runtime"));
     let folders =
-        [("COSMUS_DEV_MODEL_CACHE_DIR", "/lain/model"), ("COSMUS_DEV_RUNTIME_DIR", "/lain/runtime")];
+        [("COSMUS_DEV_MODEL_CACHE_DIR", model.as_str()), ("COSMUS_DEV_RUNTIME_DIR", runtime.as_str())];
     let moved = dev(&[&SIGNED_UP[..], &folders].concat()).unwrap();
-    assert_eq!((moved.model_cache, moved.runtime_dir), ("/lain/model".into(), "/lain/runtime".into()));
+    assert_eq!((moved.model_cache, moved.runtime_dir), ((&model).into(), (&runtime).into()));
     let release = Settings::resolve(Build::Release, EMBEDDED, &env(&folders), Path::new("/data")).unwrap();
     assert_eq!(release.model_cache, Path::new("/data/COSMUS/cache"));
-    assert!(!release.runtime_dir.starts_with("/lain"));
+    assert!(!release.runtime_dir.starts_with(root));
     for (name, _) in folders {
         assert!(dev(&[&SIGNED_UP[..], &[(name, "relatif/model")]].concat()).is_err(), "{name}");
     }

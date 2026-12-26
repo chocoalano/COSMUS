@@ -132,7 +132,7 @@ pub fn answered() -> Script {
 
 impl Launcher for FakeRuntime {
     fn is_supported(&self) -> bool {
-        !self.is_missing.load(SeqCst)
+        cfg!(unix) && !self.is_missing.load(SeqCst)
     }
 
     fn launch(&self, plan: &Plan, _: &SecretString) -> Result<Box<dyn Process>, LaunchError> {

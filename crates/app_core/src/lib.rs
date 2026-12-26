@@ -435,7 +435,7 @@ impl AppService {
             offered: None,
             errands: Mutex::default(),
             open: Mutex::new(None),
-            desktop: Arc::new(NativeDesktop::default()),
+            desktop: Arc::<NativeDesktop>::default(),
             agenda: Arc::new(NativeAgenda),
             wake: Notify::new(),
             wake_cloud: Notify::new(),

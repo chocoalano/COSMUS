@@ -1,6 +1,6 @@
 # Prosedur insiden uji coba COSMUS
 
-> **Status: draf, belum ditinjau penasihat hukum.** Versi naskah {{VERSI}}. Disusun 26 Desember 2026. Berlaku untuk uji coba macOS yang dimulai 9 Januari 2027 WIB.
+> **Status: belum ditinjau penasihat hukum.** Versi naskah {{VERSI}}. Disusun 26 Desember 2026. Berlaku untuk uji coba macOS yang dimulai 9 Januari 2027 WIB.
 
 Prosedur ini memenuhi syarat prosedur internal di PP 33/2026 Pasal 117: pembagian peran, analisis, klasifikasi, prioritas, pemantauan, penanganan, dokumentasi, pelaporan, dan peninjauan berkala. Rujukannya ada di [dasar-hukum.md](dasar-hukum.md).
 
@@ -24,9 +24,9 @@ Satu orang boleh memegang beberapa peran, tetapi setiap peran harus punya nama d
 | --- | --- | --- |
 | **Penanggung jawab insiden** | Memutuskan klasifikasi, menyetujui pemberitahuan, menghentikan penerbitan lisensi | Pemilik produk, mewakili {{PENYELENGGARA_NAMA}} |
 | **Narahubung privasi** | Menerima laporan, menghubungi peserta dan lembaga, menjawab permintaan hak | {{KONTAK_PRIVASI}} |
-| **Penanggung jawab teknis** | Mengamankan bukti, mencari sebab, menutup celah, menyiapkan build perbaikan | Ditunjuk pemilik produk |
-| **Pencatat** | Mengisi catatan insiden dengan waktu WIB sejak menit pertama | Ditunjuk pemilik produk |
-| **Penasihat hukum** | Meninjau klasifikasi dan isi pemberitahuan. Ketidakhadirannya tidak menunda tenggat | Ditunjuk pemilik produk |
+| **Penanggung jawab teknis** | Mengamankan bukti, mencari sebab, menutup celah, menyiapkan build perbaikan | Pemilik produk |
+| **Pencatat** | Mengisi catatan insiden dengan waktu WIB sejak menit pertama | Pemilik produk |
+| **Penasihat hukum** | Meninjau klasifikasi dan isi pemberitahuan. Ketidakhadirannya tidak menunda tenggat | Belum ada |
 
 ## Yang termasuk insiden
 

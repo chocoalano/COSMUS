@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-use cosmus_platform_bridge::{device, memory_of};
+use cosmus_platform_bridge::device;
+#[cfg(target_os = "macos")]
+use cosmus_platform_bridge::memory_of;
 
 #[cfg(target_os = "macos")]
 #[test]

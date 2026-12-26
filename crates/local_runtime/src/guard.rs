@@ -29,6 +29,7 @@ const WATCH_EVERY: Duration = Duration::from_millis(100);
 /// Pengawas yang tidak bisa membaca memori selama ini mematikan runtime-nya.
 const BLIND_CHECKS: u32 = 20;
 const KEY_BYTES: u64 = 256;
+#[cfg(unix)]
 const OPEN_FILES: u64 = 64;
 /// Lebih lama dari waktu menganggur terpanjang yang bisa dipilih, jadi COSMUS selalu lebih dulu.
 const SLEEP_SECONDS: &str = "3900";

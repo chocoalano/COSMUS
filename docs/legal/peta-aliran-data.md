@@ -1,6 +1,6 @@
 # Peta aliran data uji coba COSMUS
 
-> **Status: draf, belum ditinjau penasihat hukum.** Versi naskah {{VERSI}}. Disusun 26 Desember 2026 dari kode `crates/pilot`, `crates/pilot_issuer`, `crates/storage_sqlite/src/pilot.rs`, dan `docs/02`, `03`, `06`, `09`. Aliran yang antarmukanya belum dibangun ditandai "rencana".
+> **Status: belum ditinjau penasihat hukum.** Versi naskah {{VERSI}}. Disusun 26 Desember 2026 dari kode `crates/pilot`, `crates/pilot_issuer`, `crates/storage_sqlite/src/pilot.rs`, dan `docs/02`, `03`, `06`, `09`. Aliran yang antarmukanya belum dibangun ditandai "rencana".
 
 Dokumen ini menjadi bahan perekaman kegiatan pemrosesan (PP 33/2026 Pasal 74) dan kebijakan masa retensi (Pasal 75). Dasar hukumnya dirinci di [dasar-hukum.md](dasar-hukum.md).
 

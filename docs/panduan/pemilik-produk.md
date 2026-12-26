@@ -12,11 +12,18 @@ Untuk orang yang menerima bukti persetujuan, menerbitkan lisensi, dan menjawab p
 
    Kunci rahasianya masuk ke Keychain Anda dan tidak pernah dicetak. Yang tampil adalah kunci publik untuk `PILOT_LICENSE_PUBLIC_KEY`. Jalankan sekali saja: kunci baru membuat semua lisensi lama tidak berlaku.
 2. Salin `.env.pilot.example` menjadi `.env.pilot`, lalu isi semuanya. `PILOT_LICENSE_REFERENCE` adalah nilai referensi milik Anda, dan hanya sidik jarinya yang masuk ke lisensi.
-3. Minta penasihat hukum meninjau naskah di `docs/legal/` dengan nilai yang sudah terisi. Setelah disetujui, naikkan `LEGAL_VERSION` di `crates/app_core/src/pilot/config.rs` menjadi 1.0.
+3. Baca sendiri naskah di `docs/legal/` dengan nilai yang sudah terisi. Peserta menyetujui persis naskah itu. Bila naskahnya berubah, naikkan `LEGAL_VERSION` di `crates/app_core/src/pilot/config.rs`.
 4. Tentukan pemegang setiap peran di [prosedur insiden](../legal/prosedur-insiden.md), dan siapa yang memantau WhatsApp setiap hari, termasuk akhir pekan.
 5. Simpan bukti di satu folder yang tidak tersinkron ke layanan cloud, di Mac dengan FileVault menyala. Matikan cadangan chat WhatsApp di ponsel Anda, atau nyalakan enkripsinya, supaya PDF-nya tidak ikut tersalin.
 6. Beri setiap undangan satu ID, misalnya `UND-001`. Catat ID, nama, dan kontaknya di tempat yang terkunci.
 7. Uji sekali dengan nomor Anda sendiri: jalankan alurnya, kirim PDF-nya ke nomor tujuan, dan terbitkan lisensi satu hari.
+
+## Merakit dan membagikan paket
+
+1. Pastikan `.env.pilot` terisi, lalu jalankan `scripts/rilis-macos.sh uji-coba --tanpa-notarisasi` di Mac Anda. Skripnya berhenti dan menyebut yang kurang bila ada yang belum terisi.
+2. Kirim berkas `.dmg` langsung kepada setiap peserta. Jangan mengunggahnya ke GitHub atau tautan publik, karena nama, alamat, dan nomor Anda ada di dalamnya.
+3. Kirim kode dari berkas `.sha256` lewat **kanal yang berbeda**. Bila berkasnya lewat email, kirim kodenya lewat WhatsApp. Tanpa notarisasi, itu satu-satunya cara peserta memastikan paketnya asli.
+4. Kirim juga [panduan peserta](peserta.md), yang menjelaskan cara mengizinkan aplikasinya di macOS.
 
 ## Menerima bukti
 

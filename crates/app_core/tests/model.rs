@@ -1,5 +1,6 @@
 //! Model GGUF dari unduhan atau impor sampai menjawab tugas, terhadap runtime dan Hugging Face palsu.
 //! AC-08, AC-09, AC-11, AC-35, AC-39.
+#![cfg(unix)]
 
 mod alat;
 

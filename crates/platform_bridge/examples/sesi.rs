@@ -6,7 +6,8 @@ use std::{thread, time::Duration};
 use cosmus_platform_bridge::{Desktop, NativeDesktop, os_session};
 
 fn main() {
-    println!("izin aksesibilitas: {:?}", NativeDesktop::default().permission());
+    let desktop = NativeDesktop::default();
+    println!("izin aksesibilitas: {:?}", desktop.permission());
     for second in 0..20 {
         println!("{second:>2} dtk: {:?}", os_session());
         thread::sleep(Duration::from_secs(1));

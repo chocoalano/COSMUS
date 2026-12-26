@@ -1,5 +1,6 @@
 //! Halaman Model AI dan tugas yang dikerjakan model lokal, dari sudut pengguna. Runtime dan Hugging Face-nya palsu.
 //! AC-08, AC-09, AC-11, AC-39.
+#![cfg(unix)]
 
 mod common;
 

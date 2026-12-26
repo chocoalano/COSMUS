@@ -21,13 +21,13 @@ choice = ["--features", args.features] if args.features else []
 tree = subprocess.run(
     ["cargo", "tree", "--locked", "-p", "cosmus-desktop", "-e", "normal", "--target", args.target, "--prefix", "none"]
     + ["-f", "{p}", *choice],
-    cwd=ROOT, check=True, capture_output=True, text=True,
+    cwd=ROOT, check=True, capture_output=True, encoding="utf-8",
 ).stdout
 used = {tuple(line.split()[:2]) for line in tree.splitlines() if line.strip()}
 packages = json.loads(
     subprocess.run(
         ["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", args.target],
-        cwd=ROOT, check=True, capture_output=True, text=True,
+        cwd=ROOT, check=True, capture_output=True, encoding="utf-8",
     ).stdout
 )["packages"]
 
@@ -46,6 +46,7 @@ for package in sorted(packages, key=lambda package: package["name"]):
         texts.setdefault(text, []).append(label)
 
 out = sys.stdout
+out.reconfigure(encoding="utf-8", newline="\n")
 out.write("COSMUS memakai pustaka berikut. Setiap teks lisensi berlaku untuk pustaka yang disebut di atasnya.\n")
 for folder, label in ((ROOT / "assets/icons/LICENSE", "Ikon Lucide"), (ROOT / "runtime/macos-arm64/LICENSE", "llama.cpp")):
     if folder.exists():

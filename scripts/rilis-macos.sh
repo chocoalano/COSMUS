@@ -3,9 +3,12 @@
 #   scripts/rilis-macos.sh sso                 build SSO
 #   scripts/rilis-macos.sh uji-coba            build uji coba tanpa SSO
 #   … --distribusi                             paket untuk dibagikan. Berhenti bila syaratnya belum lengkap.
+#   scripts/rilis-macos.sh uji-coba --tanpa-notarisasi
+#                                              paket untuk peserta tanpa Developer ID. Peserta
+#                                              mengizinkannya sendiri di macOS.
 #   scripts/rilis-macos.sh uji-coba --contoh   isian contoh dan kunci penerbit sekali pakai, untuk menilai alurnya
 #
-# Tanpa --distribusi hasilnya kandidat internal: ditandatangani ad-hoc, tidak dinotarisasi, dan namanya memuat
+# Tanpa keduanya hasilnya kandidat internal: ditandatangani ad-hoc, tidak dinotarisasi, dan namanya memuat
 # INTERNAL. macOS menolaknya di Mac lain, dan memang tidak untuk dibagikan.
 #
 # Variabel untuk --distribusi:
@@ -27,10 +30,13 @@ step() { echo "== $1"; }
 [ "$(uname -sm)" = "Darwin arm64" ] || fail "paket macOS dirakit di Mac Apple Silicon"
 profile=${1:-}
 [ "$profile" = sso ] || [ "$profile" = uji-coba ] || fail "pilih profilnya: sso atau uji-coba"
-is_final='' is_sample=''
+is_final='' is_sample='' is_manual=''
 case "${2:-}" in
   '') ;;
   --distribusi) is_final=1 ;;
+  --tanpa-notarisasi)
+    [ "$profile" = uji-coba ] && is_manual=1 || fail "--tanpa-notarisasi hanya untuk build uji coba"
+    ;;
   --contoh) [ "$profile" = uji-coba ] && is_sample=1 || fail "--contoh hanya untuk build uji coba" ;;
   *) fail "pilihan tidak dikenal: $2" ;;
 esac
@@ -76,8 +82,22 @@ fi
 missing=()
 for key in "${needed[@]}"; do [ -n "${!key:-}" ] || missing+=("$key"); done
 
-if [ -n "$is_final" ]; then
+if [ -n "$is_final$is_manual" ]; then
   [ ${#missing[@]} -eq 0 ] || fail "belum diisi: ${missing[*]}"
+  # Versi di bawah 1.0 berarti naskahnya belum diputuskan pemilik produk.
+  if [ "$profile" = uji-coba ]; then
+    grep -qE 'LEGAL_VERSION: &str = "[1-9]' crates/app_core/src/pilot/config.rs || fail "naskah legalnya masih draf"
+    # Aplikasi menolak dibuka dengan nilai yang tidak sah, jadi salah ketik dihentikan sebelum kompilasi.
+    [[ $PILOT_OWNER_WHATSAPP =~ ^\+[1-9][0-9\ -]{7,18}$ ]] ||
+      fail "PILOT_OWNER_WHATSAPP harus berawalan kode negara, misalnya +62 dan bukan 0"
+    [[ $PILOT_TRIAL_DAYS =~ ^[1-9][0-9]?$ ]] || fail "PILOT_TRIAL_DAYS harus angka 1 sampai 99"
+    [[ $PILOT_LICENSE_PUBLIC_KEY =~ ^[A-Za-z0-9_-]{43}$ ]] ||
+      fail "PILOT_LICENSE_PUBLIC_KEY harus kunci publik dari \`cosmus-lisensi kunci-baru\`"
+    digits=${PILOT_SUPPORT_CONTACT//[!0-9]/}
+    [ ${#digits} -ge 8 ] || fail "PILOT_SUPPORT_CONTACT harus memuat nomor telepon"
+  fi
+fi
+if [ -n "$is_final" ]; then
   identity=${COSMUS_SIGN_IDENTITY:-}
   security find-identity -v -p codesigning | grep -F "$identity" | grep -q '"Developer ID Application' ||
     fail "COSMUS_SIGN_IDENTITY harus menunjuk sertifikat Developer ID Application"
@@ -88,11 +108,10 @@ if [ -n "$is_final" ]; then
   else
     fail "kredensial notarisasi belum diisi"
   fi
-  # Naskah legal di bawah versi 1.0 belum ditinjau penasihat hukum.
-  if [ "$profile" = uji-coba ]; then
-    grep -qE 'LEGAL_VERSION: &str = "[1-9]' crates/app_core/src/pilot/config.rs || fail "naskah legalnya masih draf"
-  fi
   package=$file-$version-macos-arm64
+elif [ -n "$is_manual" ]; then
+  identity=-
+  package=$file-$version-tanpa-notarisasi-macos-arm64
 else
   identity=-
   package=$file-$version-INTERNAL${is_sample:+-CONTOH}-macos-arm64
@@ -119,13 +138,6 @@ fi
 
 step "Kompilasi"
 flags=(--locked --release -p cosmus-desktop)
-if xcrun metal --version >/dev/null 2>&1; then
-  flags+=(--no-default-features)
-  shader="dikompilasi di paket"
-else
-  [ -z "$is_final" ] || fail "Metal Toolchain belum terpasang: xcodebuild -downloadComponent MetalToolchain"
-  shader="dikompilasi saat aplikasi dibuka"
-fi
 [ ${#features[@]} -eq 0 ] || flags+=(--features "${features[*]}")
 # Pesan galat menyimpan jalur berkas sumbernya, dan jalur itu memuat nama pengguna Mac ini.
 maps=("$HOME=~" "$PWD=cosmus")
@@ -168,7 +180,9 @@ for key in PILOT_LICENSE_REFERENCE COSMUS_ISSUER_KEY_FILE; do
   if [ -n "$value" ] && grep -rqaF "$value" "$app"; then fail "$key ikut tertanam di paket"; fi
 done
 
-if grep -qaF -e "$HOME" -e "$PWD" "$app/Contents/MacOS/cosmus"; then fail "jalur komputer ini tertanam di paket"; fi
+if LC_ALL=C grep -aoE -m 3 "($HOME|$PWD)[[:print:]]{0,80}" "$app/Contents/MacOS/cosmus"; then
+  fail "jalur komputer ini tertanam di paket"
+fi
 
 step "Tanda tangan"
 sign=(--force --options runtime --entitlements "$rights" --sign "$identity")
@@ -207,7 +221,6 @@ rm -rf "$out"
   echo "Kode sumber: $(git rev-parse --short HEAD 2>/dev/null || echo "tanpa git")"
   echo "Tanda tangan: $signing, hardened runtime"
   echo "Notarisasi: $notarized"
-  echo "Shader: $shader"
   echo "Konfigurasi yang belum diisi: ${missing[*]:-tidak ada}"
   echo "SHA-256: $(cut -d' ' -f1 "rilis/$package.dmg.sha256")"
 } | tee "rilis/$package.txt"

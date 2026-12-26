@@ -88,8 +88,11 @@ code() {
     packages=()
     for crate in "$@"; do packages+=(-p "$crate"); done
   fi
-  cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings
-  cargo test --locked "${packages[@]}"
+  # Contoh memotret jendela lewat GPUI, yang hanya menyediakannya di macOS.
+  local targets=(--lib --bins --tests)
+  [ "$(uname -s)" != Darwin ] || targets=(--all-targets)
+  cargo clippy --locked "${packages[@]}" "${targets[@]}" -- -D warnings
+  cargo test --locked "${packages[@]}" "${targets[@]}"
 }
 
 case "${1:-all}" in

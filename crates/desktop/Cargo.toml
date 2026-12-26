@@ -16,8 +16,8 @@ path = "src/main.rs"
 
 [features]
 default = ["runtime-shaders"]
-# Kompilasi shader Metal saat aplikasi dibuka. Paket rilis macOS memakai --no-default-features dengan Metal
-# Toolchain terpasang, supaya shader sudah jadi di dalam binary.
+# Kompilasi shader Metal saat aplikasi dibuka, juga di paket rilis. Shader yang dikompilasi lebih dulu menyimpan jalur
+# folder komputer perakitnya, termasuk nama penggunanya.
 runtime-shaders = ["gpui_platform/runtime_shaders"]
 # Profil uji coba macOS tanpa SSO. Aturannya di `docs/12-pilot-macos.md`.
 pilot = ["cosmus-app-core/pilot"]

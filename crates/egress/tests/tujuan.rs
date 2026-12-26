@@ -50,7 +50,7 @@ fn get(url: impl AsRef<str>) -> Request<Vec<u8>> {
 fn egress(server: &Server, offline: bool) -> Egress {
     let issuer = Issuer::parse(&format!("http://{}", server.addr), Build::Development).unwrap();
     let limits =
-        Limits { connect: Duration::from_millis(500), total: Duration::from_millis(500), body: 1000 };
+        Limits { connect: Duration::from_millis(300), total: Duration::from_millis(600), body: 1000 };
     Egress::new(issuer, offline, limits).unwrap()
 }
 

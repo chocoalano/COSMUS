@@ -65,7 +65,7 @@ Status setiap temuan audit 26 Desember 2026, sebelum kandidat rilis macOS. Dokum
 | E2 | Provider dan bot asli | TERBLOKIR (H2) | |
 | E3 | Klaim di matriks platform | BELUM | |
 | E4 | Windows dan Linux | DI LUAR CAKUPAN RILIS | |
-| F1 | Ikon, paket, penandatanganan, dan pembaruan | LULUS untuk ikon, paket, dan hardened runtime. TERBLOKIR untuk Developer ID dan notarisasi (H3). BELUM untuk pembaruan otomatis (R43) | `assets/app`, `crates/desktop/macos`, `scripts/rilis-macos.sh`, `.github/workflows/release.yml`. Alur CI-nya belum pernah berjalan, karena repositorinya belum ada di GitHub. Bukti paket di [10-platform-matrix.md](10-platform-matrix.md#kandidat-internal). R43 di [13-backlog-rilis.md](13-backlog-rilis.md). |
+| F1 | Ikon, paket, penandatanganan, dan pembaruan | LULUS untuk ikon, paket, dan hardened runtime. Uji coba memakai paket tanpa Developer ID dan notarisasi atas keputusan pemilik produk, dan rilis publik tetap TERBLOKIR (H3). BELUM untuk pembaruan otomatis (R43) | `assets/app`, `crates/desktop/macos`, `scripts/rilis-macos.sh`, `.github/workflows/release.yml`. Bukti paket di [10-platform-matrix.md](10-platform-matrix.md#kandidat-internal). R43 di [13-backlog-rilis.md](13-backlog-rilis.md). |
 | F2 | Tinjauan keamanan independen | TERBLOKIR (H4) | |
 
 ## Volume besar

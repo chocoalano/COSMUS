@@ -131,6 +131,10 @@ fn contains(dir: &Path, needle: &[u8]) -> bool {
         if path.is_dir() {
             return contains(&path, needle);
         }
+        // Windows mengunci berkas koordinasi SQLite yang sedang dibuka. Isinya hanya nomor halaman.
+        if cfg!(windows) && path.to_string_lossy().ends_with("-shm") {
+            return false;
+        }
         fs::read(path).unwrap().windows(needle.len()).any(|part| part == needle)
     })
 }

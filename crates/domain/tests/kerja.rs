@@ -24,6 +24,7 @@ fn a_task_moves_only_along_the_documented_path() {
         (Running, RevisionRequested),
         (Review, Approved),
         (Review, RevisionRequested),
+        (Review, Archived),
         (RevisionRequested, Queued),
         (RevisionRequested, Archived),
         (Approved, Archived),
@@ -51,11 +52,26 @@ fn only_a_finished_run_is_final() {
 /// Tabel di docs/06-security.md. Yang tidak disebut di sini berarti ditolak.
 #[test]
 fn each_role_can_do_exactly_what_the_table_says() {
-    use Ability::{Approve, Automate, Backup, ChangeWork, Connect, Read, ReleaseStop, RequestRun, Review};
+    use Ability::{
+        Approve, Automate, Backup, ChangeWork, Connect, ExportHistory, ManageCrew, Read, ReleaseStop,
+        RequestRun, Review,
+    };
     use Role::{Admin, Operator, Owner, Reviewer, Viewer};
+    let admin = vec![
+        Read,
+        ChangeWork,
+        Review,
+        Connect,
+        ManageCrew,
+        ExportHistory,
+        Automate,
+        RequestRun,
+        Approve,
+        ReleaseStop,
+    ];
     let granted = [
-        (Owner, vec![Read, ChangeWork, Review, Backup, Connect, Automate, RequestRun, Approve, ReleaseStop]),
-        (Admin, vec![Read, ChangeWork, Review, Connect, Automate, RequestRun, Approve, ReleaseStop]),
+        (Owner, [&admin[..], &[Backup]].concat()),
+        (Admin, admin),
         (Operator, vec![Read, ChangeWork, RequestRun]),
         (Reviewer, vec![Read, Review, Approve]),
         (Viewer, vec![Read]),

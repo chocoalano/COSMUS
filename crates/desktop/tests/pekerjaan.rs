@@ -213,7 +213,7 @@ fn an_excerpt_is_picked_in_a_document_and_named_with_the_result(cx: &mut TestApp
     window.click("pakai-cuplikan");
     window.wait_for("Pilih teksnya dulu");
     window.click("bacaan");
-    window.press("cmd-up");
+    window.press("secondary-up");
     window.press("shift-end");
     window.click("pakai-cuplikan");
     window.wait(Screen::Tasks);
@@ -231,7 +231,7 @@ fn an_excerpt_is_picked_in_a_document_and_named_with_the_result(cx: &mut TestApp
     window.wait_for("Harga kopi Rp20.000.");
     // Hasilnya sedang ditinjau, jadi bahannya tidak bisa ditambah lagi.
     window.click("bacaan");
-    window.press("cmd-a");
+    window.press("secondary-a");
     window.click("pakai-cuplikan");
     window.settle();
     assert_eq!(window.screen(), Screen::Knowledge);

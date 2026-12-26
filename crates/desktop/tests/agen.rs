@@ -206,6 +206,10 @@ fn monitoring_names_its_units_and_admits_what_it_cannot_read(cx: &mut TestAppCon
     // Baru satu cuplikan, jadi bagian CPU belum bisa dihitung.
     window.wait_for("CPU COSMUS: Mengukur…");
     window.back.pass(20_000);
+    if cfg!(not(target_os = "macos")) {
+        // Bebannya belum bisa dibaca di sini, dan layarnya harus mengatakannya.
+        return window.wait_for("CPU COSMUS: Tidak tersedia");
+    }
     window.wait_for("CPU COSMUS: ");
     until("bagian CPU terbaca", || {
         let seen = window.seen();

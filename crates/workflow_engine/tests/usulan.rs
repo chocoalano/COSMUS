@@ -125,7 +125,8 @@ fn the_schema_is_strict_and_matches_what_is_read() {
     assert_eq!(objects.len(), 2);
     for object in &objects {
         assert_eq!(object["additionalProperties"], false);
-        let names: Vec<_> = object["properties"].as_object().unwrap().keys().cloned().collect();
+        let mut names: Vec<_> = object["properties"].as_object().unwrap().keys().cloned().collect();
+        names.sort();
         let mut required: Vec<_> =
             object["required"].as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_owned()).collect();
         required.sort();

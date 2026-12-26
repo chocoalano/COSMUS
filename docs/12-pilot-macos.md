@@ -102,6 +102,8 @@ Bila ada nilai naskah yang kosong, aplikasi menyebutkannya di layar pertama dan 
 
 ## Paket
 
-`scripts/rilis-macos.sh uji-coba` merakit kandidat internal, `--contoh` merakit yang memakai isian contoh dengan kunci penerbit sekali pakai, dan `--distribusi` merakit paket untuk peserta. Yang terakhir berhenti bila konfigurasinya belum lengkap, sertifikatnya bukan Developer ID, notarisasinya tidak bisa dijalankan, atau versi naskahnya masih di bawah 1.0.
+`scripts/rilis-macos.sh uji-coba` merakit kandidat internal, `--contoh` merakit yang memakai isian contoh dengan kunci penerbit sekali pakai, `--tanpa-notarisasi` merakit paket untuk peserta dengan tanda tangan ad-hoc, dan `--distribusi` merakit paket dengan Developer ID dan notarisasi. Dua yang terakhir berhenti bila konfigurasinya belum lengkap, kontak dukungannya tidak memuat nomor telepon, atau versi naskahnya masih di bawah 1.0.
+
+Pemilik produk memilih `--tanpa-notarisasi` untuk uji coba ini. Akibatnya macOS menahan paketnya saat pertama dibuka, dan peserta memastikan keasliannya sendiri dengan SHA-256 yang dikirim lewat kanal lain.
 
 Migrasi database harus sudah final sebelum paket pertama dibagikan, karena nomor versinya mengikuti urutan migrasi.

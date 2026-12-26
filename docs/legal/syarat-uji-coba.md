@@ -23,6 +23,8 @@ COSMUS adalah aplikasi macOS untuk mengerjakan tugas bersama agen AI di kantor v
 - Bila layanan AI luar dibuka kemudian, Anda memakai kunci API milik Anda sendiri. Setiap pengiriman menampilkan pratinjau dan menunggu persetujuan Anda.
 - Pemrosesan data opsional, izin perangkat, dan tindakan agen diminta terpisah saat dibutuhkan. Menyetujui naskah ini tidak berarti menyetujui semua itu.
 
+Paket uji coba ini belum diperiksa Apple melalui notarisasi. macOS akan menahannya saat pertama kali dibuka, dan Anda sendiri yang memutuskan untuk mengizinkannya. Panduan peserta menjelaskan cara memastikan berkasnya asli lebih dulu.
+
 Ini versi uji coba. Kesalahan bisa terjadi, dan sebagian fitur belum tersedia. Jangan jadikan COSMUS satu-satunya tempat menyimpan data penting. Batas ini tidak mengurangi hak Anda menurut hukum.
 
 ## 3. Persetujuan, lisensi, dan masa aktif

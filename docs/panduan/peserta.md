@@ -11,8 +11,18 @@ Untuk pelanggan undangan yang memakai COSMUS di Mac.
 
 ## Memasang
 
-1. Buka berkas `.dmg` yang kami kirim, lalu seret **COSMUS Pilot** ke folder Applications.
-2. Buka dari Applications atau Launchpad. Bila macOS menolak karena pengembangnya tidak dikenal, jangan dilewati. Hubungi kami, karena paket yang benar tidak menampilkan peringatan itu.
+1. Simpan berkas `.dmg` yang kami kirim. Belum perlu dibuka.
+2. **Pastikan berkasnya asli.** Paket ini belum dinotarisasi Apple, jadi macOS tidak bisa memastikannya untuk Anda. Buka Terminal, lalu jalankan perintah ini dengan nama berkas yang Anda terima:
+
+   ```bash
+   shasum -a 256 ~/Downloads/COSMUS-Pilot-0.1.0-tanpa-notarisasi-macos-arm64.dmg
+   ```
+
+   Bandingkan semua hurufnya dengan kode yang kami kirim di pesan terpisah. Bila berbeda satu huruf saja, jangan dibuka. Hapus berkasnya dan hubungi kami.
+3. Buka berkas `.dmg`, seret **COSMUS Pilot** ke folder Applications, lalu buka dari sana. macOS menahannya dan memberi tahu bahwa aplikasinya tidak bisa diperiksa. Pilih **Selesai**, jangan pindahkan ke Tong Sampah.
+4. Buka **Pengaturan Sistem > Privasi & Keamanan**, gulir ke bagian Keamanan, lalu pilih **Tetap Buka** di sebelah COSMUS Pilot. Masukkan kata sandi Mac Anda. Langkah ini hanya sekali.
+
+Lakukan ini hanya untuk berkas yang kodenya cocok, dan jangan mematikan perlindungan macOS untuk aplikasi lain. Bila tombolnya tidak ada, biasanya Mac itu dikelola kantor. Tanyakan kepada pengelolanya, jangan mencari jalan lain.
 
 ## Memulai
 

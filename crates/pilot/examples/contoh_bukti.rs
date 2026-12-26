@@ -10,20 +10,20 @@ fn main() {
     let path = std::env::args().nth(1).expect("sebutkan berkas tujuannya");
     let facts: Facts = [
         ("WHATSAPP_PEMILIK", "+447700900123"),
-        ("PENYELENGGARA_NAMA", "PT Contoh Penyelenggara"),
-        ("PENYELENGGARA_BENTUK", "perseroan terbatas"),
+        ("PENYELENGGARA_NAMA", "Penyelenggara Contoh"),
+        ("PENYELENGGARA_BENTUK", "perorangan"),
         ("PENYELENGGARA_ALAMAT", "Jalan Contoh 1, Jakarta"),
         ("KONTAK_DUKUNGAN", "dukungan@contoh.id, telepon 021 5550100"),
         ("KONTAK_PRIVASI", "privasi@contoh.id"),
         ("DURASI_HARI", "14"),
         ("BIAYA", "tidak ada"),
         ("DOMISILI_SENGKETA", "Pengadilan Negeri Jakarta Selatan"),
-        ("RETENSI_BUKTI", "5 tahun"),
+        ("RETENSI_BUKTI", "1 tahun sejak masa aktif lisensi berakhir"),
     ]
     .map(|(name, value)| (name.to_owned(), value.to_owned()))
     .into();
     let document =
-        |text: &str| Document::fill(text, "0.9-contoh", "9 Januari 2027", &facts).expect("semua isian ada");
+        |text: &str| Document::fill(text, "1.0-contoh", "9 Januari 2027", &facts).expect("semua isian ada");
     let consent = Consent {
         id: "CSM-7K3M9QRT".into(),
         participant: Participant::new(

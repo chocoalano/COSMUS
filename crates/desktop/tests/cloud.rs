@@ -149,7 +149,7 @@ fn a_connection_is_made_in_settings_and_its_key_is_never_shown(cx: &mut TestAppC
     assert_eq!(provider_keys(&window), 0, "kunci dari koneksi yang ditolak tidak tertinggal");
 
     window.click("id-model");
-    window.press("cmd-a");
+    window.press("secondary-a");
     window.cx.simulate_input("model-uji");
     window.back.os.refuses.store(true, SeqCst);
     window.click("hubungkan");
@@ -168,7 +168,7 @@ fn a_connection_is_made_in_settings_and_its_key_is_never_shown(cx: &mut TestAppC
     assert_eq!(provider_keys(&window), 1);
 
     window.click("kunci-api");
-    window.press("cmd-a");
+    window.press("secondary-a");
     window.cx.simulate_input("pendek");
     window.click("hubungkan");
     window.wait_for("Kunci API harus 8 sampai 512 karakter");
@@ -215,7 +215,7 @@ fn a_compatible_service_is_named_by_its_address(cx: &mut TestAppContext) {
         ("https://api.openai.com/v1", "milik OpenAI"),
     ] {
         window.click("alamat-dasar");
-        window.press("cmd-a");
+        window.press("secondary-a");
         window.cx.simulate_input(typed);
         window.fill("kunci-api", KEY);
         window.click("hubungkan");
@@ -223,7 +223,7 @@ fn a_compatible_service_is_named_by_its_address(cx: &mut TestAppContext) {
         assert_eq!(provider_keys(&window), 0, "{typed}");
     }
     window.click("alamat-dasar");
-    window.press("cmd-a");
+    window.press("secondary-a");
     window.cx.simulate_input("https://AI.contoh.com/v1/");
     window.fill("kunci-api", KEY);
     window.click("hubungkan");
@@ -468,8 +468,8 @@ fn a_long_request_must_be_read_to_its_end(cx: &mut TestAppContext) {
     window.click("ubah-tugas");
     window.click("instruksi");
     window.cx.write_to_clipboard(gpui::ClipboardItem::new_string(long.join("\n")));
-    window.press("cmd-a");
-    window.press("cmd-v");
+    window.press("secondary-a");
+    window.press("secondary-v");
     window.click("simpan-tugas");
     window.settle();
     window.cx.simulate_resize(size(px(960.), px(640.)));

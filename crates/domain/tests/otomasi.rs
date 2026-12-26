@@ -27,10 +27,10 @@ fn only_a_step_that_was_never_tried_can_be_cancelled_safely() {
 }
 
 #[test]
-fn proof_for_automation_always_names_its_subject() {
+fn proof_that_is_about_something_names_its_subject() {
     let named: Vec<_> = Purpose::ALL.iter().copied().filter(|purpose| purpose.has_subject()).collect();
-    use Purpose::{AutomationRun, ExternalSend, GrantTarget, PairTelegram};
-    assert_eq!(named, [GrantTarget, AutomationRun, ExternalSend, PairTelegram]);
+    use Purpose::{AutomationRun, DeleteWorkspace, EnableCloud, ExternalSend, GrantTarget, PairTelegram};
+    assert_eq!(named, [DeleteWorkspace, EnableCloud, GrantTarget, AutomationRun, ExternalSend, PairTelegram]);
 }
 
 #[test]
