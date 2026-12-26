@@ -252,6 +252,8 @@ impl Eye {
             (at, Some(field))
         } else {
             let at = sight.on(line).ok_or(BridgeError::NotWritable)?;
+            // Bila tertutup, yang dibaca sesudah ini adalah kontrol jendela di atasnya.
+            hand::must_be_on_top(window.id, at)?;
             let under = screen.under(at, &line.text);
             if under.as_ref().is_some_and(|under| under.is_secret) {
                 return Err(BridgeError::SecretField);

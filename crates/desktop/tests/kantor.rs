@@ -168,9 +168,11 @@ fn assert_nobody_moved(before: &[Bounds<Pixels>], after: &[Bounds<Pixels>]) {
 #[gpui::test]
 fn the_list_says_the_same_as_the_map(cx: &mut TestAppContext) {
     let mut window = office(cx);
+    // Dipilih selagi semua di mejanya. Sesudah berjalan, agen lain bisa berdiri di depannya dan menerima kliknya.
+    window.click("agen-sari");
+    window.wait_for("Agen terpilih: Sari");
     run(&mut window, 30);
     window.click("jeda");
-    window.click("agen-sari");
     let map = agents_read_aloud(&mut window);
     assert_eq!(map.len(), 10, "{map:?}");
     assert!(window.has("denah"));

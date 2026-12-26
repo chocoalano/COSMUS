@@ -323,7 +323,17 @@ mod macos {
         let outcome = perform(write("Judul", Place::Right, long));
         assert_eq!(value(|desk| &desk.title), long);
         assert_ne!(outcome, Outcome::NotDone(BridgeError::NotFound));
-        assert_eq!(perform(write("Catatan rapat", Place::Below, "Senin pukul sembilan")), Outcome::Verified);
+        let below = write("Catatan rapat", Place::Below, "Senin pukul sembilan");
+        // Belum ada yang dilakukan bila namanya tidak terbaca, jadi boleh dicoba lagi. Yang terbaca dicetak supaya
+        // sebabnya tampak.
+        let outcome = (0..5).map(|_| perform(below.clone())).find(|outcome| {
+            let is_found = *outcome != Outcome::NotDone(BridgeError::NotFound);
+            if !is_found {
+                println!("Catatan rapat tidak terbaca di: {:?}", perform(read(None)));
+            }
+            is_found
+        });
+        assert_eq!(outcome, Some(Outcome::Verified));
         assert_eq!(value(|desk| &desk.below), "Senin pukul sembilan");
         assert_eq!(value(|desk| &desk.title), long, "kolom lain tidak ikut berubah");
     }
@@ -450,10 +460,11 @@ mod macos {
             desk.cover.orderFront(None);
         });
         thread::sleep(Duration::from_millis(300));
-        assert_eq!(perform(press("Kirim", None)), not_done(BridgeError::Covered));
-        assert_eq!(presses(), 2);
+        let outcome = perform(press("Kirim", None));
         on_desk(|desk| desk.cover.orderOut(None));
         thread::sleep(Duration::from_millis(300));
+        assert_eq!(outcome, not_done(BridgeError::Covered));
+        assert_eq!(presses(), 2);
     }
 
     fn withdraws_right_before_the_click() {

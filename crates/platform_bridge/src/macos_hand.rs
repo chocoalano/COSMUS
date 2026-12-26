@@ -31,6 +31,19 @@ pub fn is_secret_input() -> bool {
     IsSecureEventInputEnabled() != 0
 }
 
+/// Tidak ada jendela lain di atas titik itu.
+pub fn must_be_on_top(window: u32, at: (f64, f64)) -> Result<(), BridgeError> {
+    let top = on_main(move |mtm| {
+        let point = from_below(at);
+        NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(point, 0, mtm)
+    });
+    if top.ok_or(BridgeError::TargetUnavailable)? == isize::try_from(window).unwrap_or_default() {
+        Ok(())
+    } else {
+        Err(BridgeError::Covered)
+    }
+}
+
 pub struct Hand {
     pub pid: i32,
     pub reach: Reach,
@@ -49,13 +62,7 @@ impl Hand {
         };
         let events = [event(CGEventType::LeftMouseDown), event(CGEventType::LeftMouseUp)];
         let [Some(down), Some(up)] = events else { return Err(BridgeError::TargetUnavailable) };
-        let top = on_main(move |mtm| {
-            let point = from_below(at);
-            NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(point, 0, mtm)
-        });
-        if top.ok_or(BridgeError::TargetUnavailable)? != isize::try_from(window).unwrap_or_default() {
-            return Err(BridgeError::Covered);
-        }
+        must_be_on_top(window, at)?;
         match self.reach {
             Reach::Apps => {
                 for event in [down, up] {
