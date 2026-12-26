@@ -68,7 +68,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-24.04, windows-2025]
+        os: [macos-26, ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:
@@ -95,7 +95,7 @@ jobs:
       fail-fast: false
       matrix:
         profil: [sso, uji-coba]
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
     # Lingkungan ini menyimpan sertifikat, kunci notarisasi, dan konfigurasi privat. Atur peninjau wajibnya.
     environment: rilis
