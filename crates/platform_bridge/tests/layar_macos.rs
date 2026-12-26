@@ -235,6 +235,34 @@ mod macos {
         }
     }
 
+    /// macOS 26 menggambar penanda kecil di bawah kolom yang baru dipakai. Nama di sebelahnya terbaca bersama penanda
+    /// itu, sehingga ditolak.
+    fn leave_the_field() {
+        on_desk(|desk| desk.title.window().unwrap().makeFirstResponder(None));
+        let name = write("Catatan rapat", Place::Below, "x");
+        until("penanda kolomnya hilang", || seen(&name).matches == 1);
+    }
+
+    /// Menggeser jendelanya, dan kembali setelah macOS sendiri melihatnya di tempat yang baru.
+    fn shift_window(x: f64, y: f64) {
+        on_desk(move |desk| {
+            let window = desk.title.window().unwrap();
+            let from = window.frame().origin;
+            window.setFrameOrigin(NSPoint::new(from.x + x, from.y + y));
+        });
+        until("jendelanya bergeser", move || {
+            on_desk(move |desk| {
+                let window = desk.title.window().unwrap();
+                let frame = window.frame();
+                // Titik di tepi yang baru saja ditempati.
+                let side = if x > 0. { frame.size.width - 20. } else { 20. };
+                let at = NSPoint::new(frame.origin.x + side, frame.origin.y + 40.);
+                let mtm = MainThreadMarker::new().unwrap();
+                NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(at, 0, mtm) == window.windowNumber()
+            })
+        });
+    }
+
     fn windows_are(count: usize) {
         until("jumlah jendelanya", || seen(&read(None)).matches == count);
     }
@@ -323,17 +351,8 @@ mod macos {
         let outcome = perform(write("Judul", Place::Right, long));
         assert_eq!(value(|desk| &desk.title), long);
         assert_ne!(outcome, Outcome::NotDone(BridgeError::NotFound));
-        let below = write("Catatan rapat", Place::Below, "Senin pukul sembilan");
-        // Belum ada yang dilakukan bila namanya tidak terbaca, jadi boleh dicoba lagi. Yang terbaca dicetak supaya
-        // sebabnya tampak.
-        let outcome = (0..5).map(|_| perform(below.clone())).find(|outcome| {
-            let is_found = *outcome != Outcome::NotDone(BridgeError::NotFound);
-            if !is_found {
-                println!("Catatan rapat tidak terbaca di: {:?}", perform(read(None)));
-            }
-            is_found
-        });
-        assert_eq!(outcome, Some(Outcome::Verified));
+        leave_the_field();
+        assert_eq!(perform(write("Catatan rapat", Place::Below, "Senin pukul sembilan")), Outcome::Verified);
         assert_eq!(value(|desk| &desk.below), "Senin pukul sembilan");
         assert_eq!(value(|desk| &desk.title), long, "kolom lain tidak ikut berubah");
     }
@@ -348,6 +367,7 @@ mod macos {
     fn types_a_long_text_to_its_end() {
         let long: String = "Catatan ke-7: é, ñ, 漢字, 🙂. ".chars().cycle().take(1_000).collect();
         on_desk(|desk| desk.below.setStringValue(ns_string!("")));
+        leave_the_field();
         let started = Instant::now();
         let outcome = perform(write("Catatan rapat", Place::Below, &long));
         println!("1.000 karakter: {} ms", started.elapsed().as_millis());
@@ -423,25 +443,17 @@ mod macos {
             asked.set(asked.get() + 1);
             // Pertanyaan ketiga datang sesudah layarnya dibaca, tepat sebelum klik.
             if asked.get() == 3 {
-                on_desk(|desk| {
-                    let window = desk.title.window().unwrap();
-                    let from = window.frame().origin;
-                    window.setFrameOrigin(NSPoint::new(from.x + 60., from.y + 24.));
-                });
+                shift_window(60., 24.);
             }
             true
         };
         let outcome = desktop().perform(permit(press("Kirim", None)), &shift);
         thread::sleep(Duration::from_millis(300));
+        let pressed = presses();
+        shift_window(-60., -24.);
         assert!(asked.get() >= 3);
         assert_eq!(outcome, Outcome::NotDone(BridgeError::Moved));
-        assert_eq!(presses(), had);
-        on_desk(|desk| {
-            let window = desk.title.window().unwrap();
-            let from = window.frame().origin;
-            window.setFrameOrigin(NSPoint::new(from.x - 60., from.y - 24.));
-        });
-        thread::sleep(Duration::from_millis(300));
+        assert_eq!(pressed, had);
     }
 
     fn refuses_an_unclear_or_covered_place() {
