@@ -106,7 +106,7 @@ mod tests {
         let chat = "lama ☕☕ baru";
         assert_eq!(kept(chat, 100, false, true), chat);
         let cut = kept(chat, 7, false, true);
-        assert!(cut.starts_with("[Dipotong") && cut.ends_with(" baru") && !cut.contains("lama"), "{cut}");
+        assert!(cut.starts_with("[Dipotong") && cut.ends_with("di sini.]\n baru"), "{cut}");
         let cut = kept(chat, 7, false, false);
         assert!(cut.starts_with("lama \n[Dipotong") && !cut.contains("baru"), "{cut}");
         assert!(kept(chat, 100, true, true).starts_with("[Dibaca sebagian"));

@@ -15,6 +15,9 @@ use url::Url;
 
 use super::{Backstage, sso::Answers, until};
 
+/// Tinggi header aplikasinya.
+const HEADER: f32 = 56.;
+
 /// Isi jendela, sambil mencatat kapan jendelanya digambar.
 pub struct Meter {
     pub shell: Entity<Shell>,
@@ -163,11 +166,13 @@ impl<'a> Window<'a> {
     /// Menggulir halaman dengan roda sampai `id` terlihat, seperti yang dilakukan pengguna.
     fn scroll_to(&mut self, id: &'static str) -> Bounds<Pixels> {
         let size = self.cx.update(|window, _| window.viewport_size());
+        let mut before = None;
         for _ in 0..40 {
             let bounds = self.cx.debug_bounds(id).unwrap();
-            // Header dan rail tidak ikut bergulir, dan selalu terlihat.
-            let is_above = bounds.left() > px(80.) && bounds.top() < px(0.);
-            if !is_above && bounds.bottom() <= size.height {
+            // Yang berada di balik header sama dengan tidak terlihat. Header dan rail sendiri tidak ikut bergulir.
+            let is_above = bounds.left() > px(80.) && bounds.top() < px(HEADER);
+            let is_fixed = is_above && before.replace(bounds) == Some(bounds);
+            if is_fixed || (!is_above && bounds.bottom() <= size.height) {
                 return bounds;
             }
             self.cx.simulate_event(ScrollEvent {

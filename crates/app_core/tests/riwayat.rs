@@ -44,13 +44,13 @@ async fn every_background_worker_reports_and_the_device_is_measured() {
     let watch = alat::watch_with(&device, cosmus_app_core::DeviceState::default, || ());
     let app = &device.app;
     for _ in 0..400 {
-        if app.load().workers.len() == 15 && !app.load().samples.is_empty() {
+        if app.load().workers.len() == 17 && !app.load().samples.is_empty() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let load = app.load();
-    assert_eq!(load.workers.len(), 16, "{load:?}");
+    assert_eq!(load.workers.len(), 17, "{load:?}");
     assert!(load.workers.iter().all(|worker| worker.state == WorkerState::Ready), "{load:?}");
     let sample = load.samples[0];
     assert_eq!((sample.own_cpu, sample.device_cpu), (None, None), "satu pembacaan belum cukup");
