@@ -1,5 +1,7 @@
 //! Kata dan batas otomasi perangkat. Aturannya ada di `docs/06-security.md`, dan skemanya di `docs/03-database.md`.
 
+use std::ops::RangeInclusive;
+
 pub const STEPS_PER_RUN: usize = 20;
 /// Waktu kerja satu run. Menunggu keputusan orang tidak ikut dihitung.
 pub const RUN_MS: i64 = 10 * 60 * 1000;
@@ -18,6 +20,11 @@ pub const LABEL_CHARS: usize = 200;
 pub const READ_CHARS: usize = 8_000;
 /// Ketikan lewat layar harus bisa dibaca ulang dari layar, jadi jauh lebih pendek dari [`VALUE_CHARS`].
 pub const TYPED_CHARS: usize = 1_000;
+/// Layar yang dibaca satu langkah yang menggulir, termasuk yang pertama.
+pub const SCROLL_PAGES: RangeInclusive<u8> = 2..=10;
+/// Percakapan yang dibuka satu langkah, dan layar yang dibaca dari tiap percakapan.
+pub const TOUR_NAMES: usize = 10;
+pub const TOUR_PAGES: RangeInclusive<u8> = 1..=5;
 
 keyed! {
     /// Daftar aksi tertutup. Tidak bisa ditambah lewat konfigurasi, workflow, atau impor.
@@ -27,10 +34,14 @@ keyed! {
         Read = "ui.read",
         SetText = "ui.set_text",
         Invoke = "ui.invoke",
-        /// Tiga aksi untuk aplikasi yang tidak menyebutkan kontrolnya.
+        /// Aksi untuk aplikasi yang tidak menyebutkan kontrolnya.
         ScreenRead = "screen.read",
         ScreenType = "screen.type",
         ScreenPress = "screen.press",
+        /// Seperti `ScreenRead`, lalu menggulir dan membaca lagi.
+        ScreenScroll = "screen.scroll",
+        /// Membuka percakapan yang namanya disebut satu per satu, lalu membacanya seperti `ScreenScroll`.
+        ScreenTour = "screen.tour",
         /// Ada di skema, tetapi belum bisa direncanakan.
         RunModel = "task.run_model",
     }
@@ -131,6 +142,8 @@ impl ActionKey {
         Self::ScreenRead,
         Self::ScreenType,
         Self::ScreenPress,
+        Self::ScreenScroll,
+        Self::ScreenTour,
     ];
     /// Yang tidak mengubah apa pun di aplikasinya.
     pub const READING: &'static [Self] = &[Self::Read, Self::ScreenRead];

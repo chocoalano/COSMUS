@@ -25,6 +25,8 @@ mod native;
 #[path = "no_native.rs"]
 mod native;
 mod nothing;
+#[cfg(any(target_os = "macos", test))]
+mod pages;
 mod process;
 #[cfg(any(target_os = "macos", test))]
 mod sight;
@@ -133,6 +135,13 @@ pub trait Desktop: Send + Sync {
     /// Seperti [`Desktop::request_permission`].
     fn request_screen_permission(&self);
 
+    /// Izin untuk mengirim klik dan ketikan. Di macOS ikut dengan izin Aksesibilitas.
+    fn input_permission(&self) -> Permission;
+
+    /// Membaca satu gambar bawaan untuk membuktikan bahwa pengenal tulisan milik OS bekerja. Tidak melihat layar, jadi
+    /// tidak perlu izin. Pembacaan pertama setelah COSMUS dipasang bisa memakan waktu beberapa menit.
+    fn check_reader(&self) -> Result<(), BridgeError>;
+
     fn session(&self) -> OsSession;
 
     /// Aplikasi berjendela yang sedang berjalan, kecuali COSMUS sendiri.
@@ -149,6 +158,9 @@ pub trait Desktop: Send + Sync {
 
     /// Tulisan di layar yang bisa ditunjuk, untuk aplikasi yang tidak menyebutkan kontrolnya. Gambarnya sudah dilepas.
     fn marks(&self, app: &App) -> Result<Vec<Mark>, BridgeError>;
+
+    /// Nama percakapan yang terlihat di daftar aplikasinya. Tidak ada yang diklik atau digulir.
+    fn talks(&self, app: &App) -> Result<Vec<Mark>, BridgeError>;
 
     /// Menjalankan tepat satu langkah dan menghabiskan izinnya. `may_go_on` ditanya sekali lagi tepat sebelum
     /// efeknya dan sebelum tiap potongan ketikan, sehingga penghentian di tengah pekerjaan tetap berlaku.
@@ -214,6 +226,20 @@ pub fn allows_transparency() -> bool {
     false
 }
 
+/// Angka di ikon Dock. Nol menghapusnya. Hanya berlaku dari thread utama, dan baru ada di macOS.
+pub fn set_badge(count: usize) {
+    #[cfg(target_os = "macos")]
+    macos::set_badge(count);
+    #[cfg(not(target_os = "macos"))]
+    let _ = count;
+}
+
+/// Suara peringatan yang dipilih pengguna di pengaturan OS-nya. Hanya berlaku dari thread utama, dan baru ada di macOS.
+pub fn beep() {
+    #[cfg(target_os = "macos")]
+    macos::beep();
+}
+
 /// Membuka sebuah alamat di aplikasi bawaannya. `true` berarti OS menerimanya, bukan bahwa pengguna memakainya. Di OS
 /// lain belum ada, jadi jawabannya `false`.
 pub fn open_link(address: &str) -> bool {
@@ -224,6 +250,15 @@ pub fn open_link(address: &str) -> bool {
         let _ = address;
         false
     }
+}
+
+/// Lama sejak pengguna terakhir memakai papan ketik, tetikus, atau trackpad, di aplikasi mana pun. Hanya lamanya, tanpa
+/// tombol atau posisinya. `None` bila tidak diketahui, atau bila masukan terakhir itu dikirim COSMUS sendiri.
+pub fn user_idle() -> Option<std::time::Duration> {
+    #[cfg(target_os = "macos")]
+    return macos_hand::user_idle();
+    #[cfg(not(target_os = "macos"))]
+    None
 }
 
 pub fn os_session() -> OsSession {

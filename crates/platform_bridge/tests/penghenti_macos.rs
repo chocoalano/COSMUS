@@ -26,6 +26,15 @@ fn main() {
         std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
         return;
     }
+    let badge =
+        || NSApplication::sharedApplication(mtm).dockTile().badgeLabel().map(|label| label.to_string());
+    cosmus_platform_bridge::set_badge(3);
+    assert_eq!(badge().as_deref(), Some("3"));
+    std::thread::spawn(|| cosmus_platform_bridge::set_badge(9)).join().unwrap();
+    assert_eq!(badge().as_deref(), Some("3"), "thread lain tidak menyentuh AppKit");
+    cosmus_platform_bridge::set_badge(0);
+    assert_eq!(badge(), None);
+
     let stops = Rc::new(Cell::new(0));
     let install = || {
         let stops = stops.clone();
@@ -48,7 +57,7 @@ fn main() {
     switch.press_menu();
     assert_eq!(stops.get(), 3);
     switch.show(false);
-    assert_eq!(switch.label(), "Otomasi siap");
+    assert_eq!(switch.label(), "Otomasi aktif");
 
     // Pintasan yang sudah dipakai tidak pernah diakui sebagai milik sendiri.
     let second = install();

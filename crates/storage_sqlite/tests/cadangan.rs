@@ -386,7 +386,10 @@ fn nothing_that_was_allowed_is_still_allowed_after_a_restore() {
          UPDATE telegram_pairings SET grant_read_approval = 1, approval_proof_id = 'pt';
          UPDATE telegram_connections SET state = 'active';
          INSERT INTO telegram_callback_grants VALUES ('{d1}','tp','ap2','approve',1300000,NULL);
-         INSERT INTO telegram_outbox VALUES ('tx','tp','k','{{\"kind\":\"test\"}}','queued',0,NULL,1,1);",
+         INSERT INTO telegram_outbox VALUES ('tx','tp','k','{{\"kind\":\"test\"}}','queued',0,NULL,1,1);
+         INSERT INTO presence_proofs VALUES ('pm','{own}','s','os_local_auth','pair_telegram','tp/team',1000000,1300000);
+         INSERT INTO chat_managers VALUES ('tp','pm',1000002,0);
+         INSERT INTO chat_buttons VALUES ('{d2}','tp','tx','show_result','rc','{d1}',1000003,1300000,NULL);",
         project = studio.project,
         agent = studio.agents[0],
         d1 = d("1"),
@@ -411,6 +414,8 @@ fn nothing_that_was_allowed_is_still_allowed_after_a_restore() {
         "telegram_connections WHERE state = 'active'",
         "telegram_pairings WHERE state = 'active' OR grant_read_approval = 1",
         "telegram_callback_grants",
+        "chat_managers",
+        "chat_buttons",
         "telegram_outbox WHERE status IN ('queued','sending')",
         "task_runs WHERE status IN ('queued','running')",
         "egress_approvals WHERE revoked_at_ms IS NULL",

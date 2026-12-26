@@ -115,12 +115,8 @@ fn workflow(window: &mut Window) {
     window.wait_for("Editor kerja diizinkan");
     let (app, board) = (window.back.app.clone(), board(window));
     let action = Action::SetText { control: control(ControlKind::TextField, "Judul"), value: String::new() };
-    let step = StepDraft {
-        target_id: board.targets[0].id.clone(),
-        wait_s: None,
-        action,
-        ask: Some("Judul laporannya apa?".into()),
-    };
+    let ask = Some("Judul laporannya apa?".into());
+    let step = StepDraft { ask, ..StepDraft::new(board.targets[0].id.clone(), action) };
     let id = app.create_workflow(&board.projects[0].id, "Isi laporan", &new_id()).unwrap();
     let version = app.save_workflow(&id, 1, &Definition::new(vec![step])).unwrap();
     app.activate_workflow(&id, 2, &version).unwrap();

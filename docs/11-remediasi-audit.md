@@ -12,8 +12,8 @@ Status setiap temuan audit 26 Desember 2026, sebelum kandidat rilis macOS. Dokum
 | ID | Temuan | Status | Perubahan dan bukti |
 | --- | --- | --- | --- |
 | A1 | Login lama di browser dapat membuka kunci atau mengganti akun | LULUS | `sso_client/src/lib.rs` `check_login`, `session.rs` `finish_sign_in`. Tes `sso_client/tests/login.rs`, `kunci.rs`, `sesi.rs`, dan `callback.rs`: login baru, login lama, akun lain, dan callback yang bukan milik percobaan. |
-| A2 | Bukti selesai, fokus, dan kesegaran target pada layar | LULUS pada tes otomatis, TERBLOKIR pada jendela asli (H1) | `platform_bridge/src/sight.rs`, `macos_screen.rs`, `macos_ax.rs`, `approval/src/gates.rs` `Spot`. Tes `sight.rs`, `approval/tests/layar.rs`, `app_core/tests/otomasi.rs`. |
-| A3 | Masa izin habis di tengah ketikan panjang | LULUS pada tes otomatis, TERBLOKIR pada jendela asli (H1) | `approval/src/gates.rs` `START`, `OPERATION`, `PER_UNIT`, `LONGEST`. Tes `approval/tests/gerbang.rs`, `app_core/tests/otomasi.rs` untuk pembatalan di tengah ketikan. |
+| A2 | Bukti selesai, fokus, dan kesegaran target pada layar | LULUS pada tes otomatis dan jendela asli milik tes, TERBLOKIR pada aplikasi di proses lain (H1) | `platform_bridge/src/sight.rs`, `macos_screen.rs`, `macos_ax.rs`, `macos_hand.rs` `must_be_on_top`, `approval/src/gates.rs` `Spot`. Tes `sight.rs`, `approval/tests/layar.rs`, `app_core/tests/otomasi.rs`, dan `platform_bridge/tests/layar_macos.rs` dengan 13 pemeriksaan pada jendela macOS. |
+| A3 | Masa izin habis di tengah ketikan panjang | LULUS pada tes otomatis dan jendela asli milik tes, TERBLOKIR pada aplikasi di proses lain (H1) | `approval/src/gates.rs` `START`, `OPERATION`, `PER_UNIT`, `LONGEST`. Tes `approval/tests/gerbang.rs`, `app_core/tests/otomasi.rs` untuk pembatalan di tengah ketikan, dan `platform_bridge/tests/layar_macos.rs` untuk 1.000 karakter di jendela macOS. |
 | A4 | Koneksi dan pengiriman cloud hanya memerlukan klik | LULUS | `app_core/src/cloud.rs` `NewModel::act`, `CloudPreview::act`, migrasi `0010_kehadiran_cloud.sql`. Tes `app_core/tests/cloud.rs`, `storage_sqlite/tests/cloud.rs`, `skema.rs`, `desktop/tests/cloud.rs`. |
 | A5 | Penilaian risiko dari kata, bukan dari konteks | LULUS pada tes otomatis | `approval/src/risk.rs`. Tes `approval/tests/risiko.rs`, `platform_bridge/tests/aksesibilitas_macos.rs`. Batasnya disebut di matriks platform. |
 | A6 | Asal rencana, huruf mirip, dan bentuk domain tidak tampil | LULUS | `domain/src/letters.rs`, `desktop/src/consent.rs`, `text.rs`. Tes `desktop/tests/otomasi.rs`, `teks.rs`. |
@@ -32,15 +32,21 @@ Status setiap temuan audit 26 Desember 2026, sebelum kandidat rilis macOS. Dokum
 | B6 | Prasyarat yang diarsipkan mengunci tugas, dan tidak ada penghapusan | LULUS | Migrasi `0014_hapus.sql`, `storage_sqlite/src/removal.rs`, `desktop/src/removal.rs`. Tes `storage_sqlite/tests/hapus.rs`, `app_core/tests/pekerjaan.rs`, `cadangan.rs`, `desktop/tests/hapus.rs`. |
 | B7 | Papan kerja memuat semuanya sekaligus | LULUS | `app_core/src/board.rs`, `storage_sqlite/src/documents.rs`, `ledger.rs`. Angkanya di bagian Volume besar. |
 
+Temuan tambahan selama perbaikan:
+
+| ID | Temuan | Status | Perubahan dan bukti |
+| --- | --- | --- | --- |
+| B8 | Perintah pengguna gagal dengan "database is locked" selama cadangan otomatis sedang menulis | LULUS | `storage_sqlite/src/connection.rs` memakai transaksi IMMEDIATE. Tes `storage_sqlite/tests/kerja.rs` `a_command_waits_while_another_connection_is_writing`, yang gagal sebelum perbaikannya. |
+
 ## P1 · Autonomi dengan persetujuan
 
 | ID | Temuan | Status | Perubahan dan bukti |
 | --- | --- | --- | --- |
-| C1 | Tidak ada penjadwal | BELUM | |
-| C2 | Kunci otomatis tidak mengenal aktivitas di aplikasi lain, dan menunggu dihitung sebagai berjalan | BELUM | |
-| C3 | Tidak ada notifikasi native, badge, atau ringkasan Telegram yang lengkap | BELUM | |
+| C1 | Tidak ada penjadwal | LULUS | `domain/src/schedule.rs`, migrasi `0015_jadwal.sql`, `storage_sqlite/src/schedules.rs`, `app_core/src/schedules.rs`, `desktop/src/schedules.rs`. Tes `domain/tests/jadwal.rs`, `storage_sqlite/tests/jadwal.rs`, `skema.rs`, `app_core/tests/jadwal.rs`, `desktop/tests/jadwal.rs`. |
+| C2 | Kunci otomatis tidak mengenal aktivitas di aplikasi lain, dan menunggu dihitung sebagai berjalan | LULUS | `platform_bridge/src/macos_hand.rs` `user_idle`, `sso_client/src/lock.rs` `used`, `app_core/src/duties.rs` `DeviceState`, `desktop/src/flows.rs` `stopped_panel`. Batas waktu bekerja terpisah dari waktu menunggu sejak migrasi `0013_lanjutan.sql`. Tes `sso_client/tests/kunci.rs`, `app_core/tests/ketahanan.rs`, `otomasi.rs`, `platform_bridge/tests/mesin.rs`, `desktop/tests/otomasi.rs`. |
+| C3 | Tidak ada notifikasi native, badge, atau ringkasan Telegram yang lengkap | LULUS pada tes otomatis dan lencana Dock asli, TERBLOKIR untuk pemberitahuan macOS yang tampil dan Telegram asli (H2, H5) | `app_core/src/attention.rs`, `desktop/src/attention.rs`, `telegram_bridge/src/report.rs`, migrasi registry `0009_pemberitahuan.sql`. Tes `desktop/tests/pemberitahuan.rs`, `storage_sqlite/tests/notifikasi.rs`, `telegram.rs`, `app_core/tests/telegram.rs`, `notifikasi.rs`, `ketahanan.rs`, `telegram_bridge/tests/laporan.rs`, `platform_bridge/tests/penghenti_macos.rs`. |
 | C4 | Rencana hanya datar dan literal | BELUM | |
-| C5 | Usulan model tidak bisa menyebut syarat berhasil | BELUM | |
+| C5 | Usulan model tidak bisa menyebut syarat berhasil | LULUS | `workflow_engine/src/suggest.rs` `bukti`, `approval/src/plan.rs` `lacks_proof`, `desktop/src/builder.rs`. Tes `workflow_engine/tests/usulan.rs`, `desktop/tests/usulan.rs`. Tanda selesai hanya boleh menunjuk tulisan atau jendela yang bisa dilihat pengamat, dan yang tidak punya tanda disebut saat menyusun. |
 | C6 | Aksi layar terbatas pada klik dan ketik | BELUM | |
 | C7 | Antrean persetujuan sulit dibaca | BELUM | |
 
@@ -48,14 +54,14 @@ Status setiap temuan audit 26 Desember 2026, sebelum kandidat rilis macOS. Dokum
 
 | ID | Temuan | Status | Perubahan dan bukti |
 | --- | --- | --- | --- |
-| D1 | Petunjuk peran dan keluaran terstruktur | BELUM | |
+| D1 | Petunjuk peran dan keluaran terstruktur | LULUS pada tes otomatis, TERBLOKIR pada provider asli (H2) | `app_core/src/worker.rs` `request_for`, `plans.rs`, `ai_gateway` `Request.shape`. Tes `app_core/tests/usulan.rs`, `ai_gateway/tests/cloud.rs`, `lokal.rs`, `desktop/tests/usulan.rs`. |
 | D2 | Batas biaya | BELUM | |
 | D3 | Impor PDF, DOCX, XLSX, dan ekspor | BELUM | |
-| D4 | Checklist memeriksa bahan, bukan hasil | BELUM | |
+| D4 | Checklist memeriksa bahan, bukan hasil | LULUS | `domain/src/checklist.rs`. Tes `domain/tests/checklist.rs`, `app_core/tests/pekerjaan.rs`. |
 | D5 | Konfigurasi saat dibuka dari Dock | BELUM | |
 | D6 | Editor workflow, teks panjang, dan baris baru | BELUM | |
-| D7 | Pencarian, tenggat, dan prioritas tugas | BELUM | |
-| D8 | "Otomasi siap" tampil tanpa diperiksa | BELUM | |
+| D7 | Pencarian, tenggat, dan prioritas tugas | LULUS | Migrasi `0016_tenggat.sql`, `desktop/src/tasks.rs` `found`, `terms_of`. Tes `storage_sqlite/tests/jadwal.rs`, `desktop/tests/jadwal.rs`. |
+| D8 | "Otomasi siap" tampil tanpa diperiksa | LULUS | `app_core/src/readiness.rs`, `desktop/src/text.rs` `automation`, `desktop/src/flows.rs` `reader_panel`. Tes `desktop/tests/otomasi.rs` `ready_means_the_reader_was_proven`, dan `platform_bridge/tests/pembaca_macos.rs` dengan pengenal tulisan macOS yang asli. |
 
 ## P1 dan P2 · Pengujian nyata dan rilis
 
@@ -63,7 +69,7 @@ Status setiap temuan audit 26 Desember 2026, sebelum kandidat rilis macOS. Dokum
 | --- | --- | --- | --- |
 | E1 | Aplikasi uji macOS di proses terpisah | BELUM | |
 | E2 | Provider dan bot asli | TERBLOKIR (H2) | |
-| E3 | Klaim di matriks platform | BELUM | |
+| E3 | Klaim di matriks platform | LULUS | `docs/10-platform-matrix.md` menyebut untuk setiap baris apakah buktinya fixture internal atau jendela asli. |
 | E4 | Windows dan Linux | DI LUAR CAKUPAN RILIS | |
 | F1 | Ikon, paket, penandatanganan, dan pembaruan | LULUS untuk ikon, paket, dan hardened runtime. Uji coba memakai paket tanpa Developer ID dan notarisasi atas keputusan pemilik produk, dan rilis publik tetap TERBLOKIR (H3). BELUM untuk pembaruan otomatis (R43) | `assets/app`, `crates/desktop/macos`, `scripts/rilis-macos.sh`, `.github/workflows/release.yml`. Bukti paket di [10-platform-matrix.md](10-platform-matrix.md#kandidat-internal). R43 di [13-backlog-rilis.md](13-backlog-rilis.md). |
 | F2 | Tinjauan keamanan independen | TERBLOKIR (H4) | |
@@ -87,7 +93,8 @@ Mesinnya sibuk selama pengukuran, jadi selisih kecil tidak berarti. Papan tidak 
 
 | ID | Yang tertahan | Yang dibutuhkan | Yang berwenang |
 | --- | --- | --- | --- |
-| H1 | Tes layar pada jendela asli | Pengenal tulisan macOS bekerja lagi, kemungkinan setelah memori Mac longgar atau Mac dimulai ulang. Untuk aplikasi di proses lain, juga izin Aksesibilitas dan Perekaman Layar | Pemilik Mac |
+| H1 | Membaca, mengklik, dan mengetik di aplikasi pada proses lain | Izin Aksesibilitas dan Perekaman Layar untuk program yang menjalankan ujinya | Pemilik Mac |
 | H2 | Integrasi OpenAI, Claude, Gemini, DeepSeek, Qwen, layanan kompatibel, dan Telegram | Kunci uji dengan batas biaya, dan bot uji | Pemilik akun tiap layanan |
 | H3 | Developer ID dan notarisasi | Sertifikat dan akses App Store Connect | Pemegang akun Apple Developer |
 | H4 | Tinjauan keamanan independen | Peninjau di luar tim yang menulis kode ini | Pemilik produk |
+| H5 | Melihat pemberitahuan macOS yang asli | Seseorang menekan **Kirim contoh** di `COSMUS.app` dan menjawab dialog izinnya | Pemilik Mac |

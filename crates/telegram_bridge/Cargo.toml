@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+cosmus-approval.workspace = true
 cosmus-domain.workspace = true
 cosmus-notifications.workspace = true
 serde.workspace = true

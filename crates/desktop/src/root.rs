@@ -18,6 +18,8 @@ use crate::{
     text, theme,
 };
 
+/// Pengenal aplikasi untuk OS yang tidak membacanya dari paketnya.
+const IDENTITY: &str = "id.cosmus.desktop";
 const CALL_EVERY: Duration = Duration::from_secs(1);
 
 /// Yang dibutuhkan setelah jendela terbuka.
@@ -72,6 +74,7 @@ pub fn run() -> ExitCode {
     };
     gpui_platform::application().run(move |cx: &mut App| {
         crate::bind_keys(cx);
+        cx.set_app_identity(IDENTITY, "COSMUS");
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus([Menu::new("COSMUS").items([MenuItem::action("Tutup COSMUS", Quit)])]);
         cx.on_window_closed(|cx, _| cx.quit()).detach();

@@ -1,0 +1,137 @@
+//! Membaca aplikasi lain untuk sebuah tugas. Di sini jendelanya hanya dilihat, lalu disusun workflow yang menunggu
+//! persetujuan orangnya. Sesudah disetujui dan selesai membaca, laporannya ditulis agen yang diminta.
+
+use cosmus_approval::{Action, Denied, Pane, Way};
+use cosmus_domain::{
+    automation::{ActionKey, TOUR_NAMES},
+    errand::{is_about_talks, mentions, names_a_talk_app, wants_reading},
+    work::Ability,
+};
+use cosmus_platform_bridge::Permission;
+use cosmus_storage_sqlite::AppGrant;
+use cosmus_workflow_engine::{Definition, Report, StepDraft};
+
+use crate::{
+    AppError, AppService,
+    flows::{active, unseen},
+};
+
+pub(crate) const TITLE_CHARS: usize = 80;
+/// Percakapan yang dibaca untuk satu tugas.
+const TALKS: usize = 20;
+/// Layar yang dibaca dari tiap percakapan.
+const TALK_PAGES: u8 = 3;
+/// Layar yang dibaca dari jendela yang bukan percakapan.
+const WINDOW_PAGES: u8 = 5;
+
+/// Tugas yang bahannya dibaca dari sebuah aplikasi lebih dulu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Errand {
+    pub project_id: String,
+    pub target_id: String,
+    pub agent_id: String,
+    pub text: String,
+}
+
+/// Aplikasi terdaftar yang harus dibaca untuk tugas ini.
+pub fn app_to_read<'a>(text: &str, apps: &'a [AppGrant]) -> Option<&'a AppGrant> {
+    apps.iter().filter(|_| wants_reading(text)).find(|grant| mentions(text, &grant.name))
+}
+
+impl AppService {
+    /// Mengajukan pembacaannya. Hasilnya run yang menunggu persetujuan. Belum ada yang diklik atau dibaca isinya.
+    pub async fn read_for_task(&self, errand: &Errand, request_key: &str) -> Result<String, AppError> {
+        let workflow = self.reading_workflow(errand, request_key).await?;
+        self.request_flow(&workflow, &[], request_key)
+    }
+
+    /// Aplikasi yang harus dibaca untuk tugas ini belum pernah didaftarkan.
+    pub(crate) async fn has_unregistered_source(&self, text: &str) -> bool {
+        if names_a_talk_app(text) {
+            return true;
+        }
+        let running = self.on_desktop(|desktop| desktop.running()).await.unwrap_or_default();
+        running.iter().any(|found| mentions(text, &found.name))
+    }
+
+    /// Workflow aktif yang membaca aplikasinya dan meminta laporannya. Belum ada run yang diajukan.
+    pub(crate) async fn reading_workflow(
+        &self,
+        errand: &Errand,
+        request_key: &str,
+    ) -> Result<String, AppError> {
+        let grant = self.grant(Ability::Automate, "target.inspect", &errand.target_id)?;
+        let steps = self.reading_steps(&grant, &errand.text).await?;
+        let report = Report { instructions: errand.text.trim().into(), agent_id: errand.agent_id.clone() };
+        let definition = Definition::new(steps).reporting(Some(report));
+        definition.check()?;
+        let first = errand.text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+        let title: String = first.chars().take(TITLE_CHARS).collect();
+        let id = self.create_workflow(&errand.project_id, &title, request_key)?;
+        self.change(Ability::Automate, "workflow.activate", |workspace, by| {
+            let version =
+                |id: &str| active(workspace, |workflow| workflow.id == id).map(|found| found.version);
+            let saved = workspace.save_workflow_version(by, &id, version(&id)?, &definition.to_json())?;
+            workspace.activate_workflow(by, &id, version(&id)?, &saved)
+        })?;
+        Ok(id)
+    }
+
+    async fn reading_steps(&self, grant: &AppGrant, text: &str) -> Result<Vec<StepDraft>, AppError> {
+        let may = |key| grant.is_enabled && grant.allowed.contains(&key);
+        let (may_tour, may_scroll) = (may(ActionKey::ScreenTour), may(ActionKey::ScreenScroll));
+        let is_enough = may_tour || !is_about_talks(text) && (may_scroll || may(ActionKey::ScreenRead));
+        if !is_enough {
+            return Err(Denied::TargetDisabled.into());
+        }
+        if !self.has_screen_permission() {
+            return Err(Denied::ScreenPermissionMissing.into());
+        }
+        if (may_tour || may_scroll) && self.desktop.input_permission() == Permission::Missing {
+            return Err(Denied::PermissionMissing.into());
+        }
+        self.verified_app(&grant.app).await?;
+        let app = grant.app.clone();
+        let (talks, marks) = self
+            .on_desktop(move |desktop| {
+                let talks = if may_tour { desktop.talks(&app)? } else { Vec::new() };
+                // Jendelanya sendiri hanya dilihat bila tidak ada daftar percakapan di sana.
+                let marks = if talks.is_empty() { desktop.marks(&app)? } else { Vec::new() };
+                Ok((talks, marks))
+            })
+            .await?
+            .map_err(|error| {
+                self.note_unreadable(error);
+                AppError::from(unseen(error))
+            })?;
+        self.change(Ability::Automate, "target.inspect", |workspace, by| {
+            workspace.record_inspection(by, &grant.id, talks.len() + marks.len())
+        })?;
+        let step = |action| StepDraft::new(&grant.id, action);
+        if talks.is_empty() {
+            if is_about_talks(text) {
+                return Err(AppError::NoTalks);
+            }
+            // Jendela yang paling depan ditulis lebih dulu.
+            let window = marks.first().ok_or(AppError::NothingToPoint)?.window.clone();
+            let action = if may_scroll {
+                Action::ScreenScroll { window, pane: Pane::Middle, way: Way::Down, pages: WINDOW_PAGES }
+            } else {
+                Action::ScreenRead { window }
+            };
+            return Ok(vec![step(action)]);
+        }
+        let window = talks[0].window.clone();
+        let mut names: Vec<_> = talks.into_iter().map(|mark| mark.text).collect();
+        // Yang disebut namanya di tugas saja, bila ada.
+        if names.iter().any(|name| mentions(text, name)) {
+            names.retain(|name| mentions(text, name));
+        }
+        names.truncate(TALKS);
+        let tour = |names: &[String]| {
+            let (window, names) = (window.clone(), names.to_vec());
+            step(Action::ScreenTour { window, names, way: Way::Up, pages: TALK_PAGES })
+        };
+        Ok(names.chunks(TOUR_NAMES).map(tour).collect())
+    }
+}

@@ -303,6 +303,55 @@ async fn a_revision_tells_the_model_what_to_change() {
     let asked = sent[1].prompt.find("Catatan peninjau: Catatan.").expect("catatannya dikirim");
     let old = sent[1].prompt.find(&earlier).expect("hasil sebelumnya dikirim");
     assert!(asked < sent[1].prompt.find("[bahan").unwrap() && asked < old, "{:?}", sent[1]);
+    assert!(sent[1].prompt.contains("tulis hasil barunya secara lengkap"), "{:?}", sent[1]);
+}
+
+/// Revisi kedua tidak boleh membatalkan yang sudah diminta pada revisi pertama.
+#[tokio::test]
+async fn a_second_revision_still_carries_the_first_note() {
+    let spy = Spy::new(9);
+    let desk = Desk::with(spy.clone()).await;
+    desk.project();
+    let id = desk.task(Template::Brief, "Ringkas.", &[]);
+    for note in ["Pakai bahasa santai.", "Tambahkan harga."] {
+        let run = desk.start(&id, &[]).unwrap();
+        desk.until(|_| desk.status(&id) == TaskStatus::Review).await;
+        let review = NewReview {
+            run_id: &run,
+            expected_version: desk.version(&id),
+            decision: Decision::RevisionRequested,
+            note,
+        };
+        desk.device.app.review(&review).unwrap();
+    }
+    desk.start(&id, &[]).unwrap();
+    desk.until(|_| desk.status(&id) == TaskStatus::Review).await;
+
+    let last = spy.requests.lock().unwrap()[2].prompt.clone();
+    let first = last.find("Catatan sebelumnya, yang tetap berlaku: Pakai bahasa santai.").expect(&last);
+    assert!(first < last.find("Catatan peninjau: Tambahkan harga.").expect(&last), "{last}");
+}
+
+/// Agen hanya bisa mengusulkan tugas untuk rekan yang benar-benar ada.
+#[tokio::test]
+async fn a_general_task_names_the_colleagues_it_may_hand_work_to() {
+    let spy = Spy::new(9);
+    let desk = Desk::with(spy.clone()).await;
+    desk.project();
+    let (general, brief) =
+        (desk.task(Template::General, "Kerjakan.", &[]), desk.task(Template::Brief, "x", &[]));
+    for id in [&general, &brief] {
+        desk.start(id, &[]).unwrap();
+        desk.until(|_| desk.status(id) == TaskStatus::Review).await;
+    }
+    let mut names: Vec<_> = desk.storage().agents().unwrap().into_iter().map(|agent| agent.name).collect();
+    let sent = spy.requests.lock().unwrap().clone();
+    let own = names.iter().position(|name| sent[0].system.starts_with(&format!("Anda {name},"))).unwrap();
+    let own = names.remove(own);
+    let list = sent[0].system.split("Rekan Anda: ").nth(1).expect("rekannya disebut");
+    assert!(!names.is_empty() && names.iter().all(|name| list.contains(&format!("{name} ("))), "{list}");
+    assert!(!list.contains(&format!("{own} (")) && list.contains("TUGASKAN @Nama:"), "{list}");
+    assert!(!sent[1].system.contains("Rekan Anda"), "{}", sent[1].system);
 }
 
 /// Ancaman: dokumen menulis penutup blok bahan sendiri supaya kelanjutannya terbaca sebagai permintaan pengguna.

@@ -147,7 +147,7 @@ impl AppService {
             skip("still_waiting")
         } else {
             match self.carry_out(workspace, schedule, due, stop, now_ms) {
-                Err(AppError::Store(error)) if is_storage_down(&error) => Err(error),
+                Err(AppError::Store(error)) if error.is_storage_down() => Err(error),
                 Err(error) => fail(error.code()),
                 Ok(outcome) => Ok(outcome),
             }
@@ -226,8 +226,4 @@ fn is_plannable(workspace: &Workspace, work: &Planned) -> Result<(), StoreError>
     let Planned::Workflow { id, values } = work else { return Ok(()) };
     let workflow = active(workspace, |workflow| workflow.id == *id)?;
     plan_of(workspace, &workflow, |_| Some(values.clone()))?.map(drop).map_err(|_| StoreError::InvalidText)
-}
-
-fn is_storage_down(error: &StoreError) -> bool {
-    matches!(error, StoreError::Database(_) | StoreError::Io(_) | StoreError::Busy)
 }

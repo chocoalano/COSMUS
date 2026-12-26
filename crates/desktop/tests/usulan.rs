@@ -10,7 +10,8 @@ use cosmus_app_core::{Board, Definition};
 use cosmus_approval::{Action, Mark, Place};
 use cosmus_desktop::Screen;
 use cosmus_domain::automation::{ActionKey, FlowStatus};
-use cosmus_platform_bridge::Permission;
+use cosmus_domain::work::TaskStatus;
+use cosmus_platform_bridge::{Outcome, Permission};
 use cosmus_storage_sqlite::{Binding, Workspace};
 use gpui::TestAppContext;
 
@@ -94,6 +95,42 @@ fn behind(window: &mut Window, sql: &str) {
     window.click("tutup");
     window.click("buka-0");
     window.wait(Screen::Workspace);
+}
+
+/// Tugas yang menyebut aplikasi langsung menyiapkan pembacaannya. Belum ada yang dibuka sebelum disetujui.
+#[gpui::test]
+fn a_task_about_an_app_asks_to_read_it_first(cx: &mut TestAppContext) {
+    let model = Planner::new();
+    let mut window = registered(model.clone(), cx);
+    window.click("aksi-screen.tour");
+    window.click("izinkan-aplikasi");
+    window.wait_for("Editor kerja diizinkan");
+    window.back.screen.screen().talks = vec!["Tim Gudang".into(), "Tim Toko".into()];
+
+    window.click("menu-tugas");
+    window.click("tugas-baru");
+    window.fill("judul-tugas", "Rangkum semua grup di Editor kerja");
+    window.wait_for("Baca Editor kerja dulu");
+    window.click("simpan-tugas");
+    window.wait_for("Pilih agen yang menulis laporannya");
+    window.click("agen-0");
+    window.click("simpan-tugas");
+    until("pertanyaannya", || window.has("setujui"));
+    window.wait_for("Tim Gudang");
+    window.wait_for("Tim Toko");
+    assert_eq!((board(&window).tasks.len(), model.calls(), window.back.screen.effects().len()), (0, 0, 0));
+
+    window.back.screen.screen().end = Some(Outcome::Read("## Tim Toko\nBudi: kasir rusak".into()));
+    model.says(Some("Kasir di toko rusak."));
+    approve(&mut window);
+    waits_for_step(&mut window, 0);
+    window.click("tinjau");
+    approve(&mut window);
+    until("laporannya jadi", || {
+        window.cx.run_until_parked();
+        board(&window).tasks.iter().any(|task| task.status == TaskStatus::Review)
+    });
+    assert!(board(&window).tasks[0].title.starts_with("Laporan: Rangkum semua grup"));
 }
 
 /// AC-23: izin Perekaman Layar hanya disebut bila ada yang membutuhkannya, dan hanya diminta lewat tombolnya.

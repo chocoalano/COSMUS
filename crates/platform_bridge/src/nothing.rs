@@ -26,6 +26,14 @@ impl Desktop for Nothing {
 
     fn request_screen_permission(&self) {}
 
+    fn input_permission(&self) -> Permission {
+        Permission::Missing
+    }
+
+    fn check_reader(&self) -> Result<(), BridgeError> {
+        Err(BridgeError::Unsupported)
+    }
+
     fn session(&self) -> OsSession {
         crate::os_session()
     }
@@ -47,6 +55,10 @@ impl Desktop for Nothing {
     }
 
     fn marks(&self, _: &App) -> Result<Vec<Mark>, BridgeError> {
+        Err(BridgeError::Unsupported)
+    }
+
+    fn talks(&self, _: &App) -> Result<Vec<Mark>, BridgeError> {
         Err(BridgeError::Unsupported)
     }
 

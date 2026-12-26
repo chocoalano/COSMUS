@@ -253,7 +253,7 @@ impl AppService {
     pub(crate) async fn capture_once(&self) -> bool {
         self.settle();
         let Some((errands, mut has_changed)) =
-            self.receiving(None, |open, now_ms| self.take_own(open, now_ms))
+            self.receiving(None, Need::Away, |open, now_ms| self.take_own(open, now_ms))
         else {
             return false;
         };
@@ -261,33 +261,37 @@ impl AppService {
             let agenda = self.agenda.clone();
             // Kalender yang besar bisa lama dibaca, jadi tidak pernah di thread antarmuka.
             let Ok(read) = spawn_blocking(move || agenda.between(kind, window)).await else { continue };
-            let stored =
-                self.receiving(Some(&workspace_id), |open, now_ms| self.take_agenda(open, key, read, now_ms));
+            let stored = self.receiving(Some(&workspace_id), Need::Local, |open, now_ms| {
+                self.take_agenda(open, key, read, now_ms)
+            });
             has_changed |= stored.unwrap_or(false);
         }
         has_changed
     }
 
-    /// `None` selama terkunci, sesudah sesinya berakhir, atau bila ruang kerjanya sudah berganti.
+    /// `None` bila `need` tidak terpenuhi, sesudah sesinya berakhir, atau bila ruang kerjanya sudah berganti.
     fn receiving<T>(
         &self,
         workspace_id: Option<&str>,
+        need: Need,
         body: impl FnOnce(&mut Open, i64) -> Result<T, StoreError>,
     ) -> Option<T> {
-        let session = self.sessions.authorize(Need::Local).ok()?;
+        let session = self.sessions.authorize(need).ok()?;
         let mut open = self.open();
         let open = open.as_mut().filter(|open| workspace_id.is_none_or(|id| open.info.id == id))?;
         open.workspace.role_of(&session.principal().id).ok()??;
         body(open, session.now_ms()).ok()
     }
 
-    /// Kejadian di ruang kerja ini, dan agenda yang sudah waktunya dibaca lagi.
+    /// Kejadian di ruang kerja ini, yang diterima juga selama terkunci, dan agenda yang sudah waktunya dibaca lagi.
+    /// Agendanya menunggu sampai kuncinya dibuka.
     fn take_own(&self, open: &mut Open, now_ms: i64) -> Result<(Vec<Errand>, bool), StoreError> {
         let received = open.workspace.receive_own(hour(now_ms), now_ms)?;
         let mut has_changed = open.capture.count(received);
         let mut errands = Vec::new();
         let last = open.capture.agenda_read_at_ms;
-        if last.is_none_or(|last| now_ms.abs_diff(last) >= AGENDA_EVERY_MS.unsigned_abs()) {
+        let is_due = last.is_none_or(|last| now_ms.abs_diff(last) >= AGENDA_EVERY_MS.unsigned_abs());
+        if is_due && self.sessions.authorize(Need::Local).is_ok() {
             open.capture.agenda_read_at_ms = Some(now_ms);
             has_changed |= open.workspace.purge_inbox(now_ms)? > 0;
             for source in open.workspace.sources()? {

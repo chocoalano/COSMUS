@@ -14,7 +14,7 @@ use gpui::{AnyElement, ClickEvent, Context, Div, Role, Task, Window, div, prelud
 
 use crate::{
     feed::Feed,
-    flows::{Shown, waits},
+    flows::{Shown, after, waits},
     review::{Review, detail, literal},
     safekeeping::{Said, confirm, said},
     sending::hidden,
@@ -253,10 +253,13 @@ fn done_before(ask: &Ask) -> Option<String> {
 /// Semua yang diikat persetujuannya. Harus pernah terlihat sebelum bisa disetujui.
 fn content(ask: &Ask) -> Div {
     let is_plan = ask.ordinal.is_none();
-    let steps = shown_steps(ask).map(|(number, Step { target, action, wait_s })| {
+    let steps = shown_steps(ask).map(|(number, Step { target, action, wait_s, .. })| {
         let app = &target.app;
         let window = match action {
-            Action::Focus { window } | Action::ScreenRead { window } => window.as_ref(),
+            Action::Focus { window }
+            | Action::ScreenRead { window }
+            | Action::ScreenScroll { window, .. }
+            | Action::ScreenTour { window, .. } => window.as_ref(),
             _ => {
                 let of_mark = || action.mark().and_then(|mark| mark.window.as_ref());
                 action.control().and_then(|control| control.window.as_ref()).or_else(of_mark)
@@ -291,7 +294,19 @@ fn content(ask: &Ask) -> Div {
             .children(told(action))
             .children(waits(*wait_s))
     });
-    div().children(steps.collect::<Vec<_>>())
+    let steps: Vec<_> = steps.collect();
+    let report = ask.report.as_ref().map(|report| {
+        after(report.agent.as_deref(), &report.instructions)
+            .pt_3()
+            .border_t_1()
+            .border_color(theme::now().border)
+            .child(muted(
+                "laporan-cara",
+                "Model di perangkat ini langsung mengerjakannya. Bila memakai model cloud, Anda ditanya lagi sebelum ada \
+                 yang dikirim.",
+            ))
+    });
+    div().children(steps).children(report)
 }
 
 /// Nama, jenis, dan penanda sebuah kontrol.
@@ -348,6 +363,33 @@ pub(crate) fn told(action: &Action) -> Vec<Div> {
             "akibat",
             "Jendelanya ditangkap sekali dan dibaca di perangkat ini. Gambarnya langsung dilepas, tidak disimpan.",
         )],
+        Action::ScreenScroll { pane, way, pages, .. } => vec![
+            div().child(detail("bagian", "Bagian yang digulir", text::pane(*pane))),
+            div().child(detail("arah", "Arah", text::way(*way))),
+            div().child(detail("layar", "Paling banyak", format!("{pages} layar"))),
+            muted(
+                "akibat",
+                "COSMUS menggerakkan penunjuk ke bagian itu, lalu menggulir dan membacanya di perangkat ini. Letak \
+                 gulirannya tidak dikembalikan. Aplikasi percakapan bisa menandai pesan yang tampil sebagai sudah \
+                 dibaca, dan pengirimnya bisa melihatnya. Gambarnya langsung dilepas, tidak disimpan.",
+            ),
+        ],
+        Action::ScreenTour { names, way, pages, .. } => {
+            let names: Vec<_> = names.iter().map(|name| spelled(name)).collect();
+            vec![
+                muted("nama-label", "Hanya percakapan ini yang dibuka"),
+                literal("nama-percakapan", names.join("\n")),
+                div().child(detail("arah", "Arah membaca", text::way(*way))),
+                div().child(detail("layar", "Paling banyak", format!("{pages} layar tiap percakapan"))),
+                muted(
+                    "akibat",
+                    "COSMUS mengklik tiap nama di daftar sebelah kiri, lalu membaca isinya di perangkat ini. Pesan \
+                     yang tampil bisa tercatat sudah dibaca, dan pengirimnya bisa melihatnya. Bila sebuah klik tidak \
+                     membuka percakapannya, langkah ini berhenti sebagai Perlu verifikasi. Tidak ada yang diketik \
+                     atau dikirim.",
+                ),
+            ]
+        }
         Action::Launch | Action::Focus { .. } | Action::Read { .. } => Vec::new(),
     }
 }

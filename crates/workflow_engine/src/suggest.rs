@@ -233,7 +233,7 @@ impl Offer {
             }
             _ => return Err(SuggestError::Unreadable),
         };
-        Ok(StepDraft { target_id: self.target_id.clone(), action, ask, wait_s: None })
+        Ok(StepDraft { ask, ..StepDraft::new(self.target_id.clone(), action) })
     }
 }
 

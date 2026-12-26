@@ -79,7 +79,7 @@ Dikerjakan dan diuji di macOS pada 25 Desember 2026. Windows dan Linux belum per
 
 ## M3 · Pekerjaan, pengetahuan, dan pemakaian
 
-Dikerjakan dan diuji di macOS pada 25 Desember 2026. Windows dan Linux belum pernah dijalankan. Belum ada model sungguhan di fase ini: build pengembangan memakai simulator berlabel, dan build rilis hanya bisa menjalankan checklist. Buktinya ada di [matriks platform](10-platform-matrix.md#pekerjaan-pengetahuan-dan-cadangan).
+Dikerjakan dan diuji di macOS pada 25 Desember 2026. Windows dan Linux belum pernah dijalankan. Belum ada model sungguhan di fase ini: build pengembangan memakai simulator berlabel, dan build rilis hanya bisa menjalankan checklist. Sejak 27 Desember 2026 simulator mati kecuali diminta lewat `COSMUS_DEV_SIMULATOR=true`. Buktinya ada di [matriks platform](10-platform-matrix.md#pekerjaan-pengetahuan-dan-cadangan).
 
 - [x] Implementasi proyek, agen, tugas, dependensi DAG, command versioned, dan state machine.
 - [x] Buat impor sumber teks/Markdown versi immutable, FTS, selector cuplikan, dan referensi pada output.
@@ -151,6 +151,9 @@ Dikerjakan dan diuji di macOS pada 26 Desember 2026 terhadap Bot API tiruan. Buk
 - [x] Implementasikan laporan tugas, antrian approval, summary token, dan relay notifikasi metadata yang diizinkan.
 - [x] Uji `/run` hanya membuat run `pending_approval`, command lama dibuang, dan error 409 menghentikan integrasi. Approval remote diuji hanya untuk scope baca-saja yang diizinkan. Aksi tulis memerlukan desktop.
 - [x] Uji chat grup/asing, update ulang, jaringan putus, perangkat offline, queue berhenti, dan hasil send unknown.
+
+- [x] Izinkan satu chat mengelola tim: tugas, hasil, revisi, delegasi, dan semua persetujuan. Keputusan pemilik pada 27 Desember 2026.
+- [x] Bacakan aplikasi yang disebut sebuah tugas sebelum agennya menulis laporan.
 
 **Lulus bila** Pengguna dapat memantau dan meminta pekerjaan dari Telegram, sementara keputusan sensitif tetap melalui alur persetujuan yang ditetapkan.
 

@@ -154,7 +154,7 @@ impl StopSwitch {
     }
 
     pub fn show(&self, is_stopped: bool) {
-        let label = if is_stopped { "Otomasi berhenti" } else { "Otomasi siap" };
+        let label = if is_stopped { "Otomasi berhenti" } else { "Otomasi aktif" };
         self.state.setTitle(&NSString::from_str(label));
     }
 

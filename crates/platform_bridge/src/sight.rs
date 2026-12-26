@@ -18,6 +18,41 @@ const ABOVE: f64 = 260.;
 const UNDER: f64 = 60.;
 const ASIDE: f64 = 280.;
 
+/// Daftar percakapan mulai di sepertiga kiri jendelanya, dan isinya sesudah itu.
+const LIST: f64 = 1. / 3.;
+/// Judul percakapan yang terbuka paling jauh dari tepi atas jendelanya.
+const HEADING: f64 = 76.;
+/// Gambar dan jarak di sebelah kiri judul itu.
+const PICTURE: f64 = 90.;
+/// Awal nama yang cukup untuk mengenali nama yang terpotong di daftarnya.
+const CUT_NAME_CHARS: usize = 4;
+
+/// Waktu di daftar percakapan rata kanan, dan letaknya paling jauh berbeda sebesar ini.
+const EDGE: f64 = 16.;
+/// Satu baris dengan waktu bisa berarti apa saja.
+const LEAST_TALKS: usize = 2;
+const DAYS: [&str; 19] = [
+    "hari ini",
+    "kemarin",
+    "senin",
+    "selasa",
+    "rabu",
+    "kamis",
+    "jumat",
+    "jum'at",
+    "sabtu",
+    "minggu",
+    "today",
+    "yesterday",
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Area {
     pub x: f64,
@@ -27,7 +62,7 @@ pub struct Area {
 }
 
 impl Area {
-    fn right(self) -> f64 {
+    pub fn right(self) -> f64 {
         self.x + self.width
     }
 
@@ -35,7 +70,7 @@ impl Area {
         self.y + self.height
     }
 
-    fn middle(self) -> f64 {
+    pub fn middle(self) -> f64 {
         self.y + self.height / 2.
     }
 
@@ -56,28 +91,34 @@ impl Area {
     }
 }
 
+#[derive(Clone)]
 pub struct Line {
     pub text: String,
     pub area: Area,
 }
 
 /// Satu jendela menurut tulisannya.
+#[derive(Clone)]
 pub struct Sight {
-    area: Area,
-    lines: Vec<Line>,
+    pub area: Area,
+    pub lines: Vec<Line>,
+}
+
+/// Dari atas ke bawah. Yang sebaris diurutkan dari kiri.
+pub fn in_reading_order(lines: &mut [Line]) {
+    lines.sort_by(|one, other| one.area.middle().total_cmp(&other.area.middle()));
+    let mut from = 0;
+    while from < lines.len() {
+        let first = lines[from].area;
+        let row = lines[from..].iter().take_while(|line| line.area.is_beside(first)).count().max(1);
+        lines[from..from + row].sort_by(|one, other| one.area.x.total_cmp(&other.area.x));
+        from += row;
+    }
 }
 
 impl Sight {
     pub fn new(area: Area, mut lines: Vec<Line>) -> Self {
-        lines.sort_by(|one, other| one.area.middle().total_cmp(&other.area.middle()));
-        // Yang sebaris diurutkan dari kiri.
-        let mut from = 0;
-        while from < lines.len() {
-            let first = lines[from].area;
-            let row = lines[from..].iter().take_while(|line| line.area.is_beside(first)).count().max(1);
-            lines[from..from + row].sort_by(|one, other| one.area.x.total_cmp(&other.area.x));
-            from += row;
-        }
+        in_reading_order(&mut lines);
         Self { area, lines }
     }
 
@@ -87,6 +128,65 @@ impl Sight {
 
     pub fn find(&self, text: &str) -> Vec<&Line> {
         self.lines.iter().filter(|line| looks_same(&line.text, text)).collect()
+    }
+
+    /// Baris dengan nama itu di daftar sebelah kiri.
+    pub fn listed(&self, name: &str) -> Vec<&Line> {
+        self.find(name).into_iter().filter(|line| self.is_in_list(line)).collect()
+    }
+
+    pub fn list(&self) -> impl Iterator<Item = &Line> {
+        self.lines.iter().filter(|line| self.is_in_list(line))
+    }
+
+    /// Judul percakapan itu, bila sedang terbuka di sebelah kanan daftarnya.
+    pub fn heading(&self, name: &str) -> Option<&Line> {
+        let is_heading = |line: &&Line| {
+            !self.is_in_list(line)
+                && line.area.middle() - self.area.y <= HEADING
+                && is_same_name(&line.text, name)
+        };
+        self.lines.iter().find(is_heading)
+    }
+
+    /// Hanya yang ada di bawah dan di sebelah kanan judul itu, tanpa daftarnya.
+    pub fn under_heading(&self, name: &str) -> Option<Self> {
+        let heading = self.heading(name)?.area;
+        let is_under = |line: &&Line| line.area.x >= heading.x - PICTURE && line.area.y > heading.bottom();
+        Some(Self { area: self.area, lines: self.lines.iter().filter(is_under).cloned().collect() })
+    }
+
+    /// Baris daftar yang di ujung kanannya ada waktu. Cuplikan pesan di bawah nama tidak punya waktu sendiri, dan waktu
+    /// di sebelah kanan daftarnya milik pesan yang sedang terbuka.
+    fn talks(&self) -> Vec<&Line> {
+        let timed = |line: &Line| {
+            let right = |other: &&Line| other.area.is_beside(line.area) && other.area.x >= line.area.right();
+            let next =
+                self.lines.iter().filter(right).min_by(|one, other| one.area.x.total_cmp(&other.area.x));
+            next.filter(|next| is_moment(&next.text)).map(|next| next.area.right())
+        };
+        let rows: Vec<_> = self
+            .list()
+            .filter(|line| !is_moment(&line.text))
+            .filter_map(|line| Some((line, timed(line)?)))
+            .collect();
+        let Some(edge) = rows.iter().map(|(_, edge)| *edge).min_by(f64::total_cmp) else { return Vec::new() };
+        let is_name = |line: &Line| {
+            is_readable(&line.text, LABEL_CHARS)
+                && !plain(&line.text).is_empty()
+                && !is_prohibited(&line.text)
+                && self.listed(&line.text).len() == 1
+        };
+        let names: Vec<_> =
+            rows.into_iter().filter(|(_, at)| at - edge <= EDGE).map(|(line, _)| line).collect();
+        if names.len() < LEAST_TALKS {
+            return Vec::new();
+        }
+        names.into_iter().filter(|line| is_name(line)).collect()
+    }
+
+    fn is_in_list(&self, line: &Line) -> bool {
+        line.area.x < self.area.x + self.area.width * LIST
     }
 
     /// Berapa kali tanda ini terlihat. Tandanya harus menjadi satu baris utuh.
@@ -177,6 +277,47 @@ fn says(line: &str, sign: &str) -> bool {
     !clean(sign).is_empty() && clean(line) == clean(sign)
 }
 
+/// Daftar yang sempit memotong nama yang panjang, sedangkan judulnya menampilkan nama itu utuh.
+fn is_same_name(heading: &str, name: &str) -> bool {
+    let cut = name.trim_end().strip_suffix('…').or_else(|| name.trim_end().strip_suffix("..."));
+    let begins = |start: &str| start.chars().count() >= CUT_NAME_CHARS && plain(heading).starts_with(start);
+    looks_same(heading, name) || cut.is_some_and(|start| begins(&plain(start)))
+}
+
+/// Nama percakapan di daftar sebelah kiri jendelanya, dari atas ke bawah. Dikenali dari waktu pesan terakhirnya, yang
+/// berjajar di tepi kanan daftar itu. Kosong bila tidak ada jendela dengan daftar seperti itu.
+pub fn talks(windows: &[(String, Sight)]) -> Vec<Mark> {
+    let mut best = Vec::new();
+    for (title, sight) in windows {
+        let is_alone = windows.len() == 1;
+        let twins = windows.iter().filter(|(other, _)| other == title).count();
+        if !is_alone && (twins > 1 || !is_readable(title, LABEL_CHARS)) {
+            continue;
+        }
+        let names = sight.talks();
+        if names.len() > best.len() {
+            let window = (!is_alone).then(|| title.clone());
+            let mark = |line: &Line| Mark { text: line.text.clone(), window: window.clone() };
+            best = names.into_iter().map(mark).collect();
+        }
+    }
+    best
+}
+
+/// "10.32", "9:05 PM", "24/12/2026", "Kemarin", atau nama hari.
+fn is_moment(text: &str) -> bool {
+    let text = text.trim().to_lowercase();
+    if DAYS.contains(&text.as_str()) {
+        return true;
+    }
+    let time = text.trim_end_matches("am").trim_end_matches("pm").trim();
+    let parts: Vec<_> = time.split(['.', ':', '/', '-']).collect();
+    (2..=3).contains(&parts.len())
+        && parts
+            .iter()
+            .all(|part| (1..=4).contains(&part.len()) && part.bytes().all(|digit| digit.is_ascii_digit()))
+}
+
 /// Tulisan yang bisa ditunjuk dengan pasti. Judul jendela hanya ikut bila jendelanya lebih dari satu.
 pub fn marks(windows: &[(String, Sight)]) -> Vec<Mark> {
     let mut marks = Vec::new();
@@ -237,6 +378,62 @@ mod tests {
         assert_eq!(sight.text(), "Laporan\nJudul\nRapat\nBatal\nSimpan");
     }
 
+    /// Daftar percakapan di kiri, percakapan yang terbuka di kanan.
+    fn chat() -> Vec<Line> {
+        vec![
+            line("Chat", 10., 5., 40.),
+            line("Diarsipkan", 10., 30., 60.),
+            line("3", 150., 30., 6.),
+            line("Tim Gudang", 40., 60., 60.),
+            line("10.32", 130., 60., 28.),
+            line("Budi: stok aman", 40., 76., 80.),
+            line("Tim Toko", 40., 100., 50.),
+            line("Kemarin", 118., 101., 40.),
+            line("Sari: kasir rusak", 40., 116., 80.),
+            line("Hapus akun", 40., 140., 60.),
+            line("24/12/26", 114., 140., 44.),
+            line("Tim Gudang", 220., 10., 60.),
+            line("Barang sudah datang semua", 200., 76., 120.),
+            line("10.30", 330., 77., 26.),
+            line("Siap", 200., 116., 20.),
+            line("10.32", 226., 117., 26.),
+        ]
+    }
+
+    #[test]
+    fn talks_are_the_named_rows_of_the_list() {
+        let names = |windows: &[(String, Sight)]| {
+            talks(windows).into_iter().map(|mark| (mark.text, mark.window)).collect::<Vec<_>>()
+        };
+        let one = [("WhatsApp".to_owned(), sight(chat()))];
+        // Cuplikan yang sebaris dengan pesan di kanan bukan nama, dan nama yang terlarang tidak pernah ditawarkan.
+        assert_eq!(names(&one), [("Tim Gudang".into(), None), ("Tim Toko".into(), None)]);
+
+        let other =
+            ("Pengaturan".to_owned(), sight(vec![line("Jam", 10., 10., 20.), line("10.00", 60., 10., 20.)]));
+        let window = Some("WhatsApp".to_owned());
+        let both = [one[0].clone(), other];
+        assert_eq!(names(&both), [("Tim Gudang".into(), window.clone()), ("Tim Toko".into(), window)]);
+
+        // Dua nama yang sama tidak bisa dibedakan, jadi keduanya tidak ikut.
+        let mut twins = chat();
+        twins.extend([line("Tim Toko", 40., 180., 50.), line("Senin", 130., 180., 28.)]);
+        assert_eq!(names(&[(String::new(), sight(twins))]), [("Tim Gudang".into(), None)]);
+        // Tanpa daftar, waktu di isi percakapan tidak dianggap daftar.
+        let page = vec![line("Rapat", 20., 40., 40.), line("Mulai 10.00", 20., 60., 60.)];
+        assert_eq!(names(&[(String::new(), sight(page))]), []);
+    }
+
+    #[test]
+    fn only_whole_times_and_days_mark_a_talk() {
+        for text in ["10.32", "9:05 PM", "24/12/2026", "24.12.26", "Kemarin", "SENIN"] {
+            assert!(is_moment(text), "{text}");
+        }
+        for text in ["3", "10.32 siap", "Rp 10.000", "besok", "", ".", "12:", "10000.2"] {
+            assert!(!is_moment(text), "{text}");
+        }
+    }
+
     /// T83: tepat satu, walaupun ada huruf yang salah terbaca.
     #[test]
     fn a_text_is_found_by_how_it_looks_and_twins_are_counted() {
@@ -249,6 +446,31 @@ mod tests {
         assert_eq!(sight.find("Simpan").len(), 1);
         assert_eq!(sight.find("Kirim").len(), 2);
         assert_eq!(sight.find("Kirim n").len(), 0);
+    }
+
+    /// Nama yang sama di daftar, di judul, dan di dalam pesan adalah tiga hal yang berbeda.
+    #[test]
+    fn a_conversation_is_told_apart_from_its_row_and_its_messages() {
+        let open = |heading: &str| {
+            sight(vec![
+                line("Keluarga", 20., 60., 60.),
+                line("Budi", 20., 100., 30.),
+                line(heading, 200., 40., 80.),
+                line("Budi", 190., 90., 30.),
+                line("Sampai besok", 190., 110., 80.),
+            ])
+        };
+        let family = open("Keluarga");
+        assert_eq!(family.listed("Budi").len(), 1);
+        assert_eq!(family.listed("Sampai besok").len(), 0);
+        assert!(family.heading("Keluarga").is_some());
+        assert!(family.heading("Budi").is_none(), "nama pengirim bukan judul percakapannya");
+        assert_eq!(family.under_heading("Keluarga").unwrap().text(), "Budi\nSampai besok");
+        let long = open("Keluarga Besar Pak Darmo");
+        assert!(long.heading("Keluarga Besar P…").is_some());
+        assert!(long.heading("Keluarga Besar P...").is_some());
+        assert!(long.heading("Keluarga").is_none(), "nama lain dengan awal yang sama");
+        assert!(long.heading("Kel…").is_none(), "terlalu pendek untuk dikenali");
     }
 
     #[test]

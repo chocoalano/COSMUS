@@ -7,10 +7,11 @@ use cosmus_app_core::{
     Action, Activity as Entry, ActivityKind, AddressError, AgendaAccess, Agent, AppError, BaseUrl,
     BlockReason, BotError, BotLink, Call, ConnectionState, Control, ControlKind, CrewError, Delivery,
     Discarded, EgressRefusal, Event, Fire, FireOutcome, Fit, Flow, Installed, Level, LockReason, LoginError,
-    Made, ModelProfile, Moving, Outcome, PinError, Planned, RUNTIME_BUILD, Reach, Reason, Refusal,
-    RejectedPlan, Repeat, Report, RuleError, RuleFilter, RuleMatch, Run, SIMULATION, Scene, Schedule,
-    ScheduleState, SessionError, SessionState, SettingsError, Side, Signer, Skill, SourceKey, SourceState,
-    Status, StepDenied, StoreError, SuggestError, Timing, TransferSource, TransferState, WorkflowError,
+    Made, ModelProfile, Moving, Outcome, Pane, PinError, Planned, RUNTIME_BUILD, Reach, Reader, Readiness,
+    Reason, Refusal, RejectedPlan, Repeat, Report, RuleError, RuleFilter, RuleMatch, Run, SIMULATION, Scene,
+    Schedule, ScheduleState, SessionError, SessionState, SettingsError, Side, Signer, Skill, SourceKey,
+    SourceState, Status, StepDenied, StoreError, Stuck, SuggestError, Team, Timing, TransferSource,
+    TransferState, Waiting, Way, WorkflowError,
     automation::{ActionKey, Author, FlowStatus, Origin, Risk, StepStatus},
     notices::{Category, EFFECTS_PER_DAY, Hours, MatchEnd, NoticeState, Priority, RECEIVED_PER_DAY},
     rules::{self, Provider, Region, Route, RunStatus, TaskStatus, Template, UsageState},
@@ -136,10 +137,31 @@ pub fn closed(status: &Status) -> Option<Notice> {
     Some(Notice::new(tone, text))
 }
 
+pub const NOTICE_PERMISSION: &str = if cfg!(target_os = "macos") {
+    "macOS menanyakan izinnya saat pemberitahuan pertama. Hanya COSMUS.app yang bisa menampilkannya. Bila tidak muncul, \
+     periksa Pengaturan Sistem, bagian Pemberitahuan."
+} else {
+    "Bila tidak muncul, periksa pengaturan pemberitahuan di perangkat ini."
+};
+
+/// Jumlah yang menunggu, untuk layar terkunci. `None` bila tidak ada.
+pub fn waiting(waiting: Waiting) -> Option<String> {
+    let Waiting { decisions, results } = waiting;
+    let decisions = (decisions > 0).then(|| format!("{decisions} menunggu keputusan"));
+    let results = (results > 0).then(|| format!("{results} hasil siap ditinjau"));
+    let parts: Vec<_> = decisions.into_iter().chain(results).collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
 pub fn lock(reason: LockReason, after_minutes: u8) -> String {
     match reason {
         LockReason::Started => "COSMUS selalu terkunci saat baru dibuka.".into(),
-        LockReason::Idle => format!("Terkunci karena {after_minutes} menit tanpa aktivitas."),
+        LockReason::SilentSignIn => {
+            "Browser masih masuk ke SSO-AUTH dari sebelumnya. Buktikan bahwa ini Anda untuk \
+                                     membuka data di perangkat ini."
+                .into()
+        }
+        LockReason::Idle => format!("Perangkat ini tidak dipakai selama {after_minutes} menit."),
         LockReason::OsLocked => "Terkunci bersama layar perangkat.".into(),
         LockReason::Slept => "Terkunci karena perangkat sempat tidur.".into(),
         LockReason::Manual => "Anda mengunci COSMUS.".into(),
@@ -204,6 +226,11 @@ pub fn app_error(error: &AppError) -> Notice {
         AppError::NothingToPoint => {
             let text = "Tidak ada kontrol atau tulisan yang bisa ditunjuk dengan pasti. Buka jendela yang ingin \
                         dipakai, lalu coba lagi.";
+            return Notice::new(Tone::Attention, text);
+        }
+        AppError::NoTalks => {
+            let text = "Daftar percakapannya tidak terbaca. Tampilkan daftar percakapan di jendela aplikasinya, lalu \
+                        coba lagi.";
             return Notice::new(Tone::Attention, text);
         }
         AppError::SourcePermission => {
@@ -483,6 +510,16 @@ pub fn deed(app: &str, action: &Action) -> String {
             format!("Mengetik {} tulisan {} di {app}", side(*place), spelled(&mark.text))
         }
         Action::ScreenPress { mark, .. } => format!("Menekan tulisan {} di {app}", spelled(&mark.text)),
+        Action::ScreenScroll { window, pages, .. } => {
+            let window = window.as_ref().map(|window| format!(", jendela {}", spelled(window)));
+            format!("Menggulir dan membaca sampai {pages} layar {app}{}", window.unwrap_or_default())
+        }
+        Action::ScreenTour { names, .. } if names.len() == 1 => {
+            format!("Membuka dan membaca percakapan {} di {app}", spelled(&names[0]))
+        }
+        Action::ScreenTour { names, .. } => {
+            format!("Membuka dan membaca {} percakapan di {app}", names.len())
+        }
     }
 }
 
@@ -492,6 +529,22 @@ pub const fn side(side: Side) -> &'static str {
         Side::On => "tepat di",
         Side::Right => "di kanan",
         Side::Below => "di bawah",
+    }
+}
+
+/// Bagian jendela yang digulir.
+pub const fn pane(pane: Pane) -> &'static str {
+    match pane {
+        Pane::Left => "Kiri, misalnya daftar",
+        Pane::Middle => "Tengah",
+        Pane::Right => "Kanan, misalnya isi percakapan",
+    }
+}
+
+pub const fn way(way: Way) -> &'static str {
+    match way {
+        Way::Up => "Ke atas, misalnya ke pesan yang lebih lama",
+        Way::Down => "Ke bawah",
     }
 }
 
@@ -505,6 +558,8 @@ pub const fn action_key(key: ActionKey) -> &'static str {
         ActionKey::ScreenRead => "Membaca dari layar",
         ActionKey::ScreenType => "Mengetik lewat layar",
         ActionKey::ScreenPress => "Menekan lewat layar",
+        ActionKey::ScreenScroll => "Membaca sambil menggulir",
+        ActionKey::ScreenTour => "Membuka dan membaca percakapan",
         ActionKey::RunModel => "Menjalankan model",
     }
 }
@@ -710,6 +765,39 @@ const fn workflow_error(error: WorkflowError) -> &'static str {
             "Pertanyaannya harus diisi, paling panjang 200 karakter, tanpa karakter tersembunyi."
         }
         WorkflowError::Values => "Jawab semua pertanyaannya dulu.",
+        WorkflowError::BadTake => {
+            "Nilai hanya bisa diambil dari langkah yang membaca. Namanya harus diisi dan belum dipakai."
+        }
+        WorkflowError::UnknownValue => {
+            "Salah satu langkahnya memakai nilai yang belum diambil langkah sebelumnya."
+        }
+        WorkflowError::BadCondition => {
+            "Syarat salah satu langkahnya belum lengkap, atau tidak cocok dengan jenis nilainya."
+        }
+        WorkflowError::BadReport => {
+            "Laporan membutuhkan langkah yang membaca aplikasi, agen, dan permintaan yang jelas."
+        }
+        WorkflowError::BadRepeat => {
+            "Bagian yang diulang tidak ada, atau jumlah langkahnya menjadi lebih dari 20."
+        }
+        WorkflowError::Stuck(why) => stuck(why),
+    }
+}
+
+/// Mengapa tahap berikutnya tidak bisa disusun dari yang terbaca.
+const fn stuck(why: Stuck) -> &'static str {
+    match why {
+        Stuck::Missing => "Nilai untuk langkah berikutnya tidak ditemukan di teks yang dibaca.",
+        Stuck::Ambiguous => {
+            "Ada lebih dari satu nilai yang cocok di teks yang dibaca, jadi COSMUS tidak menebak salah satunya."
+        }
+        Stuck::WrongKind => "Yang terbaca bukan jenis nilai yang diminta langkah berikutnya.",
+        Stuck::Refused => "Nilai yang terbaca tidak memenuhi syarat, jadi langkah berikutnya tidak diajukan.",
+        Stuck::Gone => {
+            "Teks yang dibaca sudah dihapus, jadi langkah berikutnya tidak bisa disusun. Jalankan workflownya dari \
+             awal."
+        }
+        Stuck::Cut => "Teks yang dibaca terlalu panjang untuk memastikan nilainya hanya satu.",
     }
 }
 
@@ -748,6 +836,10 @@ const fn plan_error(error: RejectedPlan) -> &'static str {
         RejectedPlan::Prohibited => denied(StepDenied::Prohibited),
         RejectedPlan::BadApp => "Identitas aplikasinya tidak sah.",
         RejectedPlan::BadWait => "Waktu menunggunya harus 1 sampai 120 detik.",
+        RejectedPlan::BadPages => {
+            "Jumlah layarnya di luar batas: 2 sampai 10 untuk menggulir, 1 sampai 5 untuk tiap percakapan."
+        }
+        RejectedPlan::BadNames => "Sebutkan 1 sampai 10 nama percakapan yang berbeda, satu di tiap baris.",
         RejectedPlan::Blocked => denied(StepDenied::TargetBlocked),
     }
 }
@@ -877,6 +969,21 @@ pub fn run_failure(run: &Run) -> Option<String> {
 }
 
 /// Bagian COSMUS yang bekerja di latar.
+/// Keadaan otomasi di bagian atas jendela. "Otomasi siap" hanya bila semua izinnya ada dan pembaca layarnya sudah
+/// terbukti bekerja.
+pub const fn automation(is_stopped: bool, readiness: Readiness) -> &'static str {
+    if is_stopped {
+        return "Otomasi berhenti";
+    }
+    match readiness {
+        Readiness { controls: false, .. } | Readiness { input: false, .. } => "Izin otomasi kurang",
+        Readiness { screen: false, .. } => "Siap tanpa layar",
+        Readiness { reader: Reader::Works, .. } => "Otomasi siap",
+        Readiness { reader: Reader::Broken, .. } => "Pembaca layar gagal",
+        Readiness { reader: Reader::Unchecked | Reader::Checking, .. } => "Menyiapkan otomasi",
+    }
+}
+
 pub fn duty(name: &str) -> &str {
     match name {
         "lock" => "Kunci otomatis",
@@ -895,6 +1002,7 @@ pub fn duty(name: &str) -> &str {
         "copy" => "Salinan harian",
         "monitor" => "Pengukuran beban",
         "schedule" => "Jadwal",
+        "reader" => "Pemeriksaan pembaca layar",
         other => other,
     }
 }
@@ -1383,6 +1491,7 @@ pub const fn category(category: Category) -> &'static str {
         Category::ApprovalWaiting => "Run menunggu persetujuan",
         Category::ConfirmationNeeded => "Run perlu verifikasi",
         Category::FlowStopped => "Run berhenti",
+        Category::FlowDone => "Run selesai",
         Category::EventSoon => "Acara segera dimulai",
         Category::ReminderDue => "Pengingat jatuh tempo",
     }
@@ -1667,7 +1776,7 @@ pub const fn report(report: &Report) -> &'static str {
         Report::Status { .. } => "Jawaban /status",
         Report::Daily { .. } => "Ringkasan harian",
         Report::Tasks { .. } => "Jawaban /tasks",
-        Report::Approvals { .. } => "Jawaban /approvals",
+        Report::Approvals { .. } | Report::Waiting { .. } => "Jawaban /approvals",
         Report::ApprovalRequest { .. } => "Pertanyaan persetujuan",
         Report::Requested { .. } => "Jawaban /run",
         Report::Cancelled { .. } => "Jawaban /cancel",
@@ -1675,6 +1784,19 @@ pub const fn report(report: &Report) -> &'static str {
         Report::Refused { .. } => "Perintah yang ditolak",
         Report::Dropped { .. } => "Pemberitahuan pesan lama",
         Report::Notice { .. } => "Kabar dari Inbox",
+        Report::Team { about } => match about {
+            Team::Welcome => "Izin mengelola tim",
+            Team::Refused { .. } => "Perintah yang ditolak",
+            Team::Help => "Jawaban /help",
+            Team::Agents => "Jawaban /agents",
+            Team::Tasks => "Jawaban /tasks",
+            Team::Task { .. } => "Kabar tugas",
+            Team::Result { .. } => "Hasil kerja agen",
+            Team::Held { .. } => "Pengumuman hasil",
+            Team::Cloud(_) => "Pertanyaan kirim ke cloud",
+            Team::Consent { .. } => "Pertanyaan persetujuan",
+            Team::AtDesk { .. } | Team::Flow { .. } => "Kabar run",
+        },
     }
 }
 
@@ -1797,6 +1919,14 @@ pub fn audit_action(action: &str) -> &str {
         "telegram.pair" => "Memasangkan chat Telegram",
         "telegram.unpair" => "Melepas chat Telegram",
         "telegram.allow_approval" => "Mengizinkan chat menjawab run baca-saja",
+        "telegram.allow_team" => "Mengizinkan chat mengelola tim",
+        "telegram.forbid_team" => "Mencabut izin mengelola tim dari chat",
+        "telegram.task" => "Memberi tugas dari Telegram",
+        "telegram.work" => "Memulai tugas dari Telegram",
+        "telegram.review" => "Meninjau hasil dari Telegram",
+        "telegram.press" => "Menekan tombol kerja di Telegram",
+        "telegram.show_result" => "Mengirim isi hasil ke Telegram",
+        "task.delegate" => "Menugaskan agen lain dari sebuah hasil",
         "telegram.forbid_approval" => "Mencabut izin menjawab dari chat",
         "telegram.approvals" => "Meminta daftar persetujuan dari Telegram",
         "telegram.run" => "Mengajukan run dari Telegram",

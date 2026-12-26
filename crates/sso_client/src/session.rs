@@ -317,7 +317,7 @@ impl Sessions {
             if login.is_new_login || !is_known {
                 live.lock.open();
             } else {
-                live.lock.lock(LockReason::Started);
+                live.lock.lock(LockReason::SilentSignIn);
             }
         }
         if login.is_new_login {
@@ -695,6 +695,13 @@ impl Sessions {
     pub fn input(&self) {
         self.now();
         self.live().lock.input();
+    }
+
+    /// Lama sejak input terakhir di perangkat ini, di aplikasi mana pun. Tidak pernah membuka kunci.
+    pub fn used_elsewhere(&self, idle: Duration) {
+        let mut live = self.live();
+        let at = live.timeline.now();
+        live.lock.used(at, millis(Some(idle)));
     }
 
     pub fn lock(&self) {

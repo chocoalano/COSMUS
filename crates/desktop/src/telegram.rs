@@ -3,7 +3,8 @@
 
 use cosmus_app_core::{
     AppService, BlockReason, Board, BotLink, ChatMessage, ChatPairing, Confirmation, ConnectionState,
-    DeviceSettings, OpenedWorkspace, Pairing, Part, ReportPolicy, Telegram, rules::Ability, spelled,
+    DeviceSettings, OpenedWorkspace, Pairing, Part, ReportPolicy, Telegram, managing_team, rules::Ability,
+    spelled,
 };
 use cosmus_presence::{Act, Purpose};
 use gpui::{App, ClickEvent, Context, Div, Entity, Role, Stateful, Window, div, prelude::*, px};
@@ -65,10 +66,19 @@ pub(crate) fn trust(feed: &Feed, pairing_id: &str, proof: Confirmation) -> Said 
     Ok(Notice::new(Tone::Good, told))
 }
 
+pub(crate) fn hand_over(feed: &Feed, pairing_id: &str, proof: Confirmation) -> Said {
+    feed.app.allow_chat_team(pairing_id, proof).map_err(|error| text::app_error(&error))?;
+    let told = "Chat ini sekarang boleh mengelola tim. Kirim /agents di Telegram untuk mulai.";
+    Ok(Notice::new(Tone::Good, told))
+}
+
 /// Laporan bisa keluar tanpa diminta: ada chat yang terpasang, dan pemiliknya menyalakannya.
 pub(crate) fn may_report(board: &Board) -> bool {
     board.telegram.bot.as_ref().is_some_and(|bot| bot.chat.is_some() && bot.policy.automatic)
 }
+
+/// Tujuan login ulangnya, dan yang harus dibuktikan.
+type Permit = (fn(String) -> Goal, fn(&str) -> Act);
 
 impl Shell {
     fn bot(&self) -> Option<&BotLink> {
@@ -95,7 +105,7 @@ impl Shell {
     fn prove(
         &mut self,
         id: String,
-        goal: fn(String) -> Goal,
+        (goal, act): Permit,
         reason: &'static str,
         work: fn(&Feed, &str, Confirmation) -> Said,
         window: &mut Window,
@@ -113,7 +123,7 @@ impl Shell {
 
     fn pair_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.bot().map(|bot| bot.id.clone()) else { return };
-        self.prove(id, Goal::PairChat, "memasangkan chat Telegram dengan COSMUS", pair, window, cx);
+        self.prove(id, (Goal::PairChat, act), "memasangkan chat Telegram dengan COSMUS", pair, window, cx);
     }
 
     fn turn_answers(&mut self, chat: &ChatPairing, window: &mut Window, cx: &mut Context<Self>) {
@@ -123,7 +133,18 @@ impl Shell {
             self.act("Mencabut izin…", work, |_, (), _, _| {}, window, cx);
         } else {
             let reason = "mengizinkan chat Telegram menjawab run baca-saja";
-            self.prove(id, Goal::TrustChat, reason, trust, window, cx);
+            self.prove(id, (Goal::TrustChat, act), reason, trust, window, cx);
+        }
+    }
+
+    fn turn_team(&mut self, chat: &ChatPairing, window: &mut Window, cx: &mut Context<Self>) {
+        let id = chat.id.clone();
+        if chat.manages_team {
+            let work = move |app: &AppService| app.forbid_chat_team(&id);
+            self.act("Mencabut izin…", work, |_, (), _, _| {}, window, cx);
+        } else {
+            let reason = "mengizinkan chat Telegram mengelola tim dan menjawab semua persetujuan";
+            self.prove(id, (Goal::ManageTeam, managing_team), reason, hand_over, window, cx);
         }
     }
 
@@ -385,7 +406,7 @@ impl Shell {
     /// Semuanya mati pada chat yang baru dipasangkan.
     fn permissions(&self, policy: ReportPolicy, chat: &ChatPairing, cx: &mut Context<Self>) -> Div {
         let is_ready = self.busy.is_none();
-        let trusted = chat.clone();
+        let (trusted, managed) = (chat.clone(), chat.clone());
         let hours = HOURS.map(|hour| {
             let is_chosen = policy.daily_hour == hour;
             let id = hour.map_or("jam-ringkasan-tanpa".into(), |hour| format!("jam-ringkasan-{hour}"));
@@ -433,6 +454,17 @@ impl Shell {
                 chat.can_approve,
                 is_ready,
                 cx.listener(move |shell, _, window, cx| shell.turn_answers(&trusted, window, cx)),
+            ))
+            .child(switch(
+                "kelola-tim",
+                "Kelola tim dari chat ini",
+                "Memberi tugas, menerima hasil lengkap, meminta revisi, dan menjawab semua persetujuan dari Telegram, \
+                 termasuk mengetik, menekan tombol, dan mengirim pesan di aplikasi lain, serta mengirim bahan ke model \
+                 cloud. Isi dari aplikasi lain baru dikirim setelah Anda memintanya di chat. Siapa pun yang memegang \
+                 akun Telegram ini bisa melakukannya selama COSMUS menyala dan tidak terkunci.",
+                chat.manages_team,
+                is_ready,
+                cx.listener(move |shell, _, window, cx| shell.turn_team(&managed, window, cx)),
             ))
     }
 

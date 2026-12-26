@@ -23,7 +23,7 @@ use common::{
 };
 use cosmus_ai_gateway::{InferenceGateway, NoModel, Simulator};
 use cosmus_app_core::{
-    AppError, AppService, Board, DUTIES, EVENTS, NewReview, Source, TaskDraft, Terms, View,
+    AppError, AppService, Board, DUTIES, DeviceState, EVENTS, NewReview, Source, TaskDraft, Terms, View,
 };
 use cosmus_domain::{
     SessionState, new_id,
@@ -112,6 +112,15 @@ impl Device {
     pub async fn with_provider(provider: url::Url) -> Self {
         let gateway = Arc::new(Simulator::new(Duration::ZERO));
         Self::reaching(Arc::new(Esas::start().await), gateway, (Some(provider), None), Rig::default())
+    }
+
+    /// Telegram dan provider tiruan, dengan model lokal pilihan tesnya.
+    pub async fn with_team(
+        gateway: Arc<dyn InferenceGateway>,
+        telegram: url::Url,
+        provider: Option<url::Url>,
+    ) -> Self {
+        Self::reaching(Arc::new(Esas::start().await), gateway, (provider, Some(telegram)), Rig::default())
     }
 
     /// Tanpa simulator, seperti build rilis.
@@ -388,15 +397,15 @@ impl Desk {
 }
 
 fn watch(device: &Device) -> tokio::task::JoinHandle<()> {
-    watch_with(device, || false, || {})
+    watch_with(device, DeviceState::default, || {})
 }
 
 pub fn watch_with(
     device: &Device,
-    is_os_locked: impl Fn() -> bool + Send + 'static,
+    state: impl Fn() -> DeviceState + Send + 'static,
     on_change: impl Fn() + Send + Sync + 'static,
 ) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(device.app.clone().watch(is_os_locked, on_change))
+    tokio::spawn(device.app.clone().watch(state, on_change))
 }
 
 pub fn code<T>(result: Result<T, AppError>) -> &'static str {

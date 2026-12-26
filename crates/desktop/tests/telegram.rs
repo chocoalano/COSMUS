@@ -14,7 +14,7 @@ use common::{
 };
 use cosmus_app_core::{
     BlockReason, Confirmation, ConnectionState, Definition, Delivery, ReportPolicy, RuleAction, SourceKey,
-    SourcePolicy, StepDraft, Telegram, automation::ActionKey, new_id,
+    SourcePolicy, StepDraft, Telegram, automation::ActionKey, managing_team, new_id,
 };
 use cosmus_approval::{Action, ControlKind};
 use cosmus_desktop::Screen;
@@ -234,6 +234,35 @@ fn every_permission_starts_off_and_has_its_own_switch(cx: &mut TestAppContext) {
     until("pesan ujinya sampai", || telegram.texts(OWNER).len() == 2);
 }
 
+/// Keputusan pengguna 27 Desember 2026. Izinnya mati dari awal, punya buktinya sendiri, dan dicabut tanpa bukti.
+#[gpui::test]
+fn managing_the_team_from_the_chat_has_its_own_proof(cx: &mut TestAppContext) {
+    let (mut window, telegram) = paired(cx);
+    let chat = |window: &Window| state(window).bot.unwrap().chat.unwrap();
+    let id = chat(&window).id;
+    window.wait_for("Siapa pun yang memegang akun Telegram ini");
+    assert!(!chat(&window).manages_team);
+    window.back.os.refuses.store(true, SeqCst);
+    window.click("kelola-tim");
+    window.wait_for("Verifikasi dibatalkan atau gagal");
+    assert!(!chat(&window).manages_team);
+    window.back.os.refuses.store(false, SeqCst);
+    window.click("kelola-tim");
+    window.wait_for("Chat ini sekarang boleh mengelola tim");
+    assert!(chat(&window).manages_team && !chat(&window).can_approve);
+    assert_eq!(window.back.os.asked.lock().unwrap().last(), Some(&managing_team(&id)));
+    until("chat-nya diberi tahu", || {
+        telegram.texts(OWNER).iter().any(|text| text.contains("boleh mengelola tim"))
+    });
+    window.wait_for("Izin mengelola tim");
+
+    let proofs = window.back.os.asked.lock().unwrap().len();
+    window.click("kelola-tim");
+    window.settle();
+    assert!(!chat(&window).manages_team);
+    assert_eq!(window.back.os.asked.lock().unwrap().len(), proofs, "mencabut izin tidak butuh bukti");
+}
+
 /// Hasil yang tidak pasti ditampilkan apa adanya, dan hanya orang yang mengirimnya lagi.
 #[gpui::test]
 fn a_message_that_may_have_arrived_is_sent_again_by_a_person(cx: &mut TestAppContext) {
@@ -377,8 +406,7 @@ fn a_workflow_page_shows_its_chat_command(cx: &mut TestAppContext) {
     let make = |title: &str, value: &str, ask: Option<&str>| {
         let action =
             Action::SetText { control: control(ControlKind::TextField, "Judul"), value: value.into() };
-        let steps =
-            vec![StepDraft { target_id: target.clone(), action, ask: ask.map(Into::into), wait_s: None }];
+        let steps = vec![StepDraft { ask: ask.map(Into::into), ..StepDraft::new(target.clone(), action) }];
         let id = app.create_workflow(&project, title, &new_id()).unwrap();
         let version = app.save_workflow(&id, 1, &Definition::new(steps)).unwrap();
         app.activate_workflow(&id, 2, &version).unwrap();

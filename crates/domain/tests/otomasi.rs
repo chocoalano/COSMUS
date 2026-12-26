@@ -37,5 +37,5 @@ fn proof_that_is_about_something_names_its_subject() {
 fn unknown_words_are_refused() {
     assert_eq!(ActionKey::parse("shell.run"), None);
     assert_eq!(ApprovalState::parse("Approved"), None);
-    assert_eq!(ActionKey::ALL.len(), 9);
+    assert_eq!(ActionKey::ALL.len(), 11);
 }

@@ -26,6 +26,14 @@ use crate::{
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// Tertahan karena COSMUS terkunci atau baru dibuka. Sisanya sudah menunggu sebagai usulan sendiri.
+const HELD: &str = "'paused','restarted'";
+/// Alasan berakhir yang bukan kegagalan. Yang ketiga karena orangnya sendiri yang menghentikan.
+pub(crate) const NOT_A_FAILURE: &str = "'paused','restarted','stopped'";
+/// Workflow run `r` masih punya tahap sesudah rencana ini.
+pub(crate) const HAS_LATER: &str = "coalesce(json_extract(r.plan_json, '$.part.from') - 1 \
+     + json_array_length(r.plan_json, '$.steps') + coalesce(json_array_length(r.plan_json, '$.part.skipped'), 0) \
+     < json_extract(r.plan_json, '$.part.total'), 0)";
 /// Orang yang menyalakan aturan harus masih berhak setiap kali aturannya dinilai.
 const OWNER_IS_FINE: &str = "EXISTS (SELECT 1 FROM workspace_members m WHERE m.principal_id = r.approved_by \
                              AND m.active = 1 AND m.role IN ('owner','admin'))";
@@ -262,6 +270,80 @@ impl Workspace {
         self.note(&tx, Some(by), by.now_ms, "source.clear", ("source", &source.id), details)?;
         tx.commit()?;
         Ok(removed)
+    }
+}
+
+/// Yang menunggu orang di ruang kerja ini. Hanya jumlah, sehingga boleh terlihat juga selama terkunci.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Waiting {
+    /// Run yang menunggu persetujuan, atau yang akibatnya harus dipastikan.
+    pub decisions: usize,
+    /// Hasil tugas yang belum ditinjau.
+    pub results: usize,
+}
+
+/// Banyaknya kejadian baru yang perlu diketahui orangnya.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct News {
+    pub decisions: u64,
+    pub results: u64,
+    /// Run yang selesai seluruhnya.
+    pub finished: u64,
+    pub failures: u64,
+}
+
+impl std::ops::AddAssign for News {
+    fn add_assign(&mut self, more: Self) {
+        self.decisions += more.decisions;
+        self.results += more.results;
+        self.finished += more.finished;
+        self.failures += more.failures;
+    }
+}
+
+// Perhatian
+
+impl Workspace {
+    pub fn waiting(&self) -> Result<Waiting, StoreError> {
+        let sql = "SELECT (SELECT count(*) FROM workflow_runs r JOIN workflow_versions v ON v.id = r.workflow_version_id \
+                     JOIN automation_workflows w ON w.id = v.workflow_id \
+                     JOIN projects p ON p.id = w.project_id AND p.status = 'active' \
+                     WHERE r.status IN ('pending_approval','needs_confirmation')), \
+                   (SELECT count(*) FROM tasks t JOIN projects p ON p.id = t.project_id AND p.status = 'active' \
+                     WHERE t.status = 'review')";
+        Ok(self
+            .conn
+            .query_row(sql, [], |row| Ok(Waiting { decisions: row.get(0)?, results: row.get(1)? }))?)
+    }
+
+    /// Letak kejadian terakhir di jurnal.
+    pub fn journal_end(&self) -> Result<i64, StoreError> {
+        let last = "SELECT coalesce(max(sequence), 0) FROM event_journal";
+        Ok(self.conn.query_row(last, [], |row| row.get(0))?)
+    }
+
+    /// Kejadian sesudah `after`, dan letak baca berikutnya. Tidak bergantung pada sumber Inbox yang menyala.
+    pub fn news(&self, after: i64) -> Result<(News, i64), StoreError> {
+        let end = self.journal_end()?;
+        let mut statement = self.conn.prepare_cached(&format!(
+            "SELECT {} AS category, count(*) FROM event_journal e \
+             LEFT JOIN workflow_runs r ON e.subject_type = 'flow' AND r.id = e.subject_id \
+             WHERE e.sequence > ?1 AND e.sequence <= ?2 GROUP BY category HAVING category IS NOT NULL",
+            category_of_event()
+        ))?;
+        let mut news = News::default();
+        let mut rows = statement.query([after, end])?;
+        while let Some(row) = rows.next()? {
+            let count: u64 = row.get(1)?;
+            match word(row, 0, Category::parse)? {
+                Category::ApprovalWaiting | Category::ConfirmationNeeded => news.decisions += count,
+                Category::ReviewReady => news.results += count,
+                Category::FlowDone => news.finished += count,
+                Category::TaskFailed | Category::FlowStopped => news.failures += count,
+                Category::EventSoon | Category::ReminderDue => {}
+            }
+        }
+        Ok((news, end))
     }
 }
 
@@ -739,25 +821,37 @@ fn source(conn: &Connection, key: SourceKey) -> Result<Option<Source>, StoreErro
     Ok(source)
 }
 
-/// Kejadian yang membutuhkan orang. Kejadian lain dilewati, sehingga draf dari aturan tidak memicu aturan lagi.
-fn own_events(tx: &Connection, cursor: i64) -> Result<(Vec<Captured>, i64), StoreError> {
-    let mut statement = tx.prepare_cached(
-        "SELECT * FROM (SELECT e.sequence, e.subject_id, e.created_at_ms, CASE \
+/// Kategori satu baris `event_journal e`, dengan `r` run-nya. `NULL` untuk yang tidak perlu dikabarkan.
+fn category_of_event() -> String {
+    format!(
+        "CASE \
            WHEN e.event_type = 'task.status_changed' AND e.payload_json ->> 'status' = 'review' THEN 'task.review_ready' \
            WHEN e.event_type = 'task.status_changed' AND e.payload_json ->> 'reason' IN ('run.failed','run.interrupted') \
              THEN 'task.failed' \
            WHEN e.event_type = 'flow.request' THEN 'flow.approval_waiting' \
            WHEN e.event_type = 'flow.status' AND e.payload_json ->> 'status' = 'pending_approval' THEN 'flow.approval_waiting' \
            WHEN e.event_type = 'flow.end' AND e.payload_json ->> 'status' = 'needs_confirmation' THEN 'flow.confirmation_needed' \
-           WHEN e.event_type = 'flow.end' AND e.payload_json ->> 'status' IN ('failed','blocked') THEN 'flow.stopped' \
-           END AS category, coalesce(t.title, w.title, '') \
-         FROM event_journal e \
+           WHEN e.event_type = 'flow.end' AND e.payload_json ->> 'status' IN ('failed','blocked') \
+             AND coalesce(e.payload_json ->> 'code', '') NOT IN ({HELD}) THEN 'flow.stopped' \
+           WHEN e.event_type = 'flow.end' AND e.payload_json ->> 'status' = 'succeeded' AND NOT {HAS_LATER} \
+             THEN 'flow.succeeded' \
+           WHEN e.event_type = 'flow.stage' AND e.payload_json ->> 'status' = 'succeeded' THEN 'flow.succeeded' \
+           WHEN e.event_type = 'flow.stage' THEN 'flow.stopped' END"
+    )
+}
+
+/// Kejadian yang membutuhkan orang. Kejadian lain dilewati, sehingga draf dari aturan tidak memicu aturan lagi.
+fn own_events(tx: &Connection, cursor: i64) -> Result<(Vec<Captured>, i64), StoreError> {
+    let mut statement = tx.prepare_cached(&format!(
+        "SELECT * FROM (SELECT e.sequence, e.subject_id, e.created_at_ms, {} AS category, \
+         coalesce(t.title, w.title, '') FROM event_journal e \
          LEFT JOIN tasks t ON e.subject_type = 'task' AND t.id = e.subject_id \
          LEFT JOIN workflow_runs r ON e.subject_type = 'flow' AND r.id = e.subject_id \
          LEFT JOIN workflow_versions v ON v.id = r.workflow_version_id \
          LEFT JOIN automation_workflows w ON w.id = v.workflow_id WHERE e.sequence > ?1) \
          WHERE category IS NOT NULL ORDER BY sequence LIMIT ?2",
-    )?;
+        category_of_event()
+    ))?;
     let rows = statement.query_map(params![cursor, RECEIVED_PER_READ], |row| {
         let sequence: i64 = row.get(0)?;
         let (category, text): (_, String) = (word(row, 3, Category::parse)?, row.get(4)?);

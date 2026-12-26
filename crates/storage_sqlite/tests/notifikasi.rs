@@ -15,8 +15,8 @@ use cosmus_domain::{
 };
 use cosmus_notifications::{Captured, Dropped, Filter, Policy};
 use cosmus_storage_sqlite::{
-    Actor, CallEnd, Finish, NewProof, Notification, Place, Received, ReportPolicy, Rule, RuleAction,
-    RuleDraft, StoreError,
+    Actor, CallEnd, Finish, NewProof, News, Notification, Place, Received, ReportPolicy, Rule, RuleAction,
+    RuleDraft, StoreError, Waiting,
 };
 use cosmus_telegram_bridge::{Bot, Report, Sender};
 
@@ -135,7 +135,7 @@ impl Room {
             window: None,
         };
         let target = Target { id: target, name: "Editor".into(), app, grant_version: 2 };
-        let steps = vec![Step { target, action: Action::Read { control }, wait_s: None }];
+        let steps = vec![Step { target, action: Action::Read { control }, wait_s: None, taken: None }];
         let digest = Digest::of_text(r#"{"schema":1}"#).to_string();
         (id, Plan { version_id: version, definition_digest: digest, steps, part: None })
     }
@@ -315,6 +315,85 @@ fn automation_that_needs_someone_reaches_the_inbox() {
     );
     assert_eq!(room.receive_own(8).added, 1);
     assert!(room.inbox().iter().any(|found| found.category == Category::ConfirmationNeeded));
+}
+
+impl Room {
+    /// Akhir sebuah run yang ditulis langsung, karena jalannya sudah diuji di otomasi.rs.
+    fn ended(&self, run: &str, status: &str, code: Option<&str>) {
+        let code = code.map_or("null".into(), |code| format!("\"{code}\""));
+        self.sql(&format!(
+            "INSERT INTO event_journal (subject_type, subject_id, event_type, payload_json, created_at_ms) \
+             VALUES ('flow','{run}','flow.end','{{\"status\":\"{status}\",\"code\":{code}}}',9)"
+        ));
+    }
+}
+
+/// Selesai dikabarkan sekali, sesudah tahap terakhirnya. Kunci dan mulai ulang bukan kegagalan, karena sisanya sudah
+/// menunggu sebagai usulan sendiri.
+#[test]
+fn a_finished_run_is_news_and_a_lock_is_not_a_failure() {
+    let room = Room::with(&[SourceKey::Cosmus]);
+    let (_, plan) = room.workflow();
+    let ws = &room.studio.ws;
+    let run = ws.request_flow(&room.studio.at(1), &plan, 1, &new_id()).unwrap();
+    let start = ws.journal_end().unwrap();
+    assert_eq!(room.receive_own(2).added, 1);
+    for code in ["paused", "restarted"] {
+        room.ended(&run, "blocked", Some(code));
+    }
+    assert_eq!(room.receive_own(3).added, 0);
+    assert_eq!(ws.news(start).unwrap().0, News::default());
+    room.ended(&run, "succeeded", None);
+    assert_eq!(room.receive_own(4).added, 1);
+    assert!(room.inbox().iter().any(|found| found.category == Category::FlowDone));
+    // Rencana yang tersimpan tidak bisa diubah, jadi larangannya dilepas dulu.
+    room.sql(
+        "DROP TRIGGER workflow_runs_plan_immutable; UPDATE workflow_runs \
+         SET plan_json = json_set(plan_json, '$.part', json('{\"from\":1,\"total\":2}'))",
+    );
+    room.ended(&run, "succeeded", None);
+    assert_eq!(room.receive_own(5).added, 0, "masih ada tahap berikutnya");
+}
+
+/// Yang menunggu orang dan kejadian barunya terhitung tanpa sumber Inbox yang menyala, dan tanpa judul.
+#[test]
+fn what_needs_someone_is_counted_without_any_source() {
+    let room = Room::with(&[]);
+    let (_, plan) = room.workflow();
+    let ws = &room.studio.ws;
+    let start = ws.journal_end().unwrap();
+    assert_eq!(
+        (ws.waiting().unwrap(), ws.news(start).unwrap()),
+        (Waiting::default(), (News::default(), start))
+    );
+
+    let task = room.studio.task("Naskah", Template::Checklist, &[]);
+    room.studio.start(&task, 1);
+    let job = room.studio.work(2, None);
+    let run = ws.request_flow(&room.studio.at(3), &plan, 1, &new_id()).unwrap();
+    assert_eq!(ws.waiting().unwrap(), Waiting { decisions: 1, results: 1 });
+    let (news, next) = ws.news(start).unwrap();
+    assert_eq!(news, News { decisions: 1, results: 1, ..News::default() });
+    assert_eq!(ws.news(next).unwrap(), (News::default(), next), "tidak dihitung dua kali");
+
+    ws.cancel_flow(&room.studio.at(4), &run).unwrap();
+    room.studio.review(&task, &job.run_id, Decision::Approved);
+    assert_eq!(ws.waiting().unwrap(), Waiting::default());
+    room.ended(&run, "failed", Some("app_gone"));
+    room.ended(&run, "succeeded", None);
+    let (news, _) = ws.news(next).unwrap();
+    assert_eq!(news, News { failures: 1, finished: 1, ..News::default() });
+}
+
+/// Proyek yang dihapus atau diarsipkan tidak lagi menunggu siapa pun.
+#[test]
+fn a_closed_project_waits_for_no_one() {
+    let room = Room::with(&[]);
+    let (_, plan) = room.workflow();
+    room.studio.ws.request_flow(&room.studio.at(3), &plan, 1, &new_id()).unwrap();
+    assert_eq!(room.studio.ws.waiting().unwrap().decisions, 1);
+    room.sql("UPDATE projects SET status = 'archived'");
+    assert_eq!(room.studio.ws.waiting().unwrap(), Waiting::default());
 }
 
 /// Mati di tengah jalan tidak menggandakan atau menghilangkan kejadian.

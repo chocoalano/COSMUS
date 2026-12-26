@@ -117,6 +117,14 @@ impl Desktop for NativeDesktop {
         macos_screen::request_permission();
     }
 
+    fn input_permission(&self) -> Permission {
+        if self.own.is_some() { Permission::Granted } else { crate::macos_hand::permission() }
+    }
+
+    fn check_reader(&self) -> Result<(), BridgeError> {
+        autoreleasepool(|_| macos_screen::check_reader())
+    }
+
     fn session(&self) -> OsSession {
         macos::os_session()
     }
@@ -146,6 +154,10 @@ impl Desktop for NativeDesktop {
 
     fn marks(&self, app: &App) -> Result<Vec<Mark>, BridgeError> {
         autoreleasepool(|_| self.eye(app, true)?.marks())
+    }
+
+    fn talks(&self, app: &App) -> Result<Vec<Mark>, BridgeError> {
+        autoreleasepool(|_| self.eye(app, true)?.talks())
     }
 
     fn perform(&self, step: ApprovedStep, may_go_on: &dyn Fn() -> bool) -> Outcome {

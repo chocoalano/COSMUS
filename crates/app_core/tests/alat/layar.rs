@@ -35,8 +35,13 @@ pub struct Screen {
     pub asked_permission: usize,
     pub screen_permission: Permission,
     pub asked_screen: usize,
+    pub input_permission: Permission,
+    /// Berapa kali pengenal tulisannya diuji.
+    pub reader_checks: usize,
     /// Tulisan yang terlihat di jendelanya.
     pub marks: Vec<String>,
+    /// Nama di daftar percakapannya.
+    pub talks: Vec<String>,
     /// Letak tulisan yang ditunjuk.
     pub spot: Spot,
     /// Tempat tombolnya dan tulisan di sana.
@@ -49,6 +54,8 @@ pub struct Screen {
     pub looks: usize,
     /// Aplikasinya menyebutkan kontrolnya lewat aksesibilitas.
     pub has_controls: bool,
+    /// Berapa kali aplikasi kedua, [`ledger`], terbuka.
+    pub ledgers: usize,
 }
 
 #[derive(Default)]
@@ -62,6 +69,11 @@ pub fn editor() -> App {
         id: "com.contoh.editor".into(),
         signer: Signer::Team("ABCDE12345".into()),
     }
+}
+
+/// Aplikasi kedua, yang belum terbuka sampai tesnya membukanya. Isinya sama dengan yang pertama.
+pub fn ledger() -> App {
+    App { id: "com.contoh.buku".into(), ..editor() }
 }
 
 pub fn control(kind: ControlKind, label: &str) -> Control {
@@ -88,13 +100,17 @@ impl Default for Screen {
             asked_permission: 0,
             screen_permission: Permission::Granted,
             asked_screen: 0,
+            input_permission: Permission::Granted,
+            reader_checks: 0,
             marks: Vec::new(),
+            talks: Vec::new(),
             spot: Spot { window: 1, size: (800, 600), at: (120, 80) },
             around: Around { frame: Frame::Window, texts: vec!["Laporan".into()] },
             is_unreadable: false,
             searches: 0,
             looks: 0,
             has_controls: true,
+            ledgers: 0,
         }
     }
 }
@@ -133,6 +149,16 @@ impl Desktop for FakeDesktop {
         self.screen().asked_screen += 1;
     }
 
+    fn input_permission(&self) -> Permission {
+        self.screen().input_permission
+    }
+
+    fn check_reader(&self) -> Result<(), BridgeError> {
+        let mut screen = self.screen();
+        screen.reader_checks += 1;
+        if screen.is_unreadable { Err(BridgeError::Unreadable) } else { Ok(()) }
+    }
+
     fn session(&self) -> OsSession {
         self.screen().session
     }
@@ -144,20 +170,22 @@ impl Desktop for FakeDesktop {
             app: App { id: id.into(), ..editor() },
             is_developer_tool: screen.is_developer_tool,
         };
-        vec![
+        let mut running = vec![
             app("com.contoh.editor", "Editor kerja"),
             app("com.apple.Terminal", "Terminal"),
             app("com.contoh.aneh", "Editor\u{202E}palsu"),
-        ]
+        ];
+        if screen.ledgers > 0 {
+            running.push(app(&ledger().id, "Buku besar"));
+        }
+        running
     }
 
     fn app(&self, app: &App) -> Option<SeenApp> {
         let screen = self.screen();
-        (app.id == editor().id).then(|| SeenApp {
-            signer: screen.signer.clone(),
-            copies: screen.copies,
-            is_developer_tool: screen.is_developer_tool,
-        })
+        let copies = [(editor(), screen.copies), (ledger(), screen.ledgers)];
+        let (_, copies) = copies.into_iter().find(|(known, _)| known.id == app.id)?;
+        Some(SeenApp { signer: screen.signer.clone(), copies, is_developer_tool: screen.is_developer_tool })
     }
 
     fn element(&self, _: &App, action: &Action) -> Option<SeenElement> {
@@ -206,6 +234,15 @@ impl Desktop for FakeDesktop {
             return Err(BridgeError::Unreadable);
         }
         Ok(screen.marks.iter().map(|text| Mark { text: text.clone(), window: None }).collect())
+    }
+
+    fn talks(&self, _: &App) -> Result<Vec<Mark>, BridgeError> {
+        let mut screen = self.screen();
+        screen.looks += 1;
+        if screen.is_unreadable {
+            return Err(BridgeError::Unreadable);
+        }
+        Ok(screen.talks.iter().map(|text| Mark { text: text.clone(), window: None }).collect())
     }
 
     fn perform(&self, step: ApprovedStep, may_go_on: &dyn Fn() -> bool) -> Outcome {

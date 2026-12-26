@@ -41,7 +41,7 @@ async fn a_report_names_no_person_and_no_task() {
 #[tokio::test]
 async fn every_background_worker_reports_and_the_device_is_measured() {
     let device = Device::with(Arc::new(NoModel)).await;
-    let watch = alat::watch_with(&device, || false, || ());
+    let watch = alat::watch_with(&device, cosmus_app_core::DeviceState::default, || ());
     let app = &device.app;
     for _ in 0..400 {
         if app.load().workers.len() == 15 && !app.load().samples.is_empty() {

@@ -18,18 +18,19 @@ use cosmus_domain::{
     SessionState,
     automation::{APPEAR_SECONDS, ActionKey, LABEL_CHARS, Purpose, WorkflowState},
     is_readable,
-    work::{Ability, Role},
+    work::{Ability, ExecutionKind, Role},
 };
 use cosmus_platform_bridge::{BridgeError, Desktop, FoundApp, OsSession, Outcome, Permission};
 use cosmus_presence::Act;
 use cosmus_sso_client::Confirmation;
 use cosmus_storage_sqlite::{
-    AppGrant, Ask, NewProof, Registry, StepEnd, StoreError, Verdict, Workflow, Workspace,
+    AppGrant, Ask, Flow, NOTHING_LEFT, NewProof, ReadText, Registry, StepEnd, StoreError, Verdict, Workflow,
+    Workspace,
 };
-use cosmus_workflow_engine::{Definition, FlowError};
+use cosmus_workflow_engine::{Definition, FlowError, Report, SeenText, Stuck};
 use tokio::{select, task::spawn_blocking, time::sleep};
 
-use crate::{AppError, AppService, Look, Open};
+use crate::{AppError, AppService, Look, Open, schedules::OnDevice};
 
 const LOOK_AGAIN: Duration = Duration::from_millis(200);
 /// Seberapa sering izin sebuah langkah yang sedang berjalan diperiksa lagi.
@@ -131,6 +132,9 @@ impl AppService {
                 (reads.then(|| desktop.controls(&grant.app)), sees.then(|| desktop.marks(&grant.app)))
             })
             .await?;
+        if let Some(Err(error)) = &marks {
+            self.note_unreadable(*error);
+        }
         // Aplikasi yang tidak menyebutkan kontrolnya masih bisa dibaca dari layarnya, dan sebaliknya.
         let has_controls = matches!(&controls, Some(Ok(controls)) if !controls.is_empty());
         let look = match (controls, marks) {
@@ -205,7 +209,7 @@ impl AppService {
     }
 
     /// Aplikasinya masih dari penanda tangan yang sama dan tidak terlarang.
-    async fn verified_app(&self, app: &App) -> Result<(), AppError> {
+    pub(crate) async fn verified_app(&self, app: &App) -> Result<(), AppError> {
         let wanted = app.clone();
         let seen = self.on_desktop(move |desktop| desktop.app(&wanted)).await?;
         let seen = seen.ok_or(Denied::TargetMissing)?;
@@ -219,7 +223,7 @@ impl AppService {
     }
 
     /// Pertanyaan ke OS bisa menunggu aplikasi lain, jadi tidak pernah di thread antarmuka.
-    async fn on_desktop<T: Send + 'static>(
+    pub(crate) async fn on_desktop<T: Send + 'static>(
         &self,
         ask: impl FnOnce(&dyn Desktop) -> T + Send + 'static,
     ) -> Result<T, AppError> {
@@ -262,8 +266,22 @@ impl AppService {
             if stop.is_engaged {
                 return Err(Denied::Stopped.into());
             }
-            workspace.resume_flow(by, run_id, stop.epoch, request_key)
-        })
+            let flow = flow_of(workspace, run_id)?;
+            if !flow.awaits_a_stage() {
+                return workspace.resume_flow(by, run_id, None, stop.epoch, request_key).map(Ok);
+            }
+            match stage_after(workspace, &flow)? {
+                Ok(Some(stage)) => {
+                    workspace.resume_flow(by, run_id, Some(stage), stop.epoch, request_key).map(Ok)
+                }
+                Ok(None) => {
+                    workspace.cannot_follow(run_id, NOTHING_LEFT, by.now_ms)?;
+                    Ok(Ok(run_id.to_owned()))
+                }
+                Err(error) => Ok(Err(error)),
+            }
+        })?
+        .map_err(Into::into)
     }
 
     fn submit(
@@ -290,6 +308,12 @@ impl AppService {
             self.must_run()?;
             workspace.ask_approval(by, run_id)
         })?;
+        self.keep_in_sight(&ask);
+        Ok(ask)
+    }
+
+    /// Mulai mengingat letak target pertanyaan ini.
+    pub(crate) fn keep_in_sight(&self, ask: &Ask) {
         let step = ask.ordinal.and_then(|ordinal| ask.plan.step(ordinal));
         *self.asked() = step.filter(|step| !matches!(step.action, Action::Launch)).map(|step| Asked {
             ask_id: ask.id.clone(),
@@ -297,7 +321,6 @@ impl AppService {
             sight: Sighting::Waiting,
         });
         self.wake_flow.notify_one();
-        Ok(ask)
     }
 
     /// Menyimpan jawaban atas yang tampil di `ask`. Bukti kehadiran harus untuk objek yang disebut `ask.proof`.
@@ -345,6 +368,74 @@ impl AppService {
     }
 }
 
+// Rencana bertahap
+
+impl AppService {
+    /// Mengajukan tahap berikutnya dari semua run yang sudah selesai membaca. Yang dibuat hanya usulan, dan tiap
+    /// tahap meminta persetujuannya sendiri. Yang tidak pasti dicatat alasannya dan tidak ditebak.
+    pub(crate) fn propose_stages(&self, workspace: &Workspace, now_ms: i64) -> Result<(), StoreError> {
+        for run_id in workspace.due_stages()? {
+            let flow = flow_of(workspace, &run_id)?;
+            // Orang yang menghentikan otomasi tidak menunggu usulan baru. Ia bisa memintanya sendiri nanti.
+            if self.is_called_off() {
+                workspace.cannot_follow(&run_id, Denied::Stopped.as_str(), now_ms)?;
+                continue;
+            }
+            let epoch = self.automation_stop().epoch;
+            let code = match stage_after(workspace, &flow) {
+                Ok(Ok(Some(stage))) => match workspace.follow_flow(&run_id, &stage, epoch, now_ms) {
+                    Ok(_) => continue,
+                    Err(StoreError::Denied(denied)) => denied.as_str(),
+                    Err(error) => return Err(error),
+                },
+                Ok(Ok(None)) => NOTHING_LEFT,
+                Ok(Err(FlowError::Stuck(stuck))) => stuck.as_str(),
+                Ok(Err(FlowError::UnknownTarget)) => Denied::TargetDisabled.as_str(),
+                Ok(Err(_)) => Stuck::WrongKind.as_str(),
+                Err(StoreError::Denied(denied)) => denied.as_str(),
+                Err(error) => return Err(error),
+            };
+            workspace.cannot_follow(&run_id, code, now_ms)?;
+        }
+        Ok(())
+    }
+
+    /// Membuat tugas laporan untuk semua run yang selesai membaca. Dengan model lokal tugasnya langsung dikerjakan.
+    /// Tanpa itu tugasnya siap, dan menunggu orang menyetujui pengirimannya ke cloud. Yang gagal ditulis dicoba lagi
+    /// saat ruang kerjanya dibuka atau langkah berikutnya selesai.
+    pub(crate) fn write_reports(&self, workspace: &Workspace, now_ms: i64) {
+        for due in workspace.due_reports(now_ms).unwrap_or_default() {
+            let Ok(definition) = Definition::read(&due.definition) else { continue };
+            let Some(Report { instructions, agent_id }) = definition.report else { continue };
+            let chosen = self.on_device(workspace, ExecutionKind::Model, None, now_ms).ok().flatten();
+            let how = chosen.as_ref().map(OnDevice::how);
+            if workspace.create_report(&due, (&instructions, &agent_id), how.as_ref(), now_ms).is_err() {
+                self.journal.failure(now_ms, "report.unsaved", "STORAGE_UNAVAILABLE");
+            }
+            self.wake.notify_one();
+        }
+    }
+}
+
+/// Rencana sesudah `flow`, dari yang dibaca di tahap-tahap sebelumnya. `None` bila semua sisanya dilewati.
+fn stage_after(workspace: &Workspace, flow: &Flow) -> Result<Result<Option<Plan>, FlowError>, StoreError> {
+    let workflow = active(workspace, |workflow| workflow.id == flow.workflow_id)?;
+    let version = workflow.active.filter(|version| version.id == flow.plan.version_id);
+    let version = version.ok_or(Denied::PlanChanged)?;
+    let definition = match Definition::read(&version.definition) {
+        Ok(definition) => definition,
+        Err(error) => return Ok(Err(error)),
+    };
+    let seen: Vec<_> = workspace
+        .read_texts(&flow.id)?
+        .into_iter()
+        .map(|ReadText { number, text, is_cut }| SeenText { number, text, is_cut })
+        .collect();
+    let answers = flow.plan.part.as_ref().map_or(&[][..], |part| &part.answers);
+    let from = flow.plan.number(flow.plan.steps.len()) + 1;
+    Ok(definition.stage(&version.id, &targets_of(workspace)?, answers, &seen, from))
+}
+
 // Penghentian
 
 impl AppService {
@@ -378,7 +469,7 @@ impl AppService {
     }
 
     /// Apakah orang yang menghentikan otomasinya. Yang tidak bisa dibaca dianggap begitu.
-    pub(crate) fn is_called_off(&self) -> bool {
+    pub fn is_called_off(&self) -> bool {
         self.registry().automation_call().map_or(true, |(is_called, _)| is_called)
     }
 
@@ -528,6 +619,9 @@ impl AppService {
                 },
             }
         };
+        if let Outcome::NotDone(error) = outcome {
+            self.note_unreadable(error);
+        }
         let was_stopped = self.automation_stop().is_engaged;
         self.unsettled().push(Unsettled { workspace_id, step_id, outcome, was_stopped });
         if !self.settle_steps() {
@@ -550,6 +644,9 @@ impl AppService {
             let settled = self.within(&ended.workspace_id, |open, now_ms| {
                 is_open = true;
                 let settled = open.workspace.settle_step(&ended.step_id, ended.end(), now_ms);
+                // Yang gagal ditulis dicoba lagi saat ruang kerjanya dibuka, atau diminta orangnya.
+                let _ = self.propose_stages(&open.workspace, now_ms);
+                self.write_reports(&open.workspace, now_ms);
                 let _ = self.refresh(open);
                 settled
             });
@@ -648,6 +745,7 @@ impl AppService {
         let is_only_looking = matches!(action, Action::ScreenRead { .. });
         (action.is_on_screen() && !self.has_screen_permission())
             || (!is_only_looking && !self.has_automation_permission())
+            || (!is_only_looking && action.is_on_screen() && !self.readiness().input)
     }
 
     /// Menjalankan dua belas gerbang dengan catatan yang dibaca ulang. Penolakan mengakhiri run-nya.
@@ -739,7 +837,7 @@ impl Live for Room<'_> {
     }
 }
 
-fn unseen(error: BridgeError) -> Denied {
+pub(crate) fn unseen(error: BridgeError) -> Denied {
     match error {
         BridgeError::PermissionMissing => Denied::PermissionMissing,
         BridgeError::ScreenPermissionMissing => Denied::ScreenPermissionMissing,
@@ -780,7 +878,7 @@ pub(crate) fn grant_of(workspace: &Workspace, id: &str) -> Result<AppGrant, Stor
     workspace.targets()?.into_iter().find(|target| target.id == id).ok_or(StoreError::Missing)
 }
 
-fn flow_of(workspace: &Workspace, id: &str) -> Result<cosmus_storage_sqlite::Flow, StoreError> {
+fn flow_of(workspace: &Workspace, id: &str) -> Result<Flow, StoreError> {
     workspace.flow(id)?.ok_or(StoreError::Missing)
 }
 
@@ -802,10 +900,15 @@ pub(crate) fn plan_of(
         Err(error) => return Ok(Err(error)),
     };
     let Some(values) = values(&definition) else { return Err(StoreError::VersionConflict) };
-    let targets: Vec<_> = workspace
-        .targets()?
-        .into_iter()
-        .map(|grant| Target { id: grant.id, name: grant.name, app: grant.app, grant_version: grant.version })
-        .collect();
-    Ok(definition.plan(&version.id, &targets, &values))
+    Ok(definition.plan(&version.id, &targets_of(workspace)?, &values))
+}
+
+fn targets_of(workspace: &Workspace) -> Result<Vec<Target>, StoreError> {
+    let target = |grant: AppGrant| Target {
+        id: grant.id,
+        name: grant.name,
+        app: grant.app,
+        grant_version: grant.version,
+    };
+    Ok(workspace.targets()?.into_iter().map(target).collect())
 }

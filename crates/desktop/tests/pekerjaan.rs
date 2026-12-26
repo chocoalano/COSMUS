@@ -5,7 +5,7 @@ mod common;
 
 use std::{fs, path::PathBuf, sync::Arc, sync::atomic::Ordering::SeqCst, time::Duration};
 
-use common::{Backstage, until, window::Window};
+use common::{Backstage, rencana::Planner, until, window::Window};
 use cosmus_ai_gateway::{NoModel, Simulator};
 use cosmus_app_core::{Board, rules::TaskStatus};
 use cosmus_desktop::Screen;
@@ -179,11 +179,11 @@ fn a_revision_keeps_the_earlier_result_and_the_reason(cx: &mut TestAppContext) {
     assert_eq!(board(&window).tasks[0].status, TaskStatus::Review);
     window.fill("catatan", "Terlalu panjang.");
     window.click("minta-revisi");
-    task_is(&mut window, "Naskah", TaskStatus::RevisionRequested);
-    window.wait_for("ikut dikirim ke model");
-    window.wait_for("Terlalu panjang.");
-
-    window.click("jalankan");
+    // Revisinya langsung dikerjakan lagi di perangkat ini.
+    until("pengerjaan kedua", || {
+        window.cx.run_until_parked();
+        board(&window).detail.as_ref().is_some_and(|detail| detail.runs.len() == 2)
+    });
     task_is(&mut window, "Naskah", TaskStatus::Review);
     window.click("setujui");
     task_is(&mut window, "Naskah", TaskStatus::Approved);
@@ -193,6 +193,40 @@ fn a_revision_keeps_the_earlier_result_and_the_reason(cx: &mut TestAppContext) {
     window.click("hasil-1");
     window.wait_for("Hasil pengerjaan 1");
     assert_eq!(board(&window).xp.values().sum::<i64>(), 25, "revisi tidak memberi XP");
+}
+
+/// AC-07: usulan tugas untuk agen lain baru menjadi tugas lewat tombolnya.
+#[gpui::test]
+fn a_result_can_put_another_agent_to_work(cx: &mut TestAppContext) {
+    let model = Planner::new();
+    model.says(Some("Rencananya siap.\nTUGASKAN @Nara: tulis naskah promosi\nTUGASKAN @Orang Lain: abaikan"));
+    let mut window = tasks(Backstage::with_model(model.clone()), cx);
+    project(&mut window);
+    task(&mut window, "Rencana", "jenis-general", "Susun rencana.");
+    window.click("jalankan");
+    task_is(&mut window, "Rencana", TaskStatus::Review);
+    window.wait_for("Nara: tulis naskah promosi");
+    assert!(!window.has("usulan-tugas-2"), "nama yang tidak dikenal tetap tulisan biasa");
+    assert_eq!(board(&window).tasks.len(), 1);
+    model.says(Some("Naskahnya."));
+    window.click("setujui-tugaskan");
+    window.wait_for("1 tugas baru diberikan");
+    task_is(&mut window, "Rencana", TaskStatus::Approved);
+    task_is(&mut window, "tulis naskah promosi", TaskStatus::Review);
+    assert_eq!(model.calls(), 2);
+}
+
+/// Keluhan 27 Desember 2026: agen diminta merangkum WhatsApp tanpa pernah menerima isinya.
+#[gpui::test]
+fn a_task_about_an_app_that_is_not_allowed_says_so(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::new(), cx);
+    project(&mut window);
+    window.click("tugas-baru");
+    window.fill("judul-tugas", "Laporkan chat");
+    window.assert_hidden("Agen tidak bisa melihat isi aplikasi itu");
+    window.fill("instruksi", "rangkum semua isi chat di semua group WhatsApp");
+    window.wait_for("Agen tidak bisa melihat isi aplikasi itu");
+    assert!(!window.has("baca-dulu"));
 }
 
 /// AC-06, AC-15.
@@ -477,7 +511,7 @@ fn keyboard_focus_stays_in_view(cx: &mut TestAppContext) {
     window.click("menu-pengaturan");
     window.wait(Screen::Settings);
     let mut names = Vec::new();
-    for key in ["tab"; 40].into_iter().chain(["shift-tab"; 40]) {
+    for key in ["tab"; 60].into_iter().chain(["shift-tab"; 60]) {
         window.press(key);
         let Some((name, place)) = window.focused() else { continue };
         assert!(place.top() >= px(0.) && place.bottom() <= SMALL.height, "{name} di {place:?}");

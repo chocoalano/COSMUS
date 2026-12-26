@@ -216,6 +216,12 @@ impl TextField {
         Self { rows, ..self }
     }
 
+    /// Isi awal, sebelum kolomnya pernah tampil.
+    pub fn holding(mut self, text: &str) -> Self {
+        self.content.push_str(text);
+        self
+    }
+
     pub fn text(&self) -> &str {
         &self.content
     }

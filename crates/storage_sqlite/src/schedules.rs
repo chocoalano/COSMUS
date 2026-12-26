@@ -431,7 +431,7 @@ impl Workspace {
     }
 
     /// Tidak menunggu orang, sehingga isinya tidak pernah boleh keluar dari perangkat.
-    fn start_by_itself(
+    pub(crate) fn start_by_itself(
         &self,
         tx: &Connection,
         by: &Actor<'_>,

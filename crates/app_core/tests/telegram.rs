@@ -192,10 +192,8 @@ impl Room {
             }
         };
         let step = |action: &Action| StepDraft {
-            target_id: target_id.clone(),
-            action: action.clone(),
             ask: ask.map(Into::into),
-            wait_s: None,
+            ..StepDraft::new(target_id.clone(), action.clone())
         };
         let project = self.desk.board().projects[0].id.clone();
         let id = app.create_workflow(&project, title, &new_id()).unwrap();
@@ -624,8 +622,11 @@ async fn a_locked_app_reports_but_takes_no_orders() {
     room.app().lock();
     assert!(room.ask("/status").await.contains("terkunci"));
     assert!(!room.ask("/tasks").await.contains("- Tugas"), "judul tidak keluar selama terkunci");
-    for text in [&format!("/run {slug}"), "/approvals", &format!("/cancel {}", &flow.id[flow.id.len() - 8..])]
-    {
+    let waiting = room.ask("/approvals").await;
+    assert!(waiting.contains("1 run menunggu persetujuan") && waiting.contains("terkunci"), "{waiting}");
+    let code = &flow.id[flow.id.len() - 8..];
+    assert!(!waiting.contains(code) && !waiting.contains("Baca laporan"), "hanya jumlahnya: {waiting}");
+    for text in [&format!("/run {slug}"), &format!("/cancel {code}")] {
         assert!(room.ask(text).await.contains("sedang terkunci"), "{text}");
     }
     assert!(room.press(&approve).await.contains("sedang terkunci"));
@@ -722,6 +723,45 @@ async fn automatic_reports_wait_for_the_owner_and_carry_only_metadata() {
     pass(&room.desk.device, 60_000);
     room.nothing_new().await;
     assert_eq!(room.count("model_calls"), 0);
+}
+
+/// Orangnya sedang pergi, jadi justru saat terkunci kabarnya diperlukan. Isinya tetap hanya sumber dan kategori.
+#[tokio::test]
+async fn a_locked_app_still_says_that_a_run_finished_or_needs_someone() {
+    let room = Room::paired().await;
+    let slug = room.workflow("Baca rahasia direksi", &[read()], None).await;
+    let source = SourceKey::Cosmus;
+    room.app().configure_source(source, true, &SourcePolicy::of(source)).unwrap();
+    room.reports(ReportPolicy { automatic: true, titles: true, daily_hour: None });
+    let filter = RuleFilter { categories: source.categories().to_vec(), hours: Hours::Any };
+    let draft = RuleDraft {
+        source,
+        title: "Kabari saya",
+        filter: &filter,
+        action: &RuleAction::Report,
+        cooldown_ms: 0,
+    };
+    let rule = room.app().save_rule(None, &draft, &new_id()).unwrap();
+    room.app().enable_rule(&rule, 1, true).unwrap();
+    room.ask(&format!("/run {slug}")).await;
+    room.sent(3).await;
+
+    let run = room.flows()[0].id.clone();
+    room.app().lock();
+    let before = room.telegram.texts(OWNER).len();
+    room.desk
+        .storage()
+        .connection()
+        .execute(
+            "INSERT INTO event_journal (subject_type, subject_id, event_type, payload_json, created_at_ms) \
+             VALUES ('flow', ?1, 'flow.end', '{\"status\":\"succeeded\"}', ?2)",
+            (&run, room.now()),
+        )
+        .unwrap();
+    let texts = room.sent(before + 1).await;
+    assert!(texts[before].starts_with("Ada run yang selesai"), "{texts:?}");
+    assert!(room.desk.device.app.status().unwrap().lock.is_some());
+    assert!(!format!("{:?}", room.telegram.book().sent).contains("rahasia"));
 }
 
 #[tokio::test]

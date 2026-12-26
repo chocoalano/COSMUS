@@ -20,7 +20,8 @@ pub use gates::{
     Spot, StartedStep, StepScope, Stop, authorize,
 };
 pub use plan::{
-    Action, App, Control, ControlKind, Expect, Mark, Part, Place, Plan, PlanError, Signer, Step, Target,
+    Action, App, Control, ControlKind, Expect, Mark, Pane, Part, Place, Plan, PlanError, Signer, Step, Taken,
+    Target, Way,
 };
 pub use relay::{RelayGates, RelayPermit, RelayScope, authorize_relay};
 pub use risk::{Around, Frame, is_prohibited, judge_press, looks_same, needs_window, plain};

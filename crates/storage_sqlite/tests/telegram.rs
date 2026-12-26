@@ -15,7 +15,8 @@ use cosmus_domain::{
     work::{TaskStatus, Template},
 };
 use cosmus_storage_sqlite::{
-    Actor, BotLink, Button, Handled, NewProof, ReportPolicy, SendEnd, StoreError, Verdict, Workspace,
+    Actor, BotLink, Button, Does, Handled, NewProof, Outgoing, ReportPolicy, SendEnd, StoreError, Verdict,
+    Workspace,
 };
 use cosmus_telegram_bridge::{Bot, Counts, Report, Sender, Why, reference};
 
@@ -62,7 +63,7 @@ impl Room {
         let plan = Plan {
             version_id: version,
             definition_digest: Digest::of_text(r#"{"schema":1}"#).to_string(),
-            steps: vec![Step { target, action, wait_s: None }],
+            steps: vec![Step { target, action, wait_s: None, taken: None }],
             part: None,
         };
         Self { studio, plan }
@@ -112,7 +113,7 @@ impl Room {
     fn drain(&self, after: i64) -> Vec<Report> {
         let mut sent = Vec::new();
         while let Some(message) = self.ws().next_message(T0 + after).unwrap() {
-            self.ws().dispatch_message(&message.id, &[], T0 + after).unwrap();
+            self.ws().dispatch_message(&message, &[], T0 + after).unwrap();
             self.ws().settle_message(&message.id, SendEnd::Sent { message_id: 9 }, T0 + after).unwrap();
             sent.push(message.report);
         }
@@ -148,10 +149,18 @@ impl Room {
         let (yes, no) = (new_id(), new_id());
         let message = self.ws().next_message(T0 + after).unwrap().unwrap();
         assert!(message.report.approval().is_some());
-        let buttons = [Button { data: &yes, approves: true }, Button { data: &no, approves: false }];
-        self.ws().dispatch_message(&message.id, &buttons, T0 + after).unwrap();
+        let buttons = [Button { data: &yes, does: Does::Approve }, Button { data: &no, does: Does::Reject }];
+        self.ws().dispatch_message(&message, &buttons, T0 + after).unwrap();
         self.ws().settle_message(&message.id, SendEnd::Sent { message_id: 1 }, T0 + after).unwrap();
         (yes, no)
+    }
+
+    /// Mengirim pesan yang hanya diketahui ID-nya, dengan teks yang sama seperti di antrean.
+    fn dispatch(&self, id: &str, buttons: &[Button<'_>], now_ms: i64) -> Result<(), StoreError> {
+        let report = self.ws().messages(50).unwrap().into_iter().find(|found| found.id == id).unwrap().report;
+        let text = report.text();
+        let message = Outgoing { id: id.into(), chat_id: CHAT, report, attempts: 0, text, keys: Vec::new() };
+        self.ws().dispatch_message(&message, buttons, now_ms)
     }
 
     fn state(&self, run: &str) -> FlowStatus {
@@ -284,7 +293,7 @@ fn a_blocked_bot_stops_until_someone_starts_it_again() {
     let blocked = room.bot();
     assert_eq!((blocked.state, blocked.blocked), (ConnectionState::Blocked, Some(BlockReason::Conflict)));
     assert_eq!(room.ws().next_message(T0 + 4).unwrap(), None);
-    assert!(room.ws().dispatch_message(&queued, &[], T0 + 4).is_err());
+    assert!(room.dispatch(&queued, &[], T0 + 4).is_err());
     assert!(room.request(1, 4).is_err());
     assert!(room.ws().pair_chat(&room.at(4), &link.id, &person(CHAT + 1), &HERE).is_err());
 
@@ -313,7 +322,7 @@ fn a_member_who_loses_the_role_also_loses_the_chat() {
         ));
         assert!(!room.bot().chat.unwrap().is_entitled, "{change}");
         assert_eq!(room.ws().next_message(T0 + 4).unwrap(), None);
-        assert!(room.ws().dispatch_message(&queued, &[], T0 + 4).is_err());
+        assert!(room.dispatch(&queued, &[], T0 + 4).is_err());
         assert!(room.handle(9, &[Report::Help], 4).is_err());
         assert!(room.request(2, 4).is_err());
         assert!(room.ws().ask_in_chat(&room.at(4), &run).is_err());
@@ -364,11 +373,8 @@ fn a_message_is_sent_once_and_an_unknown_result_waits_for_a_person() {
     let id = room.queue_test(2);
     let message = room.ws().next_message(T0 + 2).unwrap().unwrap();
     assert_eq!((message.id.as_str(), message.chat_id, &message.report), (id.as_str(), CHAT, &Report::Test));
-    room.ws().dispatch_message(&id, &[], T0 + 2).unwrap();
-    assert!(
-        room.ws().dispatch_message(&id, &[], T0 + 2).is_err(),
-        "pesan yang sedang dikirim tidak dikirim lagi"
-    );
+    room.dispatch(&id, &[], T0 + 2).unwrap();
+    assert!(room.dispatch(&id, &[], T0 + 2).is_err(), "pesan yang sedang dikirim tidak dikirim lagi");
     assert_eq!(room.ws().next_message(T0 + 3).unwrap(), None);
     room.ws().settle_message(&id, SendEnd::Unknown, T0 + 3).unwrap();
     assert_eq!(room.ws().next_message(T0 + MINUTE).unwrap(), None);
@@ -392,7 +398,7 @@ fn a_message_that_surely_did_not_leave_is_tried_again_a_few_times() {
             room.ws().next_message(now).unwrap().unwrap().attempts,
             u32::try_from(attempt).unwrap() - 1
         );
-        room.ws().dispatch_message(&id, &[], now).unwrap();
+        room.dispatch(&id, &[], now).unwrap();
         room.ws().settle_message(&id, SendEnd::Later { at_ms: now + 1_000 }, now).unwrap();
     }
     assert_eq!(room.status_of(&id), Delivery::Failed);
@@ -402,7 +408,7 @@ fn a_message_that_surely_did_not_leave_is_tried_again_a_few_times() {
 fn an_old_message_or_one_cut_off_midway_never_leaves() {
     let mut room = Room::paired();
     let (old, cut) = (room.queue_test(2), room.queue_test(3));
-    room.ws().dispatch_message(&cut, &[], T0 + 3).unwrap();
+    room.dispatch(&cut, &[], T0 + 3).unwrap();
     room.studio.reopen();
     assert_eq!(room.ws().recover_messages(T0 + 4).unwrap(), 1);
     assert_eq!(room.status_of(&cut), Delivery::Unknown);
@@ -607,16 +613,18 @@ fn a_question_is_not_sent_or_repeated_once_it_is_answered() {
     let run = room.request(2, 6).unwrap();
     room.ws().ask_in_chat(&room.at(6), &run).unwrap();
     let message = room.ws().next_message(T0 + 6).unwrap().unwrap();
-    assert!(room.ws().dispatch_message(&message.id, &[], T0 + 6).is_err(), "pertanyaan tanpa tombol");
-    let data = new_id();
-    let buttons = [Button { data: &data, approves: true }];
-    room.ws().dispatch_message(&message.id, &buttons, T0 + 6).unwrap();
-    assert!(room.text("SELECT group_concat(opaque_id_digest) FROM telegram_callback_grants").len() == 64);
+    assert!(room.ws().dispatch_message(&message, &[], T0 + 6).is_err(), "pertanyaan tanpa tombol");
+    let (data, no) = (new_id(), new_id());
+    let half = [Button { data: &data, does: Does::Approve }];
+    assert!(room.ws().dispatch_message(&message, &half, T0 + 6).is_err(), "tanpa tombol tolak");
+    let buttons = [half[0], Button { data: &no, does: Does::Reject }];
+    room.ws().dispatch_message(&message, &buttons, T0 + 6).unwrap();
+    assert!(room.text("SELECT max(opaque_id_digest) FROM telegram_callback_grants").len() == 64);
     assert_eq!(room.studio.count(&format!("telegram_callback_grants WHERE opaque_id_digest = '{data}'")), 0);
     room.ws().settle_message(&message.id, SendEnd::Unknown, T0 + 7).unwrap();
     assert!(matches!(room.ws().resend_message(&room.at(8), &message.id), Err(StoreError::InvalidState)));
     let plain = room.queue_test(9);
-    assert!(room.ws().dispatch_message(&plain, &buttons, T0 + 9).is_err(), "tombol di pesan biasa");
+    assert!(room.dispatch(&plain, &buttons, T0 + 9).is_err(), "tombol di pesan biasa");
 }
 
 // Isi laporan
@@ -643,4 +651,26 @@ fn the_counts_are_read_from_the_work_that_exists() {
     let version = studio.seen(&open).version;
     room.ws().archive_task(&room.at(50), &open, version, &[]).unwrap();
     assert_eq!(room.ws().open_tasks(10).unwrap().len(), 1);
+}
+
+/// Ringkasan menyebut run yang selesai, yang gagal, dan yang harus dipastikan. Yang tertahan karena kunci bukan
+/// kegagalan, dan yang lebih lama dari sehari tidak ikut.
+#[test]
+fn the_counts_say_how_yesterdays_runs_ended() {
+    let room = Room::paired();
+    let ended = |status: &str, code: Option<&str>, at: i64| {
+        let run = room.request(at, 30).unwrap();
+        let sql = "UPDATE workflow_runs SET status = ?2, error_code = ?3, finished_at_ms = ?4 WHERE id = ?1";
+        room.ws().connection().execute(sql, (&run, status, code, T0 + at)).unwrap();
+    };
+    ended("succeeded", None, 40);
+    ended("succeeded", None, 41);
+    ended("failed", Some("app_gone"), 42);
+    ended("blocked", Some("paused"), 43);
+    ended("blocked", Some("stopped"), 44);
+    ended("needs_confirmation", None, 45);
+    let counts = room.ws().report_counts(T0 + 50).unwrap();
+    assert_eq!((counts.finished_runs, counts.failed_runs, counts.unsure_runs), (2, 1, 1));
+    let later = room.ws().report_counts(T0 + 50 + DAY).unwrap();
+    assert_eq!((later.finished_runs, later.failed_runs, later.unsure_runs), (0, 0, 1));
 }

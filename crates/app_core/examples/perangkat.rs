@@ -120,7 +120,7 @@ async fn main() {
                 *last = now;
             }
         };
-        watched.watch(|| false, on_change).await;
+        watched.watch(cosmus_app_core::DeviceState::default, on_change).await;
     });
 
     let (send, mut lines) = mpsc::unbounded_channel();

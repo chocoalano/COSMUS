@@ -4,8 +4,12 @@
 use std::sync::Arc;
 
 use cosmus_app_core::{
-    Action, AppError, AppService, Board, Control, Definition, Expect, Look as Seen, Mark, Side, StepDraft,
-    automation::{ActionKey, LABEL_CHARS, STEPS_PER_RUN, TYPED_CHARS, VALUE_CHARS},
+    Action, AppError, AppService, Board, Control, Definition, Expect, FlowReport, Look as Seen, Mark, Pane,
+    Side, StepDraft, Way,
+    automation::{
+        ActionKey, LABEL_CHARS, SCROLL_PAGES, STEPS_PER_RUN, TOUR_NAMES, TOUR_PAGES, TYPED_CHARS, VALUE_CHARS,
+    },
+    rules::NOTE_CHARS,
     spelled,
 };
 use gpui::{Context, Div, Entity, Role, Window, div, prelude::*, px};
@@ -20,6 +24,9 @@ use crate::{
     widgets::{self, Control as Pressable, Look, button, chip, group, line, muted, notice, panel},
 };
 
+/// Isi percakapan biasanya di sebelah kanan, dan yang lebih lama ada di atasnya.
+const GLIDE: (Pane, Way, u8) = (Pane::Right, Way::Up, 5);
+
 pub(crate) struct Builder {
     workflow_id: String,
     version: i64,
@@ -31,6 +38,10 @@ pub(crate) struct Builder {
     control: Option<Control>,
     mark: Option<Mark>,
     side: Side,
+    /// Bagian jendela yang digulir, arahnya, dan berapa layar yang dibaca.
+    glide: (Pane, Way, u8),
+    /// Percakapan yang dipilih dari yang terlihat. Yang diketik di `names` ditambahkan.
+    talks: Vec<String>,
     /// Kontrol yang menjadi tanda bahwa tombolnya berhasil.
     sign: Option<Control>,
     is_asked: bool,
@@ -40,10 +51,27 @@ pub(crate) struct Builder {
     sign_text: Entity<TextField>,
     typed: Entity<TextField>,
     sign_on_screen: Entity<TextField>,
+    names: Entity<TextField>,
+    /// Yang diminta dari agen sesudah semua langkahnya selesai membaca. Kosong berarti tanpa laporan.
+    report: Entity<TextField>,
+    reporter: Option<String>,
 }
 
 impl Builder {
-    pub fn new(workflow_id: String, version: i64, steps: Vec<StepDraft>, cx: &mut Context<Shell>) -> Self {
+    /// `reporter` dipakai bila definisinya belum memilih agen untuk laporannya.
+    pub fn new(
+        workflow_id: String,
+        version: i64,
+        definition: Option<Definition>,
+        reporter: Option<String>,
+        cx: &mut Context<Shell>,
+    ) -> Self {
+        let (steps, report) =
+            definition.map(|definition| (definition.steps, definition.report)).unwrap_or_default();
+        let (asked, reporter) = match report {
+            Some(FlowReport { instructions, agent_id }) => (instructions, Some(agent_id)),
+            None => (String::new(), reporter),
+        };
         let mut field = |id, kind, label, rows, chars| {
             cx.new(|cx| TextField::new(id, kind, label, label, chars, cx).rows(rows))
         };
@@ -57,6 +85,8 @@ impl Builder {
             control: None,
             mark: None,
             side: Side::On,
+            glide: GLIDE,
+            talks: Vec::new(),
             sign: None,
             is_asked: false,
             value: field("isi-langkah", Kind::Lines, "Nilai yang ditulis", 4, VALUE_CHARS),
@@ -71,7 +101,35 @@ impl Builder {
                 1,
                 LABEL_CHARS,
             ),
+            names: field(
+                "nama-percakapan",
+                Kind::Lines,
+                "Nama percakapan lain, satu di tiap baris",
+                3,
+                TOUR_NAMES * LABEL_CHARS,
+            ),
+            report: cx.new(|cx| {
+                let label = "Laporan yang diminta dari agen, boleh kosong";
+                TextField::new("laporan-diminta", Kind::Lines, label, label, NOTE_CHARS, cx)
+                    .rows(3)
+                    .holding(&asked)
+            }),
+            reporter,
         }
+    }
+
+    fn reads(&self) -> bool {
+        self.steps.iter().any(|step| step.action.is_reading())
+    }
+
+    fn definition(&self, cx: &gpui::App) -> Result<Definition, Notice> {
+        let instructions = self.report.read(cx).text().trim().to_owned();
+        let report = match &self.reporter {
+            _ if instructions.is_empty() || !self.reads() => None,
+            Some(agent_id) => Some(FlowReport { instructions, agent_id: agent_id.clone() }),
+            None => return Err(Notice::new(Tone::Attention, "Pilih agen yang menulis laporannya.")),
+        };
+        Ok(Definition::new(self.steps.clone()).reporting(report))
     }
 
     /// Kontrol yang bisa dipakai aksi yang dipilih. Yang tidak cocok tidak ditawarkan.
@@ -96,7 +154,8 @@ impl Builder {
 
     fn forget_choices(&mut self) {
         (self.control, self.mark, self.sign) = (None, None, None);
-        (self.side, self.is_asked) = (Side::On, false);
+        (self.side, self.is_asked, self.glide) = (Side::On, false, GLIDE);
+        self.talks.clear();
     }
 
     /// Langkah dari isian sekarang.
@@ -114,6 +173,17 @@ impl Builder {
             ActionKey::Launch => Action::Launch,
             ActionKey::Focus => Action::Focus { window: filled(&self.window) },
             ActionKey::ScreenRead => Action::ScreenRead { window: filled(&self.window) },
+            ActionKey::ScreenScroll => {
+                let (pane, way, pages) = self.glide;
+                Action::ScreenScroll { window: filled(&self.window), pane, way, pages }
+            }
+            ActionKey::ScreenTour => {
+                let typed = read(&self.names);
+                let typed = typed.lines().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
+                let names = self.talks.iter().cloned().chain(typed).collect();
+                let (_, way, pages) = self.glide;
+                Action::ScreenTour { window: filled(&self.window), names, way, pages }
+            }
             ActionKey::ScreenType => {
                 ask = self.is_asked.then(|| read(&self.question));
                 let value = if self.is_asked { String::new() } else { read(&self.typed) };
@@ -134,7 +204,7 @@ impl Builder {
             }
             ActionKey::RunModel => return Err(missing("Pilih aplikasi dan aksinya dulu.")),
         };
-        let step = StepDraft { target_id, action, ask, wait_s: None };
+        let step = StepDraft { ask, ..StepDraft::new(target_id, action) };
         let check = Definition::new(vec![step.clone()]).check();
         check.map(|()| step).map_err(|error| text::app_error(&AppError::Flow(error)))
     }
@@ -162,6 +232,9 @@ impl Shell {
             |builder| {
                 builder.action = Some(key);
                 builder.forget_choices();
+                if key == ActionKey::ScreenTour {
+                    builder.glide.2 = *TOUR_PAGES.end();
+                }
             },
             cx,
         );
@@ -204,6 +277,7 @@ impl Shell {
                     &builder.sign_text,
                     &builder.typed,
                     &builder.sign_on_screen,
+                    &builder.names,
                 ] {
                     field.update(cx, |field, cx| field.clear(window, cx));
                 }
@@ -226,7 +300,14 @@ impl Shell {
     fn save_steps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(builder) = self.builder() else { return };
         let (id, version) = (builder.workflow_id.clone(), builder.version);
-        let (definition, shown) = (Definition::new(builder.steps.clone()), id.clone());
+        let (definition, shown) = match builder.definition(cx) {
+            Ok(definition) => (definition, id.clone()),
+            Err(notice) => {
+                self.notice = Some(notice);
+                cx.notify();
+                return;
+            }
+        };
         let work = move |app: &AppService| app.save_workflow(&id, version, &definition);
         let then = |shell: &mut Self, _: String, window: &mut Window, cx: &mut Context<Self>| {
             shell.change_flows(|flows| flows.builder = None, cx);
@@ -289,6 +370,7 @@ impl Shell {
                 panel.child(notice("susun-bukti", &Notice::new(Tone::Attention, text)))
             })
             .child(self.step_form(builder, board, cx))
+            .when(builder.reads(), |panel| panel.child(self.report_form(builder, cx)))
             .child(
                 div()
                     .pt_4()
@@ -315,6 +397,40 @@ impl Shell {
                         }),
                     )),
             )
+    }
+
+    /// Muncul begitu ada langkah yang membaca, karena hanya itu bahannya.
+    fn report_form(&self, builder: &Builder, cx: &mut Context<Self>) -> Div {
+        let agents = self.opened().into_iter().flat_map(|opened| &opened.office.agents);
+        let agents = agents.filter(|agent| agent.is_active).enumerate().map(|(index, agent)| {
+            let id = agent.id.clone();
+            radio(
+                format!("pilih-pelapor-{index}"),
+                spelled(&agent.name).into_owned(),
+                builder.reporter.as_ref() == Some(&agent.id),
+                cx.listener(move |shell, _, _, cx| {
+                    let id = id.clone();
+                    shell.change_builder(|builder| builder.reporter = Some(id), cx);
+                }),
+            )
+        });
+        let agents: Vec<_> = agents.collect();
+        div()
+            .pt_4()
+            .border_t_1()
+            .border_color(theme::now().border)
+            .flex()
+            .flex_col()
+            .gap_3()
+            .max_w(px(560.))
+            .child(muted(
+                "laporan-bantuan",
+                "Sesudah semua langkahnya selesai, teks yang dibaca diberikan ke agen ini, dan laporannya masuk ke Tugas \
+                 untuk Anda tinjau. Model di perangkat ini langsung mengerjakannya. Model cloud menunggu persetujuan \
+                 Anda, karena isinya keluar dari perangkat.",
+            ))
+            .child(builder.report.clone())
+            .child(group("pilih-pelapor", "Agen").children(agents))
     }
 
     fn step_form(&self, builder: &Builder, board: &Board, cx: &mut Context<Self>) -> Div {
@@ -384,9 +500,11 @@ impl Shell {
                             aplikasinya harus punya tepat satu jendela.";
                 return Some(form.child(muted("baca-bantuan", help)).child(builder.window.clone()));
             }
+            ActionKey::ScreenScroll => return Some(glides(form, builder, cx)),
             key => key,
         };
-        let is_on_screen = matches!(key, ActionKey::ScreenType | ActionKey::ScreenPress);
+        let is_on_screen =
+            matches!(key, ActionKey::ScreenType | ActionKey::ScreenPress | ActionKey::ScreenTour);
         let inspect = button(
             "periksa-aplikasi",
             if builder.seen().is_some() { "Periksa lagi" } else { "Periksa aplikasi" },
@@ -403,7 +521,7 @@ impl Shell {
         };
         let form = form.child(muted("periksa-bantuan", help)).child(div().flex().child(inspect));
         let form = if is_on_screen {
-            form.child(marks(builder, cx))
+            form.child(marks(builder, key == ActionKey::ScreenTour, cx))
         } else {
             let controls: Vec<_> = builder.fitting().cloned().collect();
             let chosen = builder.control.as_ref();
@@ -412,6 +530,7 @@ impl Shell {
             }))
         };
         Some(match key {
+            ActionKey::ScreenTour => tours(form, builder, cx),
             ActionKey::SetText => asked_or(form, builder, &builder.value, cx),
             ActionKey::ScreenType => asked_or(form.child(sides(builder, cx)), builder, &builder.typed, cx),
             ActionKey::ScreenPress => {
@@ -459,7 +578,9 @@ fn asked_or(form: Div, builder: &Builder, value: &Entity<TextField>, cx: &mut Co
 }
 
 /// Tulisan dari aplikasi lain, dengan karakter tak terlihat yang dieja.
-fn marks(builder: &Builder, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+///
+/// Untuk membuka percakapan, yang dipilih bisa lebih dari satu.
+fn marks(builder: &Builder, is_tour: bool, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
     let seen = builder.seen().map(|seen| seen.marks.as_slice()).unwrap_or_default();
     let rows = seen.iter().enumerate().map(|(index, mark)| {
         let picked = mark.clone();
@@ -467,15 +588,27 @@ fn marks(builder: &Builder, cx: &mut Context<Shell>) -> impl IntoElement + use<>
         radio(
             format!("tulisan-{index}"),
             format!("{}{}", spelled(&mark.text), window.unwrap_or_default()),
-            builder.mark.as_ref() == Some(mark),
+            if is_tour { builder.talks.contains(&mark.text) } else { builder.mark.as_ref() == Some(mark) },
             cx.listener(move |shell, _, _, cx| {
                 let picked = picked.clone();
-                shell.change_builder(|builder| builder.mark = Some(picked), cx);
+                shell.change_builder(
+                    |builder| {
+                        if !is_tour {
+                            builder.mark = Some(picked);
+                        } else if builder.talks.contains(&picked.text) {
+                            builder.talks.retain(|name| *name != picked.text);
+                        } else {
+                            builder.talks.push(picked.text);
+                        }
+                    },
+                    cx,
+                );
             }),
         )
+        .when(is_tour, |row| row.role(Role::CheckBox))
     });
     let rows: Vec<_> = rows.collect();
-    group("tulisan", "Tulisan di layar").children(rows)
+    group("tulisan", if is_tour { "Percakapan yang dibuka" } else { "Tulisan di layar" }).children(rows)
 }
 
 fn sides(builder: &Builder, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
@@ -493,6 +626,73 @@ fn sides(builder: &Builder, cx: &mut Context<Shell>) -> impl IntoElement + use<>
         )
     });
     group("letak", "Letak kolomnya").children(rows)
+}
+
+fn tours(form: Div, builder: &Builder, cx: &mut Context<Shell>) -> Div {
+    let help = "Pilih percakapan dari daftar di atas, atau tulis namanya persis seperti di aplikasinya. Hanya nama itu \
+                yang diklik. Pesan yang tampil bisa tercatat sudah dibaca. Percakapan yang sedang terbuka tidak ada di \
+                daftar pilihan, jadi tulis namanya.";
+    form.child(muted("percakapan-bantuan", help))
+        .child(builder.names.clone())
+        .child(ways(builder, cx))
+        .child(counts(builder, TOUR_PAGES, "Paling banyak, tiap percakapan", cx))
+}
+
+fn glides(form: Div, builder: &Builder, cx: &mut Context<Shell>) -> Div {
+    let pane = builder.glide.0;
+    let panes = [("bagian-kiri", Pane::Left), ("bagian-tengah", Pane::Middle), ("bagian-kanan", Pane::Right)];
+    let panes = panes.map(|(id, choice)| {
+        radio(
+            id.into(),
+            text::pane(choice),
+            pane == choice,
+            cx.listener(move |shell, _, _, cx| {
+                shell.change_builder(|builder| builder.glide.0 = choice, cx);
+            }),
+        )
+    });
+    let help = "COSMUS menggulir jendela itu dan membaca tiap layarnya, lalu berhenti bila isinya habis. Tulisan yang \
+                tampil di dua layar hanya dicatat sekali. Aplikasi percakapan bisa menandai pesan yang tampil sebagai \
+                sudah dibaca. Tanpa judul, aplikasinya harus punya tepat satu jendela.";
+    form.child(muted("gulir-bantuan", help))
+        .child(builder.window.clone())
+        .child(group("bagian", "Bagian yang digulir").children(panes))
+        .child(ways(builder, cx))
+        .child(counts(builder, SCROLL_PAGES, "Paling banyak", cx))
+}
+
+fn ways(builder: &Builder, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+    let ways = [("arah-atas", Way::Up), ("arah-bawah", Way::Down)].map(|(id, choice)| {
+        radio(
+            id.into(),
+            text::way(choice),
+            builder.glide.1 == choice,
+            cx.listener(move |shell, _, _, cx| {
+                shell.change_builder(|builder| builder.glide.1 = choice, cx);
+            }),
+        )
+    });
+    group("arah", "Arah").children(ways)
+}
+
+fn counts(
+    builder: &Builder,
+    choices: std::ops::RangeInclusive<u8>,
+    label: &'static str,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement + use<> {
+    let counts = choices.map(|choice| {
+        radio(
+            format!("layar-{choice}"),
+            format!("{choice} layar"),
+            builder.glide.2 == choice,
+            cx.listener(move |shell, _, _, cx| {
+                shell.change_builder(|builder| builder.glide.2 = choice, cx);
+            }),
+        )
+    });
+    let counts: Vec<_> = counts.collect();
+    group("layar", label).children(counts)
 }
 
 fn choices(

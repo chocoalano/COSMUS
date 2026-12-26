@@ -16,6 +16,10 @@ pub struct DeviceSettings {
     pub unload_model_after_minutes: u8,
     /// Tetap menyala saat jendelanya ditutup, supaya Telegram tetap dilayani.
     pub keep_running: bool,
+    /// Pemberitahuan OS dan lencana Dock. Isinya hanya jumlah.
+    pub notifies: bool,
+    /// Suara peringatan OS bersama pemberitahuannya.
+    pub notify_sound: bool,
 }
 
 impl Default for DeviceSettings {
@@ -26,6 +30,8 @@ impl Default for DeviceSettings {
             theme: if cfg!(feature = "pilot") { Theme::Dark } else { Theme::System },
             unload_model_after_minutes: 5,
             keep_running: false,
+            notifies: true,
+            notify_sound: false,
         }
     }
 }
@@ -41,14 +47,16 @@ pub struct OfficePreferences {
 
 impl Registry {
     pub fn device_settings(&self) -> Result<DeviceSettings, StoreError> {
-        let sql =
-            "SELECT lock_after_minutes, theme, unload_model_after_minutes, keep_running FROM device_settings";
+        let sql = "SELECT lock_after_minutes, theme, unload_model_after_minutes, keep_running, notifies, \
+                   notify_sound FROM device_settings";
         let stored = self.conn.query_row(sql, [], |row| {
             Ok(DeviceSettings {
                 lock_after_minutes: row.get(0)?,
                 theme: Theme::parse(row.get_ref(1)?.as_str()?).unwrap_or_default(),
                 unload_model_after_minutes: row.get(2)?,
                 keep_running: row.get(3)?,
+                notifies: row.get(4)?,
+                notify_sound: row.get(5)?,
             })
         });
         Ok(stored.optional()?.unwrap_or_default())
@@ -61,8 +69,14 @@ impl Registry {
         settings: &DeviceSettings,
         now_ms: i64,
     ) -> Result<(), StoreError> {
-        let DeviceSettings { lock_after_minutes, theme, unload_model_after_minutes, keep_running } =
-            *settings;
+        let DeviceSettings {
+            lock_after_minutes,
+            theme,
+            unload_model_after_minutes,
+            keep_running,
+            notifies,
+            notify_sound,
+        } = *settings;
         if [lock_after_minutes, unload_model_after_minutes].iter().any(|minutes| !(1..=60).contains(minutes))
         {
             return Err(StoreError::InvalidSetting);
@@ -70,14 +84,17 @@ impl Registry {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
             "INSERT OR REPLACE INTO device_settings (slot, lock_after_minutes, theme, changed_by, updated_at_ms, \
-             unload_model_after_minutes, keep_running) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)",
+             unload_model_after_minutes, keep_running, notifies, notify_sound) \
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 lock_after_minutes,
                 theme.as_str(),
                 principal_id,
                 now_ms,
                 unload_model_after_minutes,
-                keep_running
+                keep_running,
+                notifies,
+                notify_sound
             ],
         )?;
         let details = json!({
@@ -85,6 +102,8 @@ impl Registry {
             "theme": theme.as_str(),
             "unload_model_after_minutes": unload_model_after_minutes,
             "keep_running": keep_running,
+            "notifies": notifies,
+            "notify_sound": notify_sound,
         });
         self.record(
             &tx,

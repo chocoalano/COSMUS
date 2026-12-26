@@ -370,7 +370,7 @@ fn a_shorter_lock_time_is_kept_and_explained(cx: &mut TestAppContext) {
     assert_eq!(window.back.app.device_settings().unwrap().lock_after_minutes, 5);
     window.back.pass(5 * MINUTE);
     window.wait(Screen::Locked);
-    window.wait_for("5 menit tanpa aktivitas");
+    window.wait_for("tidak dipakai selama 5 menit");
     window.click("buka-kunci");
     window.wait(Screen::Workspace);
 }

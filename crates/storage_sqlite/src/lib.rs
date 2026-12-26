@@ -6,6 +6,7 @@ mod anchor;
 mod audit;
 mod automation;
 mod backup;
+mod chat;
 mod cloud;
 mod connection;
 mod copies;
@@ -19,6 +20,7 @@ mod models;
 mod pilot;
 mod plans;
 mod removal;
+mod reports;
 mod schedules;
 mod settings;
 mod telegram;
@@ -46,16 +48,20 @@ pub use agents::{
 pub use anchor::{Continuity, Head};
 pub use audit::AuditEntry;
 pub use automation::{
-    AppGrant, Ask, Flow, FlowStep, Made, NewProof, StepEnd, Verdict, Workflow, WorkflowVersion,
+    AppGrant, Ask, AskedReport, Flow, FlowStep, Made, NOTHING_LEFT, NewProof, ReadText, StepEnd, Verdict,
+    Workflow, WorkflowVersion,
 };
 pub use backup::{BackupState, Restored, StagedBackup, is_strong};
+pub use chat::{Does, FoundTask};
 pub use cloud::{CloudModel, EgressRefusal, NewConnection};
 pub use connection::prepare_dir;
 pub use copies::{CopyKind, LocalCopy, local_copies, prune_copies};
 pub use documents::{Document, Hit, NewDocument, Version};
 pub use events::Outcome;
 pub use history::{Activity, ActivityFilter, ActivityKind, ActivityPage, Pulse, Subject};
-pub use inbox::{Notification, NotificationSource, Place, Received, Rule, RuleAction, RuleDraft, RuleMatch};
+pub use inbox::{
+    News, Notification, NotificationSource, Place, Received, Rule, RuleAction, RuleDraft, RuleMatch, Waiting,
+};
 pub use ledger::{Call, CallEnd, Ledger, LedgerEntry, LedgerFilter, Recorded, Usage};
 pub use models::{
     InstalledModel, LoadCheck, NewModel, NewTransfer, Origin, Transfer, TransferSource, TransferState,
@@ -64,13 +70,14 @@ pub use models::{
 pub use pilot::{ConsentEntry, DeliveryStep, LicenseEntry, PilotStore};
 pub use plans::{AppSight, Sight, Suggestion};
 pub use removal::{Affected, Archive, ArchivedTask, Impact, Item};
+pub use reports::{DueReport, Reading, ReportOf};
 pub use schedules::{Deed, Fire, Follower, NewSchedule, Planned, PlannedTask, Schedule};
 pub use settings::{DeviceSettings, OfficePreferences};
 pub use telegram::{BotLink, Button, ChatMessage, ChatPairing, Handled, Outgoing, ReportPolicy, SendEnd};
 pub use work::{
-    Actor, Assignment, Cancel, Change, Finish, How, Input, InputKind, Job, JobRole, Limits, ModelProfile,
-    NewProfile, NewReview, Prerequisite, Project, Review, Revision, Run, RunRequest, Source, Task,
-    TaskDetail, TaskDraft, Terms, UsedSource,
+    Actor, Assignment, Cancel, Change, Colleague, Finish, How, Input, InputKind, Job, JobRole, Limits,
+    ModelProfile, NewProfile, NewReview, Prerequisite, Project, Review, Revision, Run, RunRequest, Source,
+    Task, TaskDetail, TaskDraft, Terms, UsedSource,
 };
 pub use workspaces::{NewWorkspace, WorkspaceEntry};
 
@@ -83,6 +90,7 @@ const REGISTRY_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/registry/0006_sambungan.sql"),
     include_str!("../migrations/registry/0007_penghentian.sql"),
     include_str!("../migrations/registry/0008_hapus.sql"),
+    include_str!("../migrations/registry/0009_pemberitahuan.sql"),
 ];
 const WORKSPACE_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/workspace/0001_inti.sql"),
@@ -102,6 +110,8 @@ const WORKSPACE_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/workspace/0015_jadwal.sql"),
     include_str!("../migrations/workspace/0016_tenggat.sql"),
     include_str!("../migrations/workspace/0017_agen_dan_peran.sql"),
+    include_str!("../migrations/workspace/0018_laporan_run.sql"),
+    include_str!("../migrations/workspace/0019_telegram_tim.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -199,6 +209,11 @@ pub enum StoreError {
 }
 
 impl StoreError {
+    /// Penyimpanannya sendiri yang gagal, jadi permintaan yang sama boleh dicoba lagi.
+    pub const fn is_storage_down(&self) -> bool {
+        matches!(self, Self::Database(_) | Self::Io(_) | Self::Busy)
+    }
+
     /// Disknya penuh atau hanya bisa dibaca. Data yang sudah ada tetap utuh dan bisa dibaca.
     pub fn is_out_of_room(&self) -> bool {
         match self {

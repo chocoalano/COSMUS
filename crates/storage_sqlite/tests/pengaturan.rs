@@ -44,7 +44,14 @@ fn a_device_starts_with_fifteen_minutes_and_the_system_theme() {
     let found = registry(&dir, &vault).device_settings().unwrap();
     assert_eq!(
         found,
-        DeviceSettings { lock_after_minutes: 15, theme, unload_model_after_minutes: 5, keep_running: false }
+        DeviceSettings {
+            lock_after_minutes: 15,
+            theme,
+            unload_model_after_minutes: 5,
+            keep_running: false,
+            notifies: true,
+            notify_sound: false,
+        }
     );
 }
 
@@ -126,6 +133,23 @@ fn a_registry_from_the_fourth_version_has_not_seen_the_introduction() {
     assert!(!upgraded.has_seen_intro().unwrap());
     upgraded.intro_was_seen(T0).unwrap();
     assert!(upgraded.has_seen_intro().unwrap());
+}
+
+/// Registry sebelum ada pemberitahuan: pengaturan lamanya tetap, dan pemberitahuannya menyala tanpa suara.
+#[test]
+fn a_registry_from_the_eighth_version_keeps_its_settings_and_notifies_quietly() {
+    let (dir, vault) = (tempfile::tempdir().unwrap(), MemoryVault::default());
+    let old = registry(&dir, &vault);
+    let principal = sign_in(&old);
+    let kept = DeviceSettings { lock_after_minutes: 5, keep_running: true, ..DeviceSettings::default() };
+    old.save_device_settings(&principal, "s-1", &kept, T0).unwrap();
+    registry_as_of(old.connection(), 8);
+    drop(old);
+    let upgraded = registry(&dir, &vault);
+    assert_eq!(upgraded.device_settings().unwrap(), kept);
+    let wanted = DeviceSettings { notifies: false, notify_sound: true, ..kept };
+    upgraded.save_device_settings(&principal, "s-1", &wanted, T0).unwrap();
+    assert_eq!(upgraded.device_settings().unwrap(), wanted);
 }
 
 /// Kunci otomatis tidak bisa dimatikan, juga tidak lewat database.

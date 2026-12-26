@@ -1,26 +1,31 @@
 //! Satu pintu antara antarmuka dan sesi, organisasi, serta workspace. Kode error mengikuti
 //! `docs/04-api-contract.md`.
 
+mod attention;
 mod backup;
 mod board;
 mod cloud;
 mod crew;
 mod duties;
+mod errand;
 mod flows;
 mod import;
 mod inbox;
 mod instance;
 mod journal;
+mod material;
 mod models;
 mod monitor;
 #[cfg(feature = "pilot")]
 pub mod pilot;
 mod plans;
+mod readiness;
 mod report;
 mod schedules;
 mod scope;
 mod settings;
 mod sync;
+mod team;
 mod telegram;
 mod transfers;
 mod work;
@@ -50,13 +55,15 @@ use cosmus_workflow_engine::FlowError;
 use secrecy::SecretString;
 use tokio::sync::Notify;
 
+pub use attention::Attention;
 pub use board::{Board, PAGE_CHARS, Reading, View};
 pub use cloud::{CloudPreview, NewModel, whole_workspace};
 pub use cosmus_ai_gateway::{Model, SIMULATION, cloud::can_check};
 pub use cosmus_approval::{
-    Action, App, Control, ControlKind, Denied as StepDenied, Expect, Mark, Place as Side, Plan,
-    PlanError as RejectedPlan, Signer, Standing, Step, Stop, standing,
+    Action, App, Control, ControlKind, Denied as StepDenied, Expect, Mark, Pane, Place as Side, Plan,
+    PlanError as RejectedPlan, Signer, Standing, Step, Stop, Way, standing,
 };
+pub use cosmus_domain::errand::{names_a_talk_app, wants_reading};
 pub use cosmus_domain::model::{Device, Fit, Level, Reason};
 pub use cosmus_domain::{
     OfficeView, SessionState, Tenant, Theme,
@@ -81,18 +88,21 @@ pub use cosmus_sso_client::{
 };
 pub use cosmus_storage_sqlite::{
     Activity, ActivityFilter, ActivityKind, ActivityPage, Affected, Agent, AgentDraft, AgentLoad, AgentRole,
-    AppGrant, AppSight, Archive, ArchivedTask, Ask, Assignment, AuditEntry, BackupState, BotLink, Call,
-    ChatMessage, ChatPairing, CloudModel, CopyKind, CrewError, DeviceSettings, Document, EgressRefusal, Fire,
-    Flow, FlowStep, HandOver, Hit, Impact, InstalledModel, Item, Ledger, LedgerEntry, LedgerFilter,
-    LocalCopy, Made, ModelProfile, NewReview, Notification, NotificationSource, OfficePreferences, Outcome,
-    Place, Planned, PlannedTask, Principal, Project, Pulse, ReportPolicy, Restored, RoleDraft, Rule,
-    RuleAction, RuleDraft, RuleMatch, Run, Schedule, Source, StoreError, Subject, Task, TaskDetail,
-    TaskDraft, Terms, TransferSource, TransferState, UsedSource, Version, Workflow, WorkflowVersion,
-    WorkspaceEntry, is_strong,
+    AppGrant, AppSight, Archive, ArchivedTask, Ask, AskedReport, Assignment, AuditEntry, BackupState,
+    BotLink, Call, ChatMessage, ChatPairing, CloudModel, CopyKind, CrewError, DeviceSettings, Document,
+    EgressRefusal, Fire, Flow, FlowStep, HandOver, Hit, Impact, InstalledModel, Item, Ledger, LedgerEntry,
+    LedgerFilter, LocalCopy, Made, ModelProfile, NOTHING_LEFT, NewReview, News, Notification,
+    NotificationSource, OfficePreferences, Outcome, Place, Planned, PlannedTask, Principal, Project, Pulse,
+    ReportOf, ReportPolicy, Restored, RoleDraft, Rule, RuleAction, RuleDraft, RuleMatch, Run, Schedule,
+    Source, StoreError, Subject, Task, TaskDetail, TaskDraft, Terms, TransferSource, TransferState,
+    UsedSource, Version, Waiting, Workflow, WorkflowVersion, WorkspaceEntry, is_strong,
 };
-pub use cosmus_telegram_bridge::{Report, Sender};
-pub use cosmus_workflow_engine::{Change, Definition, FlowError as WorkflowError, StepDraft, SuggestError};
-pub use duties::DUTIES;
+pub use cosmus_telegram_bridge::{Report, Sender, Team};
+pub use cosmus_workflow_engine::{
+    Change, Definition, FlowError as WorkflowError, Report as FlowReport, StepDraft, Stuck, SuggestError,
+};
+pub use duties::{DUTIES, DeviceState};
+pub use errand::{Errand, app_to_read};
 pub use flows::Scene;
 use inbox::Capture;
 pub use inbox::{Discarded, Inbox};
@@ -105,11 +115,13 @@ use monitor::Monitor;
 use monitor::native_meters;
 pub use monitor::{Load, Sample, Worker, WorkerState};
 pub use plans::{Look, PlanRequest};
+pub use readiness::{Reader, Readiness};
 pub use scope::Part;
 pub use settings::{Offered, Settings, SettingsError, parse_env};
 pub use sync::sync_service;
+pub use team::proposed_orders;
 use telegram::Line;
-pub use telegram::{BotError, Pairing, Reach, Telegram};
+pub use telegram::{BotError, Pairing, Reach, Telegram, managing_team};
 use transfers::Errands;
 pub use transfers::{Installed, ModelError, Moving, Offer, Shelf};
 use worker::{Leftover, Running};
@@ -149,6 +161,8 @@ pub enum AppError {
     Suggestion(#[from] SuggestError),
     #[error("tidak ada yang bisa ditunjuk di jendela aplikasi ini")]
     NothingToPoint,
+    #[error("daftar percakapan di jendela aplikasi ini tidak terbaca")]
+    NoTalks,
     #[error(transparent)]
     Bot(#[from] BotError),
     #[error("izin OS untuk sumber ini belum diberikan")]
@@ -227,9 +241,10 @@ impl AppError {
             // Aplikasi terlarang punya kode yang sama, di mana pun ketahuannya.
             Self::Store(StoreError::Plan(PlanError::Blocked))
             | Self::Flow(FlowError::Plan(PlanError::Blocked)) => Denied::TargetBlocked.code(),
+            Self::Flow(FlowError::Stuck(_)) => "VALUE_UNCLEAR",
             Self::Flow(_) => "INVALID_INPUT",
             Self::Suggestion(_) => "SUGGESTION_INVALID",
-            Self::NothingToPoint => "INVALID_STATE",
+            Self::NothingToPoint | Self::NoTalks => "INVALID_STATE",
             Self::SourcePermission => "PERMISSION_REQUIRED",
             Self::Session(SessionError::Store(error)) | Self::Store(error) => match error {
                 StoreError::TenantAccessLost => "TENANT_ACCESS_LOST",
@@ -319,6 +334,7 @@ struct Open {
     line: Line,
     /// Keadaan database saat papannya terakhir disusun.
     stamp: (i64, u64),
+    counted: attention::Counted,
     /// Dilepas bersama kuncinya saat akses hilang.
     workspace: Workspace,
 }
@@ -359,13 +375,15 @@ pub struct AppService {
     journal: Journal,
     monitor: Monitor,
     asked: Mutex<Option<flows::Asked>>,
+    reader: Mutex<readiness::ReaderCheck>,
+    news: Mutex<News>,
     #[cfg(feature = "pilot")]
     pilot: Option<Arc<pilot::Pilot>>,
 }
 
-/// Build pengembangan juga menawarkan simulator di samping model GGUF.
-fn gateway(is_development: bool) -> Arc<dyn InferenceGateway> {
-    if is_development { Arc::new(Simulator::new(SIMULATOR_DELAY)) } else { Arc::new(NoModel) }
+/// Simulator berada di samping model GGUF bila diminta. Tanpa itu, tugas menunggu model sungguhan.
+fn gateway(is_simulated: bool) -> Arc<dyn InferenceGateway> {
+    if is_simulated { Arc::new(Simulator::new(SIMULATOR_DELAY)) } else { Arc::new(NoModel) }
 }
 
 impl AppService {
@@ -383,7 +401,7 @@ impl AppService {
         let providers =
             ProviderEgress::new(settings.force_offline, PROVIDER_LIMITS).map_err(CloudError::from)?;
         let vault = Arc::new(OsVault::new(settings.vault_service));
-        let gateway = gateway(settings.is_development);
+        let gateway = gateway(settings.is_simulated);
         let clock = Arc::new(SystemClock::default());
         let local = LocalParts::of(settings).map_err(LoginError::from)?;
         let bots = BotEgress::new(settings.force_offline).map_err(LoginError::from)?;
@@ -454,6 +472,8 @@ impl AppService {
             journal,
             monitor,
             asked: Mutex::new(None),
+            reader: Mutex::default(),
+            news: Mutex::default(),
             #[cfg(feature = "pilot")]
             pilot: None,
         };
@@ -702,7 +722,7 @@ impl AppService {
         let inbox = Inbox::of(&workspace, capture.discarded)?;
         let telegram = Telegram::of(&workspace, &line)?;
         let models = self.local_models();
-        let stamp = workspace.stamp()?;
+        let (stamp, counted) = (workspace.stamp()?, attention::Counted::of(&workspace)?);
         let board = Board::of(&workspace, view.clone(), audit_is_intact, models, inbox, telegram, None)?;
         let info = OpenedWorkspace {
             id: entry.id,
@@ -725,6 +745,7 @@ impl AppService {
             capture,
             line,
             stamp,
+            counted,
             workspace,
         });
         self.wake.notify_one();
@@ -752,6 +773,8 @@ impl AppService {
         workspace.recover_runs(now_ms)?;
         workspace.recover_flows(epoch, now_ms)?;
         workspace.halt_flows(epoch, self.last_call(), now_ms)?;
+        self.propose_stages(workspace, now_ms)?;
+        self.write_reports(workspace, now_ms);
         workspace.recover_messages(now_ms)?;
         workspace.purge_telegram(now_ms)?;
         workspace.purge_seen_text(now_ms)?;
@@ -969,9 +992,9 @@ fn actor(session: &VerifiedSession) -> Actor<'_> {
 mod tests {
     use super::*;
 
-    /// Hasil contoh tidak boleh sampai ke pengguna sungguhan.
+    /// Hasil contoh tidak boleh dikira pekerjaan model.
     #[test]
-    fn only_a_development_build_simulates_a_model() {
+    fn a_model_is_only_simulated_on_request() {
         assert_eq!(gateway(true).models()[0].scope, SIMULATION);
         assert!(gateway(false).models().is_empty());
     }

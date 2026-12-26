@@ -37,7 +37,7 @@ Yang belum selesai pada 26 Desember 2026. Temuan audit dicatat di [11-remediasi-
 | R43 | Pembaruan otomatis | Versi baru dipasang peserta dari paket baru |
 | R44 | Kebijakan retensi, analisis kepentingan yang sah, dan DPIA sebagai dokumen tersendiri | Diperlukan sebelum uji coba diperluas. Minta pendapat penasihat hukum apakah juga menahan yang ini |
 | R45 | Uji penetrasi oleh orang lain | Risiko yang belum diketahui |
-| R46 | Paket Windows dan Linux | Skrip dan alur CI-nya ada, tetapi belum pernah dijalankan karena repositorinya belum ada di GitHub. Belum pernah dibuka di perangkat sungguhan, dan runtime model lokalnya belum ada |
+| R46 | Paket Windows dan Linux | Lint, tes, dan perakitan paketnya lulus di CI. Belum pernah dibuka di perangkat sungguhan, runtime model lokalnya belum ada, dan paketnya tidak ditandatangani |
 | R47 | Pengujian dengan pembaca layar oleh penggunanya | Pohon aksesibilitasnya dites, pengalamannya belum |
 
 ## Daftar periksa Mac bersih

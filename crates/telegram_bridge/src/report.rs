@@ -11,6 +11,8 @@ use cosmus_domain::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::team::Team;
+
 /// Batas `sendMessage`.
 pub const TEXT_CHARS: usize = 4096;
 /// Judul dalam satu pesan.
@@ -19,7 +21,7 @@ const TITLE_CHARS: usize = 80;
 const HIDDEN: &str = "[judul disembunyikan]";
 const LINK: &str = "[tautan]";
 
-/// Nilai enum domain disimpan sebagai katanya.
+/// Nilai enum disimpan sebagai katanya.
 macro_rules! words {
     ($($module:ident: $kind:ty),+) => {$(
         mod $module {
@@ -35,6 +37,8 @@ macro_rules! words {
         }
     )+};
 }
+
+pub(crate) use words;
 
 words!(risk: super::Risk, source: super::SourceKey, category: super::Category, status: super::TaskStatus, why: super::Why);
 
@@ -57,9 +61,29 @@ cosmus_domain::keyed! {
         RunActive = "run_active",
         TooMany = "too_many",
         Failed = "failed",
+        /// Hanya untuk chat yang mengelola tim.
+        NotInCharge = "not_in_charge",
+        TaskUsage = "task_usage",
+        CodeUsage = "code_usage",
+        ReviseUsage = "revise_usage",
+        NoAgent = "no_agent",
+        AgentInactive = "agent_inactive",
+        NoTask = "no_task",
+        /// Tugasnya tidak sedang di tahap yang cocok untuk perintah itu.
+        WrongStage = "wrong_stage",
+        NoModel = "no_model",
+        /// Isinya berubah sejak ditanyakan.
+        Changed = "changed",
+        /// Aplikasi yang disebut belum bisa dibaca.
+        AppNotReady = "app_not_ready",
+        NoTalks = "no_talks",
+        NoResult = "no_result",
+        /// Tombol kerja yang sudah dipakai, kedaluwarsa, atau diganti.
+        OldButton = "old_button",
     }
 }
 
+/// Kolom yang ditambahkan belakangan tidak ditulis selama nol, sehingga pesan yang sudah antre tetap terbaca.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Counts {
     /// Belum dikerjakan, termasuk yang antre.
@@ -68,9 +92,26 @@ pub struct Counts {
     pub in_review: usize,
     /// Run aplikasi yang menunggu persetujuan.
     pub waiting_runs: usize,
+    /// Run yang akibatnya harus dipastikan orang.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unsure_runs: usize,
     pub running: usize,
+    /// Run yang selesai dalam 24 jam terakhir.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub finished_runs: usize,
+    /// Run yang gagal atau terhenti dalam 24 jam terakhir, kecuali karena orangnya atau karena kunci.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub failed_runs: usize,
     /// Token cloud dan lokal dalam 24 jam terakhir.
     pub tokens: i64,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +152,17 @@ pub enum Report {
         runs: Vec<RunLine>,
         /// Yang tidak muat di pesan ini.
         more: usize,
+        /// Yang akibatnya harus dipastikan orang. Hanya bisa dijawab di komputer.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        unsure: usize,
+        /// Chat ini mengelola tim, jadi semuanya ditanyakan di sini.
+        #[serde(default, skip_serializing_if = "is_false")]
+        asks_all: bool,
+    },
+    /// Jawaban selama aplikasinya terkunci: hanya jumlah.
+    Waiting {
+        approvals: usize,
+        unsure: usize,
     },
     /// Selalu menyebut judul dan aplikasinya, karena orangnya memutuskan dari sini.
     ApprovalRequest {
@@ -145,6 +197,10 @@ pub enum Report {
         #[serde(with = "category")]
         category: Category,
     },
+    /// Untuk chat yang mengelola tim. Teks lengkapnya disusun dari database saat dikirim.
+    Team {
+        about: Team,
+    },
 }
 
 impl Report {
@@ -166,7 +222,15 @@ impl Report {
 
     /// Permintaan persetujuan yang dijawab dengan tombol di pesan ini.
     pub fn approval(&self) -> Option<&str> {
-        if let Self::ApprovalRequest { approval_id, .. } = self { Some(approval_id) } else { None }
+        match self {
+            Self::ApprovalRequest { approval_id, .. }
+            | Self::Team { about: Team::Consent { approval_id, .. } } => Some(approval_id),
+            _ => None,
+        }
+    }
+
+    pub const fn team(&self) -> Option<&Team> {
+        if let Self::Team { about } = self { Some(about) } else { None }
     }
 
     /// Teks biasa. Dikirim tanpa `parse_mode`, sehingga tidak ada isi yang menjadi format.
@@ -202,10 +266,25 @@ impl Report {
                     text
                 }
             },
-            Self::Approvals { runs, .. } if runs.is_empty() => {
+            Self::Waiting { approvals: 0, unsure: 0 } => {
+                "Tidak ada run yang menunggu keputusan Anda. COSMUS sedang terkunci.".into()
+            }
+            Self::Waiting { approvals, unsure } => {
+                let approvals = (*approvals > 0).then(|| format!("{approvals} run menunggu persetujuan."));
+                let unsure = (*unsure > 0).then(|| unsure_runs(*unsure));
+                let lines: Vec<_> = approvals.into_iter().chain(unsure).collect();
+                format!(
+                    "{}\n\nCOSMUS sedang terkunci, jadi hanya jumlahnya yang disebut. Jawab di komputer.",
+                    lines.join("\n")
+                )
+            }
+            Self::Approvals { runs, unsure: 0, .. } if runs.is_empty() => {
                 "Tidak ada run yang menunggu persetujuan.".into()
             }
-            Self::Approvals { runs, more } => {
+            Self::Approvals { runs, unsure, .. } if runs.is_empty() => {
+                format!("{}\n\nTidak ada run yang menunggu persetujuan.", unsure_runs(*unsure))
+            }
+            Self::Approvals { runs, more, unsure, asks_all } => {
                 let mut text = "Run yang menunggu persetujuan:".to_owned();
                 for RunLine { reference, risk, title } in runs {
                     let title = title.as_ref().map(|title| format!(" {title}")).unwrap_or_default();
@@ -214,7 +293,14 @@ impl Report {
                 if *more > 0 {
                     let _ = write!(text, "\n- dan {more} lainnya");
                 }
-                text.push_str("\n\nRun yang menulis atau mengirim hanya bisa disetujui di komputer.");
+                text.push_str(if *asks_all {
+                    "\n\nPertanyaannya menyusul di bawah, dengan semua langkah dan nilainya."
+                } else {
+                    "\n\nRun yang menulis atau mengirim hanya bisa disetujui di komputer."
+                });
+                if *unsure > 0 {
+                    let _ = write!(text, "\n{}", unsure_runs(*unsure));
+                }
                 text
             }
             Self::ApprovalRequest { reference, title, apps, steps, .. } => format!(
@@ -238,6 +324,7 @@ impl Report {
                  Kirim lagi bila masih perlu."
             ),
             Self::Notice { source, category } => format!("{} ({}).", notice(*category), source_name(*source)),
+            Self::Team { about } => about.summary(),
         };
         text.chars().take(TEXT_CHARS).collect()
     }
@@ -284,16 +371,22 @@ fn tasks_line(counts: &Counts) -> String {
 }
 
 fn lines(counts: &Counts) -> String {
-    let Counts { waiting_runs, running, tokens, .. } = counts;
+    let Counts { waiting_runs, unsure_runs, running, finished_runs, failed_runs, tokens, .. } = counts;
     format!(
-        "{}\nRun aplikasi: {waiting_runs} menunggu persetujuan, {running} berjalan\nToken 24 jam terakhir: {}",
+        "{}\nRun aplikasi: {waiting_runs} menunggu persetujuan, {unsure_runs} perlu dipastikan, {running} berjalan\n\
+         Run 24 jam terakhir: {finished_runs} selesai, {failed_runs} gagal atau terhenti\n\
+         Token 24 jam terakhir: {}",
         tasks_line(counts),
         grouped(*tokens)
     )
 }
 
+fn unsure_runs(count: usize) -> String {
+    format!("{count} run perlu dipastikan hasilnya di komputer.")
+}
+
 /// `1.250`.
-fn grouped(number: i64) -> String {
+pub(crate) fn grouped(number: i64) -> String {
     let digits = number.unsigned_abs().to_string();
     let mut grouped = String::new();
     for (index, digit) in digits.chars().enumerate() {
@@ -305,7 +398,7 @@ fn grouped(number: i64) -> String {
     grouped
 }
 
-const fn status_name(status: TaskStatus) -> &'static str {
+pub(crate) const fn status_name(status: TaskStatus) -> &'static str {
     match status {
         TaskStatus::Draft => "draf",
         TaskStatus::Ready => "siap",
@@ -342,12 +435,13 @@ const fn notice(category: Category) -> &'static str {
         Category::ApprovalWaiting => "Ada run yang menunggu persetujuan",
         Category::ConfirmationNeeded => "Ada run yang perlu dipastikan hasilnya",
         Category::FlowStopped => "Ada run yang berhenti",
+        Category::FlowDone => "Ada run yang selesai",
         Category::EventSoon => "Ada acara yang segera dimulai",
         Category::ReminderDue => "Ada pengingat yang jatuh tempo",
     }
 }
 
-const fn refusal(why: Why) -> &'static str {
+pub(crate) const fn refusal(why: Why) -> &'static str {
     match why {
         Why::UnknownCommand => "Perintah ini tidak dikenal. Kirim /help untuk melihat perintahnya.",
         Why::RunUsage => {
@@ -356,7 +450,7 @@ const fn refusal(why: Why) -> &'static str {
         Why::CancelUsage => {
             "Tulis /cancel lalu delapan karakter kode run, misalnya /cancel 1a2b3c4d. Lihat kodenya dengan /approvals."
         }
-        Why::Locked => "COSMUS sedang terkunci. Buka kuncinya di komputer, lalu kirim lagi.",
+        Why::Locked => "COSMUS sedang terkunci. Buka kuncinya di komputer, lalu coba lagi.",
         Why::Stopped => "Otomasi sedang dihentikan. Pemilik atau admin bisa melepasnya di komputer.",
         Why::Role => "Role Anda di ruang kerja ini tidak mengizinkannya.",
         Why::NoWorkflow => "Tidak ada workflow aktif dengan kode itu.",
@@ -368,5 +462,41 @@ const fn refusal(why: Why) -> &'static str {
         Why::RunActive => "Run lain masih berjalan. Coba lagi setelah selesai.",
         Why::TooMany => "Terlalu banyak permintaan. Tunggu sebentar, atau jawab dulu run yang menunggu.",
         Why::Failed => "Perintahnya gagal dijalankan. Periksa COSMUS di komputer.",
+        Why::NotInCharge => {
+            "Chat ini belum boleh mengelola tim. Nyalakan Kelola tim dari chat ini di Pengaturan, bagian Telegram, di \
+             komputer."
+        }
+        Why::TaskUsage => {
+            "Tulis /task lalu nama agen dan tugasnya, misalnya /task Mira rangkum laporan minggu ini. Lihat namanya \
+             dengan /agents."
+        }
+        Why::CodeUsage => "Tulis perintahnya lalu delapan karakter kode tugas. Lihat kodenya dengan /tasks.",
+        Why::ReviseUsage => {
+            "Tulis /revise lalu kode tugas dan catatannya, misalnya /revise 1a2b3c4d tambahkan angka tiap toko."
+        }
+        Why::NoAgent => "Tidak ada agen dengan nama itu. Lihat namanya dengan /agents.",
+        Why::AgentInactive => "Agen itu sedang nonaktif. Pilih agen lain, atau aktifkan di komputer.",
+        Why::NoTask => "Tidak ada tugas dengan kode itu. Lihat kodenya dengan /tasks.",
+        Why::WrongStage => {
+            "Tugas itu sedang tidak di tahap yang cocok untuk perintah ini. Lihat keadaannya dengan /tasks."
+        }
+        Why::NoModel => {
+            "Belum ada model AI yang bisa dipakai. Pasang model di Model AI, atau izinkan dan hubungkan model cloud di \
+             Pengaturan."
+        }
+        Why::Changed => "Isinya berubah sejak ditanyakan, jadi tidak ada yang dikirim. Kirim /work lagi.",
+        Why::AppNotReady => {
+            "Aplikasi yang Anda sebut belum bisa dibaca. Di komputer, buka aplikasinya, lalu periksa izinnya di Otomasi: \
+             Membuka dan membaca percakapan harus menyala, dan macOS harus mengizinkan Aksesibilitas serta Perekaman \
+             Layar. Bila tugasnya tidak perlu membaca aplikasi itu, kirim lagi tanpa menyebut namanya."
+        }
+        Why::NoResult => "Tugas itu belum punya hasil.",
+        Why::OldButton => {
+            "Tombol ini tidak berlaku lagi. Minta lagi persetujuannya dengan /approvals, hasilnya dengan /result, atau \
+             pengirimannya ke cloud dengan /work."
+        }
+        Why::NoTalks => {
+            "Daftar percakapannya tidak terbaca. Tampilkan daftar percakapannya di jendela aplikasinya, lalu kirim lagi."
+        }
     }
 }

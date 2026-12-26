@@ -403,7 +403,8 @@ fn a_model_revising_its_work_sees_the_note_and_the_earlier_result() {
 
     studio.start(&brief, 60);
     let job = studio.ws.claim_run(T0 + 61).unwrap().unwrap();
-    let wanted = Revision { note: "Tambahkan harga.".into(), result: "Hasil kerja.".into() };
+    let wanted =
+        Revision { note: "Tambahkan harga.".into(), result: "Hasil kerja.".into(), earlier: Vec::new() };
     assert_eq!(job.revision, Some(wanted.clone()));
     assert!(job.inputs.is_empty(), "hasil yang belum disetujui bukan bahan");
     // Percobaan yang gagal tidak menghilangkan catatannya.

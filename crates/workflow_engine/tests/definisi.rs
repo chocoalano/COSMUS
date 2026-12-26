@@ -13,7 +13,7 @@ fn write(value: &str) -> Action {
 }
 
 fn step(target: &str, action: Action, ask: Option<&str>) -> StepDraft {
-    StepDraft { target_id: target.into(), action, ask: ask.map(Into::into), wait_s: None }
+    StepDraft { ask: ask.map(Into::into), ..StepDraft::new(target, action) }
 }
 
 fn target(id: &str, bundle: &str, grant_version: u32) -> Target {

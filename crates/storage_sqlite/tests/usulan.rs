@@ -3,7 +3,9 @@
 mod common;
 
 use common::{Studio, T0};
-use cosmus_approval::{Action, App, Control, ControlKind, Digest, Mark, Place, Plan, Signer, Step, Target};
+use cosmus_approval::{
+    Action, App, Control, ControlKind, Digest, Mark, Pane, Place, Plan, Signer, Step, Target, Way,
+};
 use cosmus_domain::{
     automation::{ActionKey, Author, Platform, WorkflowState},
     new_id,
@@ -135,8 +137,16 @@ fn steps_through_the_screen_are_stored_as_such() {
         Action::ScreenRead { window: None },
         Action::ScreenType { mark: mark.clone(), place: Place::On, value: "Halo".into() },
         Action::ScreenPress { mark, expect: None },
+        Action::ScreenScroll { window: None, pane: Pane::Right, way: Way::Up, pages: 5 },
+        Action::ScreenTour {
+            window: None,
+            names: vec!["Tim Gudang".into(), "Tim Toko".into()],
+            way: Way::Up,
+            pages: 3,
+        },
     ];
-    let steps = actions.map(|action| Step { target: target.clone(), action, wait_s: None }).to_vec();
+    let steps =
+        actions.map(|action| Step { target: target.clone(), action, wait_s: None, taken: None }).to_vec();
     let definition_digest = Digest::of_text(DEFINITION).to_string();
     let plan = Plan { version_id: version, definition_digest, steps, part: None };
     ws.request_flow(&studio.at(1), &plan, 1, &new_id()).unwrap();
@@ -156,6 +166,8 @@ fn steps_through_the_screen_are_stored_as_such() {
             ["screen", "ui.read", "read_only"],
             ["screen", "ui.set_text", "external_send"],
             ["screen", "ui.invoke", "external_send"],
+            ["ui", "ui.read", "ui_write"],
+            ["ui", "ui.read", "external_send"],
         ]
     );
 }

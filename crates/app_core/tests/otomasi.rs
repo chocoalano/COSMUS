@@ -64,10 +64,8 @@ impl Room {
 
     fn definition(&self, actions: &[Action]) -> Definition {
         let step = |action: &Action| StepDraft {
-            target_id: self.target.clone(),
-            action: action.clone(),
-            wait_s: None,
             ask: matches!(action, Action::SetText { value, .. } if value.is_empty()).then(|| "Judul?".into()),
+            ..StepDraft::new(self.target.clone(), action.clone())
         };
         Definition::new(actions.iter().map(step).collect())
     }

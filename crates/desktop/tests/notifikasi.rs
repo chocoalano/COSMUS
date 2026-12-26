@@ -93,7 +93,7 @@ fn workflow(window: &Window) -> String {
     let act = proof(Act::on(Purpose::GrantTarget, &target));
     runtime.block_on(app.enable_target(&target, 1, ActionKey::PLANNABLE, act)).unwrap();
     let action = Action::SetText { control: control(ControlKind::TextField, "Judul"), value: "tetap".into() };
-    let steps = vec![StepDraft { target_id: target, action, ask: None, wait_s: None }];
+    let steps = vec![StepDraft::new(target, action)];
     let id = app.create_workflow(&board(window).projects[0].id, "Isi laporan", &new_id()).unwrap();
     let version = app.save_workflow(&id, 1, &Definition::new(steps)).unwrap();
     app.activate_workflow(&id, 2, &version).unwrap();

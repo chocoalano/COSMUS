@@ -34,7 +34,7 @@ fn a_release_build_ignores_the_environment() {
 #[test]
 fn a_release_build_without_an_embedded_server_refuses_to_start() {
     let empty = env(&[]);
-    for embedded in [None, Some(("http://192.168.1.19:8000", "client")), Some(("https://esas.contoh", ""))] {
+    for embedded in [None, Some(("http://192.168.0.10:8000", "client")), Some(("https://esas.contoh", ""))] {
         assert!(Settings::resolve(Build::Release, embedded, &empty, Path::new("/data")).is_err());
     }
 }
@@ -42,7 +42,7 @@ fn a_release_build_without_an_embedded_server_refuses_to_start() {
 #[test]
 fn a_development_build_keeps_its_data_and_keys_apart() {
     let settings =
-        dev(&[("COSMUS_DEV_SSO_ISSUER", "http://192.168.1.19:8000"), ("COSMUS_DEV_SSO_CLIENT_ID", "abc")])
+        dev(&[("COSMUS_DEV_SSO_ISSUER", "http://192.168.0.10:8000"), ("COSMUS_DEV_SSO_CLIENT_ID", "abc")])
             .unwrap();
     assert!(settings.is_development);
     assert_eq!(settings.data_dir, Path::new("/data/COSMUS Pengembangan"));
@@ -137,6 +137,21 @@ fn the_context_limit_stays_in_its_range() {
     for wrong in ["0", "255", "32769", "banyak", "-1"] {
         assert!(matches!(with(wrong), Err(SettingsError::Invalid("COSMUS_MAX_CONTEXT_TOKENS"))), "{wrong}");
     }
+}
+
+/// Jawaban simulator hanya contoh, jadi tugas tidak boleh memakainya tanpa diminta. Tanpa permintaan itu, tugas
+/// menunggu model sungguhan.
+#[test]
+fn the_simulator_only_answers_when_it_is_asked_for() {
+    let with = |value: &str| dev(&[&SIGNED_UP[..], &[("COSMUS_DEV_SIMULATOR", value)]].concat());
+    assert!(!dev(&SIGNED_UP).unwrap().is_simulated);
+    assert!(with("true").unwrap().is_simulated);
+    for other in ["", "false", "1", "ya"] {
+        assert!(!with(other).unwrap().is_simulated, "{other}");
+    }
+    let asked = env(&[("COSMUS_DEV_SIMULATOR", "true")]);
+    let release = Settings::resolve(Build::Release, EMBEDDED, &asked, Path::new("/data")).unwrap();
+    assert!(!release.is_simulated, "build rilis tidak punya simulator");
 }
 
 /// Runtime dari folder pilihan tetap harus sama dengan manifest. Di build rilis foldernya tidak bisa dipilih.

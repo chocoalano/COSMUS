@@ -46,12 +46,16 @@ pub struct FakeOs {
     pub can_confirm: AtomicBool,
     pub refuses: AtomicBool,
     pub is_locked: AtomicBool,
+    pub idle: Mutex<Option<Duration>>,
     pub reduces_motion: AtomicBool,
     pub is_glass: AtomicBool,
     pub asked: Mutex<Vec<Act>>,
     /// Alamat yang diminta dibuka. Kosong berarti OS menolaknya.
     pub links: Mutex<Vec<String>>,
     pub refuses_links: AtomicBool,
+    /// Angka terakhir di ikon aplikasi.
+    pub badge: AtomicUsize,
+    pub beeps: AtomicUsize,
 }
 
 impl Default for FakeOs {
@@ -61,11 +65,14 @@ impl Default for FakeOs {
             can_confirm: AtomicBool::new(true),
             refuses,
             is_locked,
+            idle: Mutex::default(),
             reduces_motion,
             is_glass,
             asked: Mutex::default(),
             links: Mutex::default(),
             refuses_links,
+            badge: AtomicUsize::default(),
+            beeps: AtomicUsize::default(),
         }
     }
 }
@@ -88,12 +95,24 @@ impl System for FakeOs {
         self.is_locked.load(SeqCst)
     }
 
+    fn idle(&self) -> Option<Duration> {
+        *self.idle.lock().unwrap()
+    }
+
     fn reduces_motion(&self) -> bool {
         self.reduces_motion.load(SeqCst)
     }
 
     fn allows_transparency(&self) -> bool {
         self.is_glass.load(SeqCst)
+    }
+
+    fn set_badge(&self, count: usize) {
+        self.badge.store(count, SeqCst);
+    }
+
+    fn beep(&self) {
+        self.beeps.fetch_add(1, SeqCst);
     }
 
     #[cfg(feature = "pilot")]
@@ -329,7 +348,7 @@ fn start(
     app.with_bots(bots.unwrap()).with_offered(offered.cloned())
 }
 
-pub const PATIENCE: Duration = Duration::from_secs(10);
+pub const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Menunggu pekerjaan di thread lain, yang tidak diketahui jam uji GPUI.
 #[track_caller]

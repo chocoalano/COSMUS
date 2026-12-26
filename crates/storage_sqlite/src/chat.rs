@@ -1,0 +1,900 @@
+//! Chat yang mengelola tim: kabar pekerjaan, hasil, pertanyaan, dan tombolnya. Aturannya di `docs/06-security.md`
+//! bagian "Mengelola tim dari Telegram".
+//!
+//! Antreannya hanya menyimpan ID. Judul, hasil, dan nilai langkah dibaca tepat sebelum dikirim, sehingga yang sudah
+//! dihapus atau berubah tidak ikut terkirim.
+
+use cosmus_approval::{Denied, Plan};
+use cosmus_domain::{
+    automation::{FlowStatus, Purpose, Risk},
+    crew::{Order, orders},
+    new_id,
+    work::{Decision, ExecutionKind, Priority, RunStatus, TITLE_CHARS, TaskStatus, Template},
+};
+use cosmus_telegram_bridge::{
+    Report, Team, reference, steps,
+    team::{self, Act, AgentLine, ConsentFacts, FlowEvent, TaskEvent, TaskFacts, TaskRow},
+};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde_json::{Value, json};
+
+use crate::{
+    Actor, EgressRefusal, How, NewProof, NewReview, RunRequest, Source, StoreError, TaskDraft, Terms,
+    Workspace,
+    automation::{asking, write_proof},
+    hex_digest,
+    telegram::{Button, connection_of, live_chat, own_chat, queue},
+    word,
+    work::{approve_egress, insert_task},
+};
+
+const MINUTE_MS: i64 = 60 * 1000;
+const DAY_MS: i64 = 24 * 60 * MINUTE_MS;
+/// Kabar yang lebih lama dari ini tidak menyusul. Hasil dan kegagalan tetap disampaikan sampai sehari.
+const NEWS_MS: i64 = 15 * MINUTE_MS;
+const NEWS_READ: usize = 200;
+const CLOUD_BUTTON_MS: i64 = 5 * MINUTE_MS;
+const BUTTON_MS: i64 = DAY_MS;
+const TASKS_SHOWN: usize = 15;
+const HANDED_TITLE_CHARS: usize = 80;
+
+/// Yang dilakukan sebuah tombol di chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Does {
+    Approve,
+    Reject,
+    Act(Act),
+}
+
+impl Does {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Approve => "Setujui",
+            Self::Reject => "Tolak",
+            Self::Act(act) => act.label(),
+        }
+    }
+}
+
+/// Tugas yang disebut dengan kode pendeknya.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundTask {
+    pub id: String,
+    pub version: i64,
+    pub status: TaskStatus,
+    pub kind: ExecutionKind,
+    pub has_agent: bool,
+    /// Run terakhir yang selesai dengan hasil.
+    pub result_of: Option<String>,
+    /// Run terakhir memakai model cloud.
+    pub was_cloud: bool,
+    /// Sumber run terakhir, supaya pengulangannya memakai bahan yang sama.
+    pub sources: Vec<Source>,
+}
+
+/// Isi satu pesan, dan yang diikat tombol-tombolnya.
+pub(crate) struct Composed {
+    pub(crate) text: String,
+    pub(crate) keys: Vec<Does>,
+    /// ID dan digest untuk tombol kerja.
+    subject: Option<(String, String)>,
+}
+
+impl Composed {
+    fn plain(text: String) -> Self {
+        Self { text, keys: Vec::new(), subject: None }
+    }
+}
+
+// Izin
+
+impl Workspace {
+    /// Mengizinkan chat itu mengelola tim: menerima semua kabar dan hasil, memberi tugas, dan menjawab semua
+    /// persetujuan. Buktinya khusus untuk izin ini.
+    pub fn allow_team(
+        &self,
+        by: &Actor<'_>,
+        pairing_id: &str,
+        proof: &NewProof<'_>,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let connection_id = connection_of(&tx, pairing_id)?;
+        let subject = format!("{pairing_id}/team");
+        let proof_id = write_proof(&tx, by, proof, Purpose::PairTelegram, &subject)?;
+        end_managing(&tx, "pairing_id = ?1", pairing_id)?;
+        tx.execute(
+            "INSERT INTO chat_managers (pairing_id, proof_id, since_ms, told_sequence) \
+             SELECT ?1, ?2, ?3, coalesce(max(sequence), 0) FROM event_journal",
+            params![pairing_id, proof_id, by.now_ms],
+        )?;
+        queue(&tx, pairing_id, &format!("team:{proof_id}"), &about(Team::Welcome), by.now_ms)?;
+        let details = json!({ "pairing_id": pairing_id, "method": proof.method });
+        self.note(&tx, Some(by), by.now_ms, "telegram.allow_team", ("telegram", &connection_id), details)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Yang sudah disetujui dari chat dan belum berjalan ikut batal, karena gerbangnya memeriksa izin ini lagi.
+    pub fn forbid_team(&self, by: &Actor<'_>, pairing_id: &str) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let connection_id = connection_of(&tx, pairing_id)?;
+        end_managing(&tx, "pairing_id = ?1", pairing_id)?;
+        let details = json!({ "pairing_id": pairing_id });
+        self.note(&tx, Some(by), by.now_ms, "telegram.forbid_team", ("telegram", &connection_id), details)?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+/// Mencabut izin mengelola dari chat yang dipilih `filter`, sebuah syarat dengan `?1`. Semua tombolnya ikut mati.
+pub(crate) fn end_managing(tx: &Connection, filter: &str, id: &str) -> Result<(), StoreError> {
+    tx.execute(&format!("DELETE FROM chat_managers WHERE {filter}"), [id])?;
+    tx.execute(&format!("DELETE FROM chat_buttons WHERE {filter}"), [id])?;
+    tx.execute(
+        &format!(
+            "DELETE FROM telegram_callback_grants WHERE {filter} \
+             AND approval_id IN (SELECT approval_id FROM chat_approvals)"
+        ),
+        [id],
+    )?;
+    Ok(())
+}
+
+// Kabar
+
+impl Workspace {
+    /// Mengantrekan kabar dari semua yang terjadi sejak kabar terakhir. `true` bila ada yang baru.
+    pub fn tell_team(&self, now_ms: i64) -> Result<bool, StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let Some(chat) = live_chat(&tx)?.filter(|chat| chat.is_in_charge) else { return Ok(false) };
+        let told: i64 = tx.query_row(
+            "SELECT told_sequence FROM chat_managers WHERE pairing_id = ?1",
+            [&chat.id],
+            |row| row.get(0),
+        )?;
+        let last: i64 =
+            tx.query_row("SELECT coalesce(max(sequence), 0) FROM event_journal", [], |row| row.get(0))?;
+        if last <= told {
+            return Ok(false);
+        }
+        let news = tx
+            .prepare_cached(
+                "SELECT sequence, event_type, subject_id, payload_json, created_at_ms FROM event_journal \
+                 WHERE sequence > ?1 AND event_type IN ('task.status_changed','step.dispatch','flow.end') \
+                 ORDER BY sequence LIMIT ?2",
+            )?
+            .query_map(params![told, NEWS_READ], News::at)?
+            .collect::<Result<Vec<_>, _>>()?;
+        let read = if news.len() < NEWS_READ { last } else { news.last().map_or(last, |news| news.sequence) };
+        let mut has_news = false;
+        for event in &news {
+            has_news |= tell(&tx, &chat.id, event, now_ms)?;
+        }
+        tx.execute(
+            "UPDATE chat_managers SET told_sequence = ?2 WHERE pairing_id = ?1",
+            params![chat.id, read],
+        )?;
+        tx.commit()?;
+        Ok(has_news)
+    }
+
+    /// Mengantrekan satu kabar untuk chat yang mengelola tim, satu kali untuk tiap `key`.
+    pub fn tell_chat(&self, key: &str, team: Team, now_ms: i64) -> Result<bool, StoreError> {
+        let Some(chat) = live_chat(&self.conn)?.filter(|chat| chat.is_in_charge) else { return Ok(false) };
+        Ok(queue(&self.conn, &chat.id, key, &about(team), now_ms)?.is_some())
+    }
+
+    /// Mengirim lagi hasil sebuah run. Yang bahannya dari aplikasi lain tetap menunggu tombolnya.
+    pub fn resend_result(&self, by: &Actor<'_>, run_id: &str) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let chat = managing(&tx, by)?;
+        queue_result(&tx, &chat, run_id, &format!("again:{}", new_id()), false, by.now_ms)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Run yang menunggu persetujuan dan belum pernah ditanyakan di chat ini. Yang sedang dibuka di desktop dibiarkan.
+    pub fn unasked_flows(&self, now_ms: i64) -> Result<Vec<String>, StoreError> {
+        let Some(chat) = live_chat(&self.conn)?.filter(|chat| chat.is_in_charge) else {
+            return Ok(Vec::new());
+        };
+        let mut statement = self.conn.prepare_cached(
+            "SELECT r.id FROM workflow_runs r WHERE r.status = 'pending_approval' \
+             AND NOT EXISTS (SELECT 1 FROM approval_requests a WHERE a.workflow_run_id = r.id \
+               AND a.state = 'pending' AND a.expires_at_ms > ?2) \
+             AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.pairing_id = ?1 \
+               AND o.dedupe_key = 'ask:' || r.id || ':' || coalesce((SELECT s.ordinal FROM workflow_step_runs s \
+                 WHERE s.workflow_run_id = r.id AND s.status = 'awaiting_approval'), 0)) \
+             ORDER BY r.created_at_ms, r.id",
+        )?;
+        let rows = statement.query_map(params![chat.id, now_ms], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Memberi tahu bahwa ada yang menunggu, tetapi belum bisa dijawab. Satu kali untuk tiap pertanyaan dan alasan.
+    pub fn tell_waiting(&self, run_id: &str, event: FlowEvent, now_ms: i64) -> Result<bool, StoreError> {
+        let key = format!("{}:{}", event.as_str(), question(&self.conn, run_id)?);
+        let news = Team::Flow { run_id: run_id.into(), event, code: None };
+        self.tell_chat(&key, news, now_ms)
+    }
+}
+
+struct News {
+    sequence: i64,
+    event: String,
+    subject_id: String,
+    payload: Value,
+    at_ms: i64,
+}
+
+impl News {
+    fn at(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            sequence: row.get(0)?,
+            event: row.get(1)?,
+            subject_id: row.get(2)?,
+            payload: word(row, 3, |text| serde_json::from_str(text).ok())?,
+            at_ms: row.get(4)?,
+        })
+    }
+
+    fn word(&self, name: &str) -> &str {
+        self.payload[name].as_str().unwrap_or_default()
+    }
+}
+
+fn about(team: Team) -> Report {
+    Report::Team { about: team }
+}
+
+/// Kunci pertanyaan yang sedang ditunggu sebuah run: rencananya, atau langkahnya.
+pub(crate) fn question(tx: &Connection, run_id: &str) -> Result<String, StoreError> {
+    let ordinal: i64 = tx.query_row(
+        "SELECT coalesce((SELECT ordinal FROM workflow_step_runs WHERE workflow_run_id = ?1 \
+         AND status = 'awaiting_approval'), 0)",
+        [run_id],
+        |row| row.get(0),
+    )?;
+    Ok(format!("{run_id}:{ordinal}"))
+}
+
+fn tell(tx: &Connection, chat: &str, news: &News, now_ms: i64) -> Result<bool, StoreError> {
+    let age_ms = now_ms - news.at_ms;
+    let id = news.subject_id.clone();
+    let key = format!("feed:{}", news.sequence);
+    let is_fresh = age_ms < NEWS_MS;
+    let told = match news.event.as_str() {
+        "task.status_changed" => {
+            let last = |status: RunStatus| -> Result<Option<(String, Option<String>)>, StoreError> {
+                let run = "SELECT id, error_code FROM task_runs WHERE task_id = ?1 AND status = ?2 \
+                           ORDER BY queued_at_ms DESC, id DESC LIMIT 1";
+                Ok(tx
+                    .query_row(run, [&id, status.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))
+                    .optional()?)
+            };
+            let (event, code) = match news.word("reason") {
+                "run.succeeded" if age_ms < DAY_MS => {
+                    let Some((run_id, _)) = last(RunStatus::Succeeded)? else { return Ok(false) };
+                    return queue_result(tx, chat, &run_id, &format!("result:{run_id}"), false, now_ms);
+                }
+                "run.failed" if age_ms < DAY_MS => {
+                    (TaskEvent::Failed, last(RunStatus::Failed)?.and_then(|(_, code)| code))
+                }
+                "run.interrupted" if age_ms < DAY_MS => (TaskEvent::Failed, Some("INTERRUPTED".to_owned())),
+                "task.created" | "schedule.created" if is_fresh => (TaskEvent::Given, None),
+                "run.started" if is_fresh => (TaskEvent::Started, None),
+                "run.cancelled" if is_fresh => (TaskEvent::Stopped, None),
+                "review.approved" if is_fresh => (TaskEvent::Accepted, None),
+                "review.revision_requested" if is_fresh => (TaskEvent::Revising, None),
+                _ => return Ok(false),
+            };
+            Team::Task { task_id: id, event, code }
+        }
+        "step.dispatch" if is_fresh => {
+            let step = "SELECT number FROM workflow_step_runs WHERE id = ?1";
+            let number: Option<i64> =
+                tx.query_row(step, [news.word("step_id")], |row| row.get(0)).optional()?;
+            Team::Flow { run_id: id, event: FlowEvent::Step, code: number.map(|number| number.to_string()) }
+        }
+        "flow.end" if age_ms < DAY_MS => {
+            let event = match FlowStatus::parse(news.word("status")) {
+                Some(FlowStatus::Succeeded) => FlowEvent::Done,
+                Some(FlowStatus::NeedsConfirmation) => FlowEvent::Unsure,
+                Some(FlowStatus::Cancelled) => FlowEvent::Cancelled,
+                _ => FlowEvent::Ended,
+            };
+            Team::Flow { run_id: id, event, code: news.payload["code"].as_str().map(str::to_owned) }
+        }
+        _ => return Ok(false),
+    };
+    Ok(queue(tx, chat, &key, &about(told), now_ms)?.is_some())
+}
+
+/// Seluruh hasil sebuah run, atau pengumumannya saja bila bahannya dari aplikasi lain dan belum diminta orangnya.
+fn queue_result(
+    tx: &Connection,
+    chat: &str,
+    run_id: &str,
+    key: &str,
+    is_asked: bool,
+    now_ms: i64,
+) -> Result<bool, StoreError> {
+    let Some(result) = result_of(tx, run_id)? else { return Ok(false) };
+    if is_plan(tx, &result.task_id)? {
+        let news = Team::Task { task_id: result.task_id, event: TaskEvent::Planned, code: None };
+        return Ok(queue(tx, chat, key, &about(news), now_ms)?.is_some());
+    }
+    if !is_asked && is_from_an_app(tx, run_id)? {
+        let held = Team::Held { run_id: run_id.into() };
+        return Ok(queue(tx, chat, &format!("{key}:held"), &about(held), now_ms)?.is_some());
+    }
+    let mut is_new = false;
+    for part in 1..=team::parts(&result.text).len() {
+        let part_of = Team::Result { run_id: run_id.into(), part };
+        is_new |= queue(tx, chat, &format!("{key}:{part}"), &about(part_of), now_ms)?.is_some();
+    }
+    Ok(is_new)
+}
+
+// Isi pesan
+
+struct Finished {
+    task_id: String,
+    text: String,
+    checksum: String,
+}
+
+fn result_of(tx: &Connection, run_id: &str) -> Result<Option<Finished>, StoreError> {
+    let found = tx.query_row(
+        "SELECT r.task_id, s.result_text, s.checksum_sha256 FROM task_runs r JOIN task_results s ON s.run_id = r.id \
+         JOIN tasks t ON t.id = r.task_id AND t.deleted_at_ms IS NULL WHERE r.id = ?1 AND r.status = 'succeeded'",
+        [run_id],
+        |row| Ok(Finished { task_id: row.get(0)?, text: row.get(1)?, checksum: row.get(2)? }),
+    );
+    Ok(found.optional()?)
+}
+
+/// Tugas yang hasilnya usulan langkah, bukan laporan.
+fn is_plan(tx: &Connection, task_id: &str) -> Result<bool, StoreError> {
+    Ok(tx.prepare_cached("SELECT 1 FROM plan_offers WHERE task_id = ?1")?.exists([task_id])?)
+}
+
+/// Apakah bahan run ini pernah berasal dari aplikasi lain, juga lewat hasil tugas sebelumnya, revisinya, atau agen yang
+/// menugaskannya. Run yang isinya sudah dihapus tidak bisa ditelusuri lagi, jadi dianggap iya.
+fn is_from_an_app(tx: &Connection, run_id: &str) -> Result<bool, StoreError> {
+    let traced = tx
+        .prepare_cached(
+            "WITH RECURSIVE up(run) AS ( \
+               SELECT ?1 \
+               UNION SELECT i.value ->> '$.run_id' FROM up JOIN task_runs r ON r.id = up.run, \
+                 json_each(r.snapshot_json, '$.inputs') i \
+               UNION SELECT r.snapshot_json ->> '$.revises' FROM up JOIN task_runs r ON r.id = up.run \
+                 WHERE r.snapshot_json ->> '$.revises' IS NOT NULL \
+               UNION SELECT g.run_id FROM up JOIN task_runs r ON r.id = up.run \
+                 JOIN delegations g ON g.task_id = r.task_id) \
+             SELECT 1 FROM up JOIN task_runs r ON r.id = up.run WHERE r.snapshot_json = '{}' \
+               OR EXISTS (SELECT 1 FROM flow_reports f WHERE f.task_id = r.task_id) \
+               OR EXISTS (SELECT 1 FROM plan_offers o WHERE o.task_id = r.task_id) LIMIT 1",
+        )?
+        .exists([run_id])?;
+    Ok(traced)
+}
+
+/// Kosong bila tugasnya sudah dihapus. Judul yang ditulis agen lain dari bahan aplikasi tidak ikut.
+fn facts(tx: &Connection, task_id: &str) -> Result<Option<TaskFacts>, StoreError> {
+    let found: Option<(TaskFacts, Option<String>)> = tx
+        .query_row(
+            "SELECT t.title, a.display_name, r.display_name, b.display_name, g.run_id FROM tasks t \
+             LEFT JOIN agents a ON a.id = t.agent_id LEFT JOIN agent_roles r ON r.role_key = a.role_key \
+             LEFT JOIN delegations g ON g.task_id = t.id LEFT JOIN task_runs u ON u.id = g.run_id \
+             LEFT JOIN agents b ON b.id = u.agent_id WHERE t.id = ?1 AND t.deleted_at_ms IS NULL",
+            [task_id],
+            |row| {
+                let (agent, role): (Option<String>, Option<String>) = (row.get(1)?, row.get(2)?);
+                let facts = TaskFacts {
+                    reference: reference(task_id).into(),
+                    title: row.get(0)?,
+                    sign: agent.map(|agent| match role {
+                        Some(role) => format!("{agent} · {role}"),
+                        None => agent,
+                    }),
+                    asked_by: row.get(3)?,
+                };
+                Ok((facts, row.get(4)?))
+            },
+        )
+        .optional()?;
+    let Some((mut facts, handed_by)) = found else { return Ok(None) };
+    if let Some(run_id) = handed_by
+        && is_from_an_app(tx, &run_id)?
+    {
+        facts.title = None;
+    }
+    Ok(Some(facts))
+}
+
+/// Teks dan tombol sebuah pesan. `None` bila yang dibicarakannya sudah dihapus, sudah selesai, atau sudah berubah.
+pub(crate) fn composed(
+    tx: &Connection,
+    report: &Report,
+    now_ms: i64,
+) -> Result<Option<Composed>, StoreError> {
+    let Some(about) = report.team() else {
+        let keys = if report.approval().is_some() { vec![Does::Approve, Does::Reject] } else { Vec::new() };
+        return Ok(Some(Composed { text: report.text(), keys, subject: None }));
+    };
+    let plain = |text| Ok(Some(Composed::plain(text)));
+    match about {
+        Team::Welcome => plain(team::welcome()),
+        Team::Refused { why } => plain(team::refused(*why)),
+        Team::Help => plain(team::help()),
+        Team::Agents => plain(team::agents(&crew(tx)?)),
+        Team::Tasks => {
+            let (rows, more) = open_tasks(tx)?;
+            plain(team::tasks(&rows, more))
+        }
+        Team::Task { task_id, event, code } => {
+            let Some(facts) = facts(tx, task_id)? else { return Ok(None) };
+            // Draf belum diberikan kepada siapa pun.
+            if *event == TaskEvent::Given && facts.sign.is_none() {
+                return Ok(None);
+            }
+            plain(team::task(&facts, *event, code.as_deref()))
+        }
+        Team::Result { run_id, part } => {
+            let Some(result) = result_of(tx, run_id)? else { return Ok(None) };
+            let Some(facts) = facts(tx, &result.task_id)? else { return Ok(None) };
+            let can_review = is_under_review(tx, &result.task_id, run_id)?;
+            let orders = if can_review { orders_in(tx, &result.text)?.len() } else { 0 };
+            let Some(text) = team::result(&facts, &result.text, *part, can_review, orders) else {
+                return Ok(None);
+            };
+            let is_last = *part == team::parts(&result.text).len();
+            let mut keys = Vec::new();
+            if can_review && is_last {
+                keys.push(Does::Act(Act::AcceptResult));
+                if orders > 0 {
+                    keys.push(Does::Act(Act::AcceptAndDelegate));
+                }
+            }
+            Ok(Some(Composed { text, keys, subject: Some((run_id.clone(), result.checksum)) }))
+        }
+        Team::Held { run_id } => {
+            let Some(result) = result_of(tx, run_id)? else { return Ok(None) };
+            let Some(facts) = facts(tx, &result.task_id)? else { return Ok(None) };
+            Ok(Some(Composed {
+                text: team::held(&facts),
+                keys: vec![Does::Act(Act::ShowResult)],
+                subject: Some((run_id.clone(), result.checksum)),
+            }))
+        }
+        Team::Cloud(asked) => {
+            let is_same: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?1 AND version = ?2 AND deleted_at_ms IS NULL)",
+                params![asked.task_id, asked.task_version],
+                |row| row.get(0),
+            )?;
+            let Some(facts) = facts(tx, &asked.task_id)?.filter(|_| is_same) else { return Ok(None) };
+            Ok(Some(Composed {
+                text: team::cloud(&facts, asked),
+                keys: vec![Does::Act(Act::SendCloud), Does::Act(Act::DeclineCloud)],
+                subject: Some((asked.run_id.clone(), asked.digest.clone())),
+            }))
+        }
+        Team::Consent { approval_id, .. } => {
+            let Some(facts) = consent_of(tx, approval_id, now_ms)? else { return Ok(None) };
+            let text = team::consent(&facts);
+            Ok(text.map(|text| Composed { text, keys: vec![Does::Approve, Does::Reject], subject: None }))
+        }
+        Team::AtDesk { run_id } => plain(team::at_desk(reference(run_id))),
+        Team::Flow { run_id, event, code } => {
+            let found: Option<(String, String, FlowStatus)> = tx
+                .query_row(
+                    "SELECT w.title, r.plan_json, r.status FROM workflow_runs r \
+                     JOIN workflow_versions v ON v.id = r.workflow_version_id \
+                     JOIN automation_workflows w ON w.id = v.workflow_id WHERE r.id = ?1",
+                    [run_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, word(row, 2, FlowStatus::parse)?)),
+                )
+                .optional()?;
+            let Some((title, plan, status)) = found else { return Ok(None) };
+            let is_waiting =
+                matches!(event, FlowEvent::Waiting | FlowEvent::WaitingLocked | FlowEvent::WaitingStopped);
+            if is_waiting && status != FlowStatus::PendingApproval {
+                return Ok(None);
+            }
+            let steps = Plan::read(&plan).map(|plan| plan.total()).unwrap_or_default();
+            plain(team::flow(reference(run_id), &title, *event, code.as_deref(), steps))
+        }
+    }
+}
+
+/// Semua yang diikat sebuah pertanyaan yang masih terbuka.
+fn consent_of(tx: &Connection, approval_id: &str, now_ms: i64) -> Result<Option<ConsentFacts>, StoreError> {
+    let open: Option<(String, Option<usize>, Risk)> = tx
+        .query_row(
+            "SELECT a.workflow_run_id, s.ordinal, a.risk FROM approval_requests a \
+             JOIN chat_approvals q ON q.approval_id = a.id JOIN chat_managers g ON g.proof_id = q.proof_id \
+             LEFT JOIN workflow_step_runs s ON s.id = a.step_run_id \
+             WHERE a.id = ?1 AND a.state = 'pending' AND a.expires_at_ms > ?2",
+            params![approval_id, now_ms],
+            |row| Ok((row.get(0)?, row.get(1)?, word(row, 2, Risk::parse)?)),
+        )
+        .optional()?;
+    let Some((run_id, ordinal, risk)) = open else { return Ok(None) };
+    let Some(asking) = asking(tx, &run_id)? else { return Ok(None) };
+    let plan = &asking.plan;
+    let shown = match ordinal {
+        Some(ordinal) => ordinal..=ordinal,
+        None => 1..=plan.steps.len(),
+    };
+    let lines = shown.map(|at| plan.step(at).map(|step| steps::step(plan.number(at), step)));
+    Ok(Some(ConsentFacts {
+        reference: reference(&run_id).into(),
+        title: asking.title,
+        step: ordinal.map(|ordinal| (plan.number(ordinal), plan.total())),
+        lines: lines.collect::<Option<_>>().ok_or(StoreError::DamagedRow)?,
+        risk: steps::risk(risk),
+        report: asking.report.filter(|_| ordinal.is_none()).map(|report| (report.agent, report.instructions)),
+    }))
+}
+
+fn crew(tx: &Connection) -> Result<Vec<AgentLine>, StoreError> {
+    type Found = (AgentLine, Option<String>);
+    let found: Vec<Found> = tx
+        .prepare(
+            "WITH open AS (SELECT t.id, t.agent_id, t.status, t.updated_at_ms FROM tasks t \
+               JOIN projects p ON p.id = t.project_id AND p.status = 'active' WHERE t.deleted_at_ms IS NULL) \
+             SELECT a.display_name, coalesce(r.display_name, 'Tanpa peran'), a.active, \
+             (SELECT count(*) FROM open WHERE agent_id = a.id AND status IN ('ready','queued','revision_requested')), \
+             (SELECT count(*) FROM open WHERE agent_id = a.id AND status = 'review'), \
+             (SELECT id FROM open WHERE agent_id = a.id AND status = 'running' ORDER BY updated_at_ms DESC LIMIT 1) \
+             FROM agents a LEFT JOIN agent_roles r ON r.role_key = a.role_key WHERE a.archived_at_ms IS NULL \
+             ORDER BY a.active DESC, a.display_name, a.id",
+        )?
+        .query_map([], |row| {
+            let line = AgentLine {
+                name: row.get(0)?,
+                role: row.get(1)?,
+                is_active: row.get(2)?,
+                working_on: None,
+                waiting: row.get(3)?,
+                in_review: row.get(4)?,
+            };
+            Ok((line, row.get(5)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut lines = Vec::with_capacity(found.len());
+    for (mut line, task) in found {
+        if let Some(task) = task {
+            line.working_on = facts(tx, &task)?;
+        }
+        lines.push(line);
+    }
+    Ok(lines)
+}
+
+fn open_tasks(tx: &Connection) -> Result<(Vec<TaskRow>, usize), StoreError> {
+    let found: Vec<(String, TaskStatus)> = tx
+        .prepare(
+            "SELECT t.id, t.status FROM tasks t JOIN projects p ON p.id = t.project_id AND p.status = 'active' \
+             WHERE t.status NOT IN ('approved','archived') AND t.deleted_at_ms IS NULL ORDER BY CASE t.status \
+             WHEN 'review' THEN 0 WHEN 'running' THEN 1 WHEN 'queued' THEN 2 ELSE 3 END, t.updated_at_ms DESC, t.id",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, word(row, 1, TaskStatus::parse)?)))?
+        .collect::<Result<_, _>>()?;
+    let more = found.len().saturating_sub(TASKS_SHOWN);
+    let mut rows = Vec::new();
+    for (id, status) in found.into_iter().take(TASKS_SHOWN) {
+        if let Some(facts) = facts(tx, &id)? {
+            rows.push(TaskRow { facts, status });
+        }
+    }
+    Ok((rows, more))
+}
+
+/// Hasil terakhir sebuah tugas yang sedang menunggu tinjauan.
+fn is_under_review(tx: &Connection, task_id: &str, run_id: &str) -> Result<bool, StoreError> {
+    let latest = "SELECT 1 FROM tasks t WHERE t.id = ?1 AND t.status = 'review' AND ?2 = (SELECT id FROM task_runs \
+                  WHERE task_id = t.id ORDER BY queued_at_ms DESC, id DESC LIMIT 1)";
+    Ok(tx.prepare_cached(latest)?.exists([task_id, run_id])?)
+}
+
+// Tombol
+
+/// Menulis tombol sebuah pesan kerja. Yang disimpan hanya digest isinya yang acak.
+pub(crate) fn write_buttons(
+    tx: &Connection,
+    (chat, message_id): (&str, &str),
+    composed: &Composed,
+    buttons: &[Button<'_>],
+    now_ms: i64,
+) -> Result<(), StoreError> {
+    for button in buttons {
+        let (Does::Act(act), Some((subject, digest))) = (button.does, &composed.subject) else {
+            return Err(StoreError::InvalidState);
+        };
+        let life_ms = if act == Act::SendCloud { CLOUD_BUTTON_MS } else { BUTTON_MS };
+        tx.execute(
+            "INSERT INTO chat_buttons (opaque_id_digest, pairing_id, message_id, act, subject_id, subject_digest, \
+             created_at_ms, expires_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                hex_digest(button.data),
+                chat,
+                message_id,
+                act.as_str(),
+                subject,
+                digest,
+                now_ms,
+                now_ms + life_ms
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+struct Used {
+    act: Act,
+    subject: String,
+    digest: String,
+}
+
+/// Memakai sebuah tombol. Tombol lain di pesan yang sama ikut mati.
+fn use_button(tx: &Connection, chat: &str, data: &str, now_ms: i64) -> Result<Used, StoreError> {
+    let id = hex_digest(data);
+    let (used, message_id, expires_at_ms) = tx
+        .query_row(
+            "SELECT act, subject_id, subject_digest, message_id, expires_at_ms FROM chat_buttons \
+             WHERE opaque_id_digest = ?1 AND pairing_id = ?2 AND used_at_ms IS NULL",
+            [&id, chat],
+            |row| {
+                let used = Used { act: word(row, 0, Act::parse)?, subject: row.get(1)?, digest: row.get(2)? };
+                Ok((used, row.get::<_, String>(3)?, row.get::<_, i64>(4)?))
+            },
+        )
+        .optional()?
+        .ok_or(StoreError::Missing)?;
+    if now_ms >= expires_at_ms {
+        return Err(Denied::ApprovalExpired.into());
+    }
+    tx.execute("UPDATE chat_buttons SET used_at_ms = ?2 WHERE opaque_id_digest = ?1", params![id, now_ms])?;
+    tx.execute(
+        "DELETE FROM chat_buttons WHERE message_id = ?1 AND opaque_id_digest <> ?2",
+        [&message_id, &id],
+    )?;
+    Ok(used)
+}
+
+/// Chat milik orang ini, selama masih boleh mengelola tim.
+pub(crate) fn managing(tx: &Connection, by: &Actor<'_>) -> Result<String, StoreError> {
+    let chat = own_chat(tx, by)?;
+    if chat.is_in_charge { Ok(chat.id) } else { Err(Denied::ApproverNotAllowed.into()) }
+}
+
+impl Workspace {
+    /// Yang dilakukan sebuah tombol kerja, dan pesan tempatnya. Belum memakainya.
+    pub fn work_button(&self, by: &Actor<'_>, data: &str) -> Result<Option<(Act, Report)>, StoreError> {
+        let chat = own_chat(&self.conn, by)?;
+        let found = self.conn.query_row(
+            "SELECT b.act, o.report_redacted_json FROM chat_buttons b JOIN telegram_outbox o ON o.id = b.message_id \
+             WHERE b.opaque_id_digest = ?1 AND b.pairing_id = ?2 AND b.used_at_ms IS NULL",
+            [&hex_digest(data), &chat.id],
+            |row| Ok((word(row, 0, Act::parse)?, word(row, 1, Report::read)?)),
+        );
+        Ok(found.optional()?)
+    }
+
+    /// Menekan tombol kerja selain pengiriman ke cloud. Keputusannya dan pemakaian tombolnya ditulis bersama-sama.
+    pub fn press(&self, by: &Actor<'_>, data: &str) -> Result<Act, StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let chat = managing(&tx, by)?;
+        let used = use_button(&tx, &chat, data, by.now_ms)?;
+        if used.act == Act::DeclineCloud {
+            tx.commit()?;
+            return Ok(used.act);
+        }
+        let result = result_of(&tx, &used.subject)?.filter(|result| result.checksum == used.digest);
+        let result = result.ok_or(StoreError::Missing)?;
+        match used.act {
+            Act::ShowResult => {
+                let key = format!("shown:{}", new_id());
+                queue_result(&tx, &chat, &used.subject, &key, true, by.now_ms)?;
+                self.allowed(&tx, by, "telegram.show_result", ("run", &used.subject), json!({}))?;
+            }
+            Act::AcceptResult => self.accept(&tx, by, &used.subject, &result)?,
+            Act::AcceptAndDelegate => {
+                self.accept(&tx, by, &used.subject, &result)?;
+                self.hand_out(&tx, by, &used.subject, &result)?;
+            }
+            Act::SendCloud | Act::DeclineCloud => return Err(StoreError::InvalidState),
+        }
+        tx.commit()?;
+        Ok(used.act)
+    }
+
+    fn accept(
+        &self,
+        tx: &Connection,
+        by: &Actor<'_>,
+        run_id: &str,
+        result: &Finished,
+    ) -> Result<(), StoreError> {
+        let version = "SELECT version FROM tasks WHERE id = ?1";
+        let expected_version = tx.query_row(version, [&result.task_id], |row| row.get(0))?;
+        let review = NewReview { run_id, expected_version, decision: Decision::Approved, note: "" };
+        self.review_in(tx, by, &review).map(drop)
+    }
+
+    /// Seperti [`Workspace::start_cloud_run`], dengan tombol di chat sebagai persetujuannya. Tombolnya hanya berlaku untuk
+    /// run dan isi yang ditanyakan di pesan itu.
+    pub fn start_cloud_from_chat(
+        &self,
+        by: &Actor<'_>,
+        request: &RunRequest<'_>,
+        data: &str,
+    ) -> Result<String, StoreError> {
+        let How::Cloud { run_id, digest, .. } = request.how else { return Err(StoreError::InvalidState) };
+        let tx = self.conn.unchecked_transaction()?;
+        let chat = managing(&tx, by)?;
+        let used = use_button(&tx, &chat, data, by.now_ms)?;
+        if used.act != Act::SendCloud || used.subject != run_id || used.digest != digest {
+            return Err(EgressRefusal::Changed.into());
+        }
+        let id = self.enqueue(&tx, by, request, None)?;
+        approve_egress(&tx, by, &id, digest, None)?;
+        let details = json!({
+            "task_id": request.task_id, "sources": request.sources.len(), "channel": "telegram",
+        });
+        self.allowed(&tx, by, "run.start", ("run", &id), details)?;
+        tx.commit()?;
+        Ok(id)
+    }
+}
+
+// Tugas dari agen lain
+
+/// Yang diusulkan sebuah hasil, bersama ID agennya.
+fn orders_in(tx: &Connection, text: &str) -> Result<Vec<(String, Order)>, StoreError> {
+    let agents: Vec<(String, String)> = tx
+        .prepare_cached(
+            "SELECT id, display_name FROM agents WHERE active = 1 AND archived_at_ms IS NULL ORDER BY id",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let names: Vec<&str> = agents.iter().map(|(_, name)| name.as_str()).collect();
+    Ok(orders(text, &names).into_iter().map(|order| (agents[order.agent].0.clone(), order)).collect())
+}
+
+impl Workspace {
+    /// Berapa tugas untuk agen lain yang diusulkan hasil ini.
+    pub fn proposed_orders(&self, text: &str) -> Result<usize, StoreError> {
+        Ok(orders_in(&self.conn, text)?.len())
+    }
+
+    /// Menyetujui sebuah hasil dan membuat tugas yang diusulkannya. Hasilnya jumlah tugas yang dibuat.
+    pub fn accept_and_delegate(&self, by: &Actor<'_>, review: &NewReview<'_>) -> Result<usize, StoreError> {
+        if review.decision != Decision::Approved {
+            return Err(StoreError::InvalidState);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let result = result_of(&tx, review.run_id)?.ok_or(StoreError::Missing)?;
+        self.review_in(&tx, by, review)?;
+        let made = self.hand_out(&tx, by, review.run_id, &result)?;
+        tx.commit()?;
+        Ok(made)
+    }
+
+    /// Tiap tugasnya menunggu hasil yang mengusulkannya, dan mulai sendiri hanya di perangkat ini.
+    fn hand_out(
+        &self,
+        tx: &Connection,
+        by: &Actor<'_>,
+        run_id: &str,
+        result: &Finished,
+    ) -> Result<usize, StoreError> {
+        let project: String =
+            tx.query_row("SELECT project_id FROM tasks WHERE id = ?1", [&result.task_id], |row| row.get(0))?;
+        let orders = orders_in(tx, &result.text)?;
+        let waits_for = [result.task_id.clone()];
+        for (agent_id, order) in &orders {
+            let title: String = order.text.chars().take(HANDED_TITLE_CHARS.min(TITLE_CHARS)).collect();
+            let draft = TaskDraft {
+                title: &title,
+                instructions: &order.text,
+                agent_id: Some(agent_id),
+                template: Template::General,
+                waits_for: &waits_for,
+                terms: Terms { starts_itself: true, due_on: None, priority: Priority::Normal },
+            };
+            let id = insert_task(tx, &project, &draft, "task.created", by)?;
+            tx.execute(
+                "INSERT INTO delegations (task_id, run_id, created_at_ms) VALUES (?1, ?2, ?3)",
+                params![id, run_id, by.now_ms],
+            )?;
+            self.allowed(tx, by, "task.delegate", ("task", &id), json!({ "run_id": run_id }))?;
+        }
+        Ok(orders.len())
+    }
+}
+
+// Mencari tugas
+
+impl Workspace {
+    /// Tugas dengan kode pendek itu di proyek yang aktif. Kode yang cocok dengan dua tugas tidak dipakai.
+    pub fn task_by_reference(&self, code: &str) -> Result<Option<FoundTask>, StoreError> {
+        let mut found = self.find_tasks("substr(t.id, -8) = ?1", &[&code])?;
+        Ok(if found.len() == 1 { found.pop() } else { None })
+    }
+
+    pub fn found_task(&self, id: &str) -> Result<Option<FoundTask>, StoreError> {
+        Ok(self.find_tasks("t.id = ?1", &[&id])?.pop())
+    }
+
+    /// Tugas yang seharusnya mulai sendiri sejak chat ini mengelola tim, tetapi belum ditawarkan ke cloud. Untuk
+    /// perangkat yang tidak punya model lokal.
+    pub fn unoffered_tasks(&self, by: &Actor<'_>) -> Result<Vec<FoundTask>, StoreError> {
+        let Some(chat) = own_chat(&self.conn, by).ok().filter(|chat| chat.is_in_charge) else {
+            return Ok(Vec::new());
+        };
+        self.find_tasks(
+            "t.status = 'ready' AND t.execution_kind = 'model' AND t.agent_id IS NOT NULL \
+             AND (t.starts_for = ?1 OR EXISTS (SELECT 1 FROM flow_reports f JOIN workflow_runs w ON w.id = f.run_id \
+               WHERE f.task_id = t.id AND w.requested_by = ?1)) \
+             AND NOT EXISTS (SELECT 1 FROM task_runs r WHERE r.task_id = t.id) \
+             AND NOT EXISTS (SELECT 1 FROM task_dependencies d WHERE d.task_id = t.id AND NOT EXISTS ( \
+               SELECT 1 FROM task_reviews v WHERE v.task_id = d.prerequisite_task_id AND v.decision = 'approved')) \
+             AND t.updated_at_ms >= (SELECT since_ms FROM chat_managers WHERE pairing_id = ?2) \
+             AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.pairing_id = ?2 \
+               AND o.dedupe_key = 'offer:' || t.id || ':' || t.version)",
+            &[&by.principal_id, &chat.id],
+        )
+    }
+
+    fn find_tasks(
+        &self,
+        filter: &str,
+        values: &[&dyn rusqlite::ToSql],
+    ) -> Result<Vec<FoundTask>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT t.id, t.version, t.status, t.template_key, t.agent_id IS NOT NULL, \
+             (SELECT id FROM task_runs WHERE task_id = t.id AND status = 'succeeded' \
+              ORDER BY queued_at_ms DESC, id DESC LIMIT 1), \
+             (SELECT id FROM task_runs WHERE task_id = t.id ORDER BY queued_at_ms DESC, id DESC LIMIT 1) \
+             FROM tasks t JOIN projects p ON p.id = t.project_id AND p.status = 'active' \
+             WHERE t.deleted_at_ms IS NULL AND t.status <> 'archived' AND {filter} ORDER BY t.created_at_ms, t.id"
+        ))?;
+        let rows = statement.query_map(values, |row| {
+            let task = FoundTask {
+                id: row.get(0)?,
+                version: row.get(1)?,
+                status: word(row, 2, TaskStatus::parse)?,
+                kind: word(row, 3, Template::parse)?.kind(),
+                has_agent: row.get(4)?,
+                result_of: row.get(5)?,
+                was_cloud: false,
+                sources: Vec::new(),
+            };
+            Ok((task, row.get::<_, Option<String>>(6)?))
+        })?;
+        let mut found = Vec::new();
+        for row in rows {
+            let (mut task, last) = row?;
+            if let Some(last) = last {
+                task.was_cloud = self.conn.query_row(
+                    "SELECT route = 'cloud' FROM task_runs WHERE id = ?1",
+                    [&last],
+                    |row| row.get(0),
+                )?;
+                let mut sources = self.conn.prepare_cached(
+                    "SELECT version_id, start_scalar, end_scalar FROM run_context WHERE run_id = ?1 ORDER BY ordinal",
+                )?;
+                let rows = sources.query_map([&last], |row| {
+                    Ok(Source { version_id: row.get(0)?, start: row.get(1)?, end: row.get(2)? })
+                })?;
+                task.sources = rows.collect::<Result<_, _>>()?;
+            }
+            found.push(task);
+        }
+        Ok(found)
+    }
+}

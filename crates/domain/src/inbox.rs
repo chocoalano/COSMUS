@@ -41,6 +41,8 @@ keyed! {
         ApprovalWaiting = "flow.approval_waiting",
         ConfirmationNeeded = "flow.confirmation_needed",
         FlowStopped = "flow.stopped",
+        /// Sesudah tahap terakhirnya.
+        FlowDone = "flow.succeeded",
         EventSoon = "calendar.event_soon",
         ReminderDue = "reminder.due",
     }
@@ -102,6 +104,7 @@ impl SourceKey {
                 Category::ApprovalWaiting,
                 Category::ConfirmationNeeded,
                 Category::FlowStopped,
+                Category::FlowDone,
             ],
             Self::Calendar => &[Category::EventSoon],
             Self::Reminders => &[Category::ReminderDue],

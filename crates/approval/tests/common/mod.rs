@@ -55,7 +55,7 @@ pub fn read() -> Action {
 pub fn plan(actions: &[Action]) -> Plan {
     let steps = actions
         .iter()
-        .map(|action| Step { target: target(), action: action.clone(), wait_s: None })
+        .map(|action| Step { target: target(), action: action.clone(), wait_s: None, taken: None })
         .collect();
     Plan { version_id: "v1".into(), definition_digest: "3".repeat(64), steps, part: None }
 }
@@ -109,6 +109,7 @@ impl World {
                 principal_id: PERSON.into(),
                 session_id: SESSION.into(),
                 channel: Channel::Desktop,
+                is_chat_in_charge: false,
                 is_approved: true,
                 at_ms: NOW - 40_000,
                 proof: match (risk, step) {

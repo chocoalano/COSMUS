@@ -5,9 +5,10 @@ use std::{
     ptr,
 };
 
-use objc2_app_kit::NSWorkspace;
-use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
-use objc2_core_graphics::CGSessionCopyCurrentDictionary;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSApplication, NSBeep, NSWorkspace};
+use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType};
+use objc2_core_graphics::{CGColorRenderingIntent, CGDataProvider, CGImage, CGSessionCopyCurrentDictionary};
 use objc2_foundation::{NSString, NSURL};
 
 use crate::OsSession;
@@ -25,6 +26,36 @@ pub fn allows_transparency() -> bool {
 pub fn open_link(address: &str) -> bool {
     let url = NSURL::URLWithString(&NSString::from_str(address));
     url.is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url))
+}
+
+pub fn set_badge(count: usize) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let label = (count > 0).then(|| NSString::from_str(&count.to_string()));
+    NSApplication::sharedApplication(mtm).dockTile().setBadgeLabel(label.as_deref());
+}
+
+pub fn beep() {
+    if MainThreadMarker::new().is_some() {
+        NSBeep();
+    }
+}
+
+/// Tulisan di gambar contoh.
+pub(crate) const SAMPLE: &str = "COSMUS 2468";
+
+/// Gambar bawaan untuk menguji pengenal tulisan, dibuat sekali untuk COSMUS. Tidak pernah berisi layar pengguna.
+pub(crate) fn sample_text() -> Option<CFRetained<CGImage>> {
+    let png = CFData::from_static_bytes(include_bytes!("../../../assets/otomasi/contoh-tulisan.png"));
+    let source = CGDataProvider::with_cf_data(Some(&png))?;
+    // SAFETY: `decode` boleh kosong, dan artinya nilai warnanya dipakai apa adanya.
+    unsafe {
+        CGImage::with_png_data_provider(
+            Some(&source),
+            ptr::null(),
+            false,
+            CGColorRenderingIntent::RenderingIntentDefault,
+        )
+    }
 }
 
 pub fn os_session() -> OsSession {

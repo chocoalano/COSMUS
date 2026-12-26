@@ -1,34 +1,73 @@
 //! Klik dan ketikan untuk satu aplikasi. Hanya berkas ini yang mengirim masukan ke aplikasi lain.
 #![expect(unsafe_code, reason = "pemeriksaan masukan rahasia dan ketikan Unicode hanya tersedia lewat C")]
 
-use std::{sync::mpsc, thread, time::Duration};
+use std::{
+    sync::{Mutex, PoisonError, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
 
 use dispatch2::DispatchQueue;
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSWindow;
 use objc2_core_foundation::{CFRetained, CGPoint};
 use objc2_core_graphics::{
-    CGDisplayBounds, CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventType, CGMainDisplayID,
-    CGMouseButton,
+    CGDisplayBounds, CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID,
+    CGEventTapLocation, CGEventType, CGMainDisplayID, CGMouseButton, CGPreflightPostEventAccess,
+    CGScrollEventUnit,
 };
 use objc2_foundation::NSPoint;
 
-use crate::{BridgeError, macos_screen::Reach};
+use crate::{BridgeError, Permission, macos_screen::Reach};
 
 /// Waktu tunggu thread utama COSMUS.
 const REPLY: Duration = Duration::from_secs(2);
 const BETWEEN: Duration = Duration::from_millis(30);
 /// macOS memotong ketikan yang lebih panjang dari 20 satuan per kejadian.
 const UNITS: usize = 16;
+/// Geseran terjauh sekali kirim, dalam titik. Penghentian diperiksa di antaranya.
+const NOTCH: i32 = 80;
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
     safe fn IsSecureEventInputEnabled() -> u8;
 }
 
+pub fn permission() -> Permission {
+    if CGPreflightPostEventAccess() { Permission::Granted } else { Permission::Missing }
+}
+
 /// Sebuah kolom rahasia sedang aktif di aplikasi mana pun.
 pub fn is_secret_input() -> bool {
     IsSecureEventInputEnabled() != 0
+}
+
+/// `kCGAnyInputEventType`, yang tidak ada di binding.
+const ANY_INPUT: CGEventType = CGEventType(u32::MAX);
+/// macOS mencatat masukan sedikit sesudah dikirim.
+const OWN_ECHO: Duration = Duration::from_secs(1);
+static LAST_SENT: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub fn user_idle() -> Option<Duration> {
+    let seconds =
+        CGEventSource::seconds_since_last_event_type(CGEventSourceStateID::HIDSystemState, ANY_INPUT);
+    let idle = Duration::try_from_secs_f64(seconds).ok()?;
+    let sent = *LAST_SENT.lock().unwrap_or_else(PoisonError::into_inner);
+    is_from_person(idle, sent.map(|at| at.elapsed())).then_some(idle)
+}
+
+/// Masukan yang dikirim COSMUS tidak membuktikan bahwa ada orang di depan perangkat.
+fn is_from_person(idle: Duration, since_sent: Option<Duration>) -> bool {
+    since_sent.is_none_or(|since| idle + OWN_ECHO < since || since + OWN_ECHO < idle)
+}
+
+fn note_sent() {
+    *LAST_SENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+}
+
+pub struct Hand {
+    pub pid: i32,
+    pub reach: Reach,
 }
 
 /// Tidak ada jendela lain di atas titik itu.
@@ -42,11 +81,6 @@ pub fn must_be_on_top(window: u32, at: (f64, f64)) -> Result<(), BridgeError> {
     } else {
         Err(BridgeError::Covered)
     }
-}
-
-pub struct Hand {
-    pub pid: i32,
-    pub reach: Reach,
 }
 
 impl Hand {
@@ -66,12 +100,51 @@ impl Hand {
         match self.reach {
             Reach::Apps => {
                 for event in [down, up] {
+                    note_sent();
                     CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
                     thread::sleep(BETWEEN);
                 }
             }
             #[cfg(feature = "test-support")]
             Reach::OwnProcess => own::click(window, at),
+        }
+        Ok(())
+    }
+
+    /// Menggulir yang ada di bawah titik itu. Jarak positif memperlihatkan yang di atasnya. `Err` berarti sisanya tidak
+    /// dikirim.
+    pub fn scroll(
+        &self,
+        window: u32,
+        at: (f64, f64),
+        distance: i32,
+        may_go_on: &dyn Fn() -> Result<(), BridgeError>,
+    ) -> Result<(), BridgeError> {
+        let point = CGPoint::new(at.0, at.1);
+        let mut left = distance;
+        while left != 0 {
+            let part = left.clamp(-NOTCH, NOTCH);
+            let wheel = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, part, 0, 0);
+            // Guliran sampai ke jendela di bawah penunjuk, jadi penunjuknya dibawa ke sana lebih dulu.
+            let there = CGEvent::new_mouse_event(None, CGEventType::MouseMoved, point, CGMouseButton::Left);
+            let (Some(there), Some(wheel)) = (there, wheel) else {
+                return Err(BridgeError::TargetUnavailable);
+            };
+            CGEvent::set_location(Some(&wheel), point);
+            may_go_on()?;
+            must_be_on_top(window, at)?;
+            for event in [there, wheel] {
+                // Tombol yang sedang ditahan pengguna bisa mengubah guliran menjadi perbesaran.
+                CGEvent::set_flags(Some(&event), CGEventFlags(0));
+                note_sent();
+                match self.reach {
+                    Reach::Apps => CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event)),
+                    #[cfg(feature = "test-support")]
+                    Reach::OwnProcess => own::scroll(window, at, &event),
+                }
+                thread::sleep(BETWEEN);
+            }
+            left -= part;
         }
         Ok(())
     }
@@ -91,6 +164,7 @@ impl Hand {
         };
         let [Some(down), Some(up)] = [event(true), event(false)] else { return false };
         for event in [down, up] {
+            note_sent();
             match self.reach {
                 Reach::Apps => CGEvent::post_to_pid(self.pid, Some(&event)),
                 #[cfg(feature = "test-support")]
@@ -157,6 +231,19 @@ mod own {
         });
     }
 
+    pub fn scroll(window: u32, at: (f64, f64), event: &CGEvent) {
+        let event = NSEvent::eventWithCGEvent(event).map(Sent);
+        on_main(move |mtm| {
+            let Sent(event) = { event }.filter(|Sent(event)| event.r#type() == NSEventType::ScrollWheel)?;
+            let app = NSApplication::sharedApplication(mtm);
+            let window = app.windowWithWindowNumber(isize::try_from(window).ok()?)?;
+            let view = window.contentView()?;
+            let at = window.convertPointFromScreen(from_below(at));
+            view.hitTest(view.convertPoint_fromView(at, None))?.scrollWheel(&event);
+            Some(())
+        });
+    }
+
     pub fn key(event: &CGEvent) {
         let event = NSEvent::eventWithCGEvent(event).map(Sent);
         on_main(move |mtm| {
@@ -174,6 +261,15 @@ mod own {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_sent_by_cosmus_is_not_a_person() {
+        let seconds = Duration::from_secs;
+        assert!(is_from_person(seconds(3), None));
+        assert!(!is_from_person(seconds(3), Some(seconds(3))));
+        assert!(!is_from_person(seconds(300), Some(seconds(300))), "sesudah COSMUS mengetik, orangnya pergi");
+        assert!(is_from_person(seconds(1), Some(seconds(300))), "orangnya memakai perangkat sesudah itu");
+    }
 
     #[test]
     fn long_text_is_split_between_letters() {

@@ -1,0 +1,220 @@
+//! Laporan dari yang dibaca di aplikasi lain: dibuat sendiri sesudah run-nya selesai, dikerjakan agen yang dipilih, dan
+//! tidak pernah keluar dari perangkat tanpa persetujuan. AC-18, AC-21, T107, T111.
+
+mod alat;
+
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use alat::{
+    Desk, Device,
+    layar::{FakeDesktop, control, editor},
+};
+use cosmus_ai_gateway::{Counted, InferenceGateway, Model, Reply, Request, Simulator};
+use cosmus_app_core::{Board, Confirmation, Task, new_id};
+use cosmus_approval::{Action, ControlKind, Way};
+use cosmus_domain::{
+    automation::{ActionKey, FlowStatus},
+    work::TaskStatus,
+};
+use cosmus_platform_bridge::Outcome;
+use cosmus_presence::{Act, Proof, Purpose};
+use cosmus_workflow_engine::{Definition, FlowError, Report, StepDraft};
+
+const ASKED: &str = "Rangkum semua isi chat di semua group dan laporkan.";
+const TALKS: &str =
+    "## Tim Gudang\nSari 08.10\nStok kopi tinggal 40 kg\n\n## Tim Toko\nBudi 09.00\nEDC rusak sejak pagi";
+
+fn proof(act: impl Into<Act>) -> Confirmation {
+    Confirmation::Os(Proof::for_test(act, Duration::ZERO))
+}
+
+/// Simulator yang mengingat permintaannya, dan bisa tidak punya model.
+struct Listener {
+    inner: Simulator,
+    has_model: bool,
+    heard: Mutex<Vec<Request>>,
+}
+
+impl InferenceGateway for Listener {
+    fn models(&self) -> Vec<Model> {
+        if self.has_model { self.inner.models() } else { Vec::new() }
+    }
+    fn count_tokens<'a>(&'a self, model_ref: &'a str, request: &'a Request) -> Counted<'a> {
+        self.inner.count_tokens(model_ref, request)
+    }
+    fn generate<'a>(&'a self, model_ref: &'a str, request: &'a Request) -> Reply<'a> {
+        self.heard.lock().unwrap().push(request.clone());
+        self.inner.generate(model_ref, request)
+    }
+}
+
+struct Room {
+    desk: Desk,
+    screen: Arc<FakeDesktop>,
+    gateway: Arc<Listener>,
+    chat: String,
+    agent: String,
+}
+
+impl Room {
+    async fn new(has_model: bool) -> Self {
+        let inner = Simulator::new(Duration::ZERO);
+        let gateway = Arc::new(Listener { inner, has_model, heard: Mutex::default() });
+        let desk = Desk::on(Device::with(gateway.clone()).await).await;
+        desk.project();
+        let screen = desk.device.screen.clone();
+        let app = &desk.device.app;
+        app.release_automation(proof(Purpose::ReleaseStop)).unwrap();
+        let chat = app.register_app(&editor().id).await.unwrap();
+        let act = Act::on(Purpose::GrantTarget, &chat);
+        app.enable_target(&chat, 1, ActionKey::PLANNABLE, proof(act)).await.unwrap();
+        let agent = app.opened().unwrap().unwrap().office.agents[0].id.clone();
+        Self { desk, screen, gateway, chat, agent }
+    }
+
+    fn report(&self) -> Report {
+        Report { instructions: ASKED.into(), agent_id: self.agent.clone() }
+    }
+
+    fn tour(&self) -> Definition {
+        let names = vec!["Tim Gudang".into(), "Tim Toko".into()];
+        let step =
+            StepDraft::new(&self.chat, Action::ScreenTour { window: None, names, way: Way::Up, pages: 3 });
+        Definition::new(vec![step]).reporting(Some(self.report()))
+    }
+
+    /// Menjalankan workflow-nya sampai selesai membaca `text`.
+    async fn read(&self, definition: &Definition, text: &str) -> String {
+        self.screen.screen().end = Some(Outcome::Read(text.into()));
+        let run = self.asked(definition);
+        while self.flow_status(&run) != FlowStatus::Succeeded {
+            if let Ok(ask) = self.desk.device.app.ask_approval(&run) {
+                self.desk.device.app.decide(&ask, true, ask.proof.clone().map(proof)).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        run
+    }
+
+    fn asked(&self, definition: &Definition) -> String {
+        let app = &self.desk.device.app;
+        let project = self.desk.board().projects[0].id.clone();
+        let id = app.create_workflow(&project, "Chat WhatsApp", &new_id()).unwrap();
+        let version = app.save_workflow(&id, 1, definition).unwrap();
+        app.activate_workflow(&id, 2, &version).unwrap();
+        app.request_flow(&id, &[], &new_id()).unwrap()
+    }
+
+    fn flow_status(&self, run: &str) -> FlowStatus {
+        self.desk.board().flows.iter().find(|flow| flow.id == run).unwrap().status
+    }
+
+    fn reports(&self) -> Vec<Task> {
+        reports(&self.desk.board())
+    }
+
+    async fn done(&self) -> (Task, Request) {
+        let board = self
+            .desk
+            .until(|board| reports(board).iter().any(|task| task.status == TaskStatus::Review))
+            .await;
+        (reports(&board).remove(0), self.gateway.heard.lock().unwrap().last().unwrap().clone())
+    }
+}
+
+fn reports(board: &Board) -> Vec<Task> {
+    board.tasks.iter().filter(|task| task.title.starts_with("Laporan: ")).cloned().collect()
+}
+
+#[tokio::test]
+async fn what_was_read_becomes_a_report_by_the_chosen_agent() {
+    let room = Room::new(true).await;
+    let run = room.read(&room.tour(), TALKS).await;
+    let (task, sent) = room.done().await;
+    assert_eq!((&*task.title, task.agent_id.as_ref()), ("Laporan: Chat WhatsApp", Some(&room.agent)));
+    assert!(sent.prompt.contains(ASKED), "{}", sent.prompt);
+    let blocks: Vec<_> = sent.prompt.split("\n\n[bahan ").skip(1).collect();
+    assert_eq!(blocks.len(), 2, "{}", sent.prompt);
+    assert!(blocks[0].contains("› Tim Gudang") && blocks[0].contains("Stok kopi tinggal 40 kg"));
+    assert!(blocks[1].contains("› Tim Toko") && blocks[1].contains("EDC rusak sejak pagi"));
+    assert!(!blocks[0].contains("EDC"));
+    // Isi percakapan adalah data, jadi tidak pernah masuk ke bagian sistem.
+    assert!(sent.system.contains("sudah membuka aplikasinya") && !sent.system.contains("Stok kopi"));
+
+    let board = room.desk.look(|view| view.task_id = Some(task.id.clone()));
+    let detail = board.detail.as_ref().unwrap();
+    assert_eq!(detail.report.as_ref().map(|report| &report.run_id), Some(&run));
+    assert!(detail.runs[0].result.as_ref().unwrap().contains("Stok kopi tinggal 40 kg"));
+    assert_eq!(board.flows.iter().find(|flow| flow.id == run).unwrap().report.as_ref(), Some(&task.id));
+}
+
+#[tokio::test]
+async fn without_a_local_model_the_report_waits_for_a_person() {
+    let room = Room::new(false).await;
+    room.read(&room.tour(), TALKS).await;
+    let board = room.desk.until(|board| !reports(board).is_empty()).await;
+    assert_eq!(reports(&board)[0].status, TaskStatus::Ready);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(room.reports()[0].status, TaskStatus::Ready);
+    assert_eq!(room.gateway.heard.lock().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn one_run_is_reported_once_even_after_a_restart() {
+    let mut room = Room::new(true).await;
+    room.read(&room.tour(), TALKS).await;
+    room.done().await;
+    room.desk.restart();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(room.reports().len(), 1);
+}
+
+#[tokio::test]
+async fn a_run_that_did_not_finish_is_not_reported() {
+    let room = Room::new(true).await;
+    let run = room.asked(&room.tour());
+    room.desk.device.app.cancel_flow(&run).unwrap();
+    // Workflow lain yang selesai tidak membuat laporan untuk yang dibatalkan.
+    let plain = room.tour().reporting(None);
+    room.read(&plain, TALKS).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(room.reports(), []);
+}
+
+#[tokio::test]
+async fn a_long_reading_is_cut_to_fit_and_the_report_says_so() {
+    let room = Room::new(true).await;
+    let old = "pesan lama yang panjang sekali. ".repeat(450);
+    let text = format!("## Tim Gudang\n{old}\nPALING BARU\n\n## Tim Toko\nEDC rusak");
+    let long = StepDraft::new(&room.chat, room.tour().steps[0].action.clone());
+    let twice = Definition::new(vec![long.clone(), long.clone(), long]).reporting(Some(room.report()));
+    room.read(&twice, &text).await;
+    let (task, sent) = room.done().await;
+    // Yang pendek utuh, dan yang panjang kehilangan awalnya.
+    assert!(sent.prompt.contains("EDC rusak") && sent.prompt.contains("PALING BARU"));
+    assert!(sent.prompt.contains("[Dipotong supaya muat"));
+    let board = room.desk.look(|view| view.task_id = Some(task.id.clone()));
+    let result = board.detail.as_ref().unwrap().runs[0].result.clone().unwrap();
+    assert!(result.contains("Catatan COSMUS: 3 dari 6 bacaan"), "{}", &result[result.len() - 300..]);
+}
+
+#[tokio::test]
+async fn a_report_needs_a_reading_step_an_agent_and_words() {
+    let room = Room::new(true).await;
+    let control = control(ControlKind::TextField, "Judul");
+    let write = StepDraft::new(&room.chat, Action::SetText { control, value: "x".into() });
+    let bad = [
+        Definition::new(vec![write]).reporting(Some(room.report())),
+        room.tour().reporting(Some(Report { instructions: " ".into(), ..room.report() })),
+        room.tour().reporting(Some(Report { agent_id: String::new(), ..room.report() })),
+    ];
+    for definition in bad {
+        assert_eq!(definition.check(), Err(FlowError::BadReport));
+    }
+    let tour = room.tour();
+    assert_eq!(Definition::read(&tour.to_json()).unwrap(), tour);
+    assert_ne!(tour.digest(), tour.clone().reporting(None).digest());
+}

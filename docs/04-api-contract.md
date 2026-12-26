@@ -25,8 +25,8 @@ Setiap command memiliki `request_id` UUID. Identitas berasal dari `VerifiedSessi
 | `POST /v1/app/lock` | — | `200` aplikasi terkunci dan otomasi berhenti. |
 | `POST /v1/app/unlock` | `credential_handle?` untuk PIN | `202` membuka dialog bukti kehadiran, atau `200` bila PIN benar. |
 | `PUT /v1/app/lock-pin` | `credential_handle`, bukti kehadiran `set_lock_pin` | `200` PIN disimpan sebagai hash di vault. Hanya saat sesi segar. |
-| `GET /v1/device/settings` | — | `200` `lock_after_minutes, theme, sync_service?`. Dapat dipanggil tanpa sesi, karena layar masuk memakai temanya. `sync_service` menyebut layanan cloud yang menyalin folder data. |
-| `PUT /v1/device/settings` | `lock_after_minutes` 1 sampai 60, `theme` `system`, `light`, atau `dark` | `200` langsung berlaku dan dicatat sebagai `device.settings_changed`. Memerlukan sesi yang tidak terkunci. Di luar batas: `INVALID_INPUT`. |
+| `GET /v1/device/settings` | — | `200` `lock_after_minutes, theme, notifies, notify_sound, sync_service?`. Dapat dipanggil tanpa sesi, karena layar masuk memakai temanya. `sync_service` menyebut layanan cloud yang menyalin folder data. |
+| `PUT /v1/device/settings` | `lock_after_minutes` 1 sampai 60, `theme` `system`, `light`, atau `dark`, `notifies` dan `notify_sound` boolean | `200` langsung berlaku dan dicatat sebagai `device.settings_changed`. Memerlukan sesi yang tidak terkunci. Di luar batas: `INVALID_INPUT`. |
 | `GET /v1/device/intro` | — | `200` `seen`. Dapat dipanggil tanpa sesi, karena perkenalan sistem tampil sebelum layar masuk. |
 | `PUT /v1/device/intro` | — | `200` perangkat ini dicatat sudah melihat atau melewati perkenalan. Dapat dipanggil tanpa sesi dan aman diulang. Hanya waktunya yang disimpan, tanpa identitas dan tanpa baris audit. |
 | `POST /v1/presence-challenges` | `purpose, subject_id` | `202` `challenge_id, method`. Hasil datang lewat event. |
@@ -79,7 +79,7 @@ PIN dimasukkan lewat dialog native dan hanya diteruskan sebagai handle. Tidak ad
 | Endpoint logis | Request utama | Hasil |
 | --- | --- | --- |
 | `GET /v1/workspaces/{w}/projects/{p}/tasks` | `status, agent_id`, cursor | `200` tugas dan alasan jika belum dapat dijalankan. |
-| `POST /v1/workspaces/{w}/projects/{p}/tasks` | `title, instructions, agent_id, template, dependencies[]` | `201` tugas versi 1. `template` bernilai `general`, `brief`, `script`, atau `checklist`, dan menentukan cara kerja serta XP. |
+| `POST /v1/workspaces/{w}/projects/{p}/tasks` | `title, instructions, agent_id, template, dependencies[], starts_itself, due_on?, priority` | `201` tugas versi 1. `starts_itself` memulai tugas di perangkat ini begitu prasyaratnya disetujui. `due_on` berbentuk `2026-12-31`, dan `priority` bernilai `high`, `normal`, atau `low`. `template` bernilai `general`, `brief`, `script`, atau `checklist`, dan menentukan cara kerja serta XP. |
 | `GET /v1/workspaces/{w}/tasks/{t}` | — | `200` tugas, versi, prasyarat, run terbaru, dan izin aksi efektif. |
 | `PATCH /v1/workspaces/{w}/tasks/{t}` | `expected_version` dan field pekerjaan atau transisi sah. Mengarsipkan juga membawa `releasing[]`. | `200` tugas terbaru. `STILL_NEEDED` bila ada tugas yang menunggunya dan belum disebut di `releasing`. |
 | `DELETE /v1/workspaces/{w}/tasks/{t}` | `expected_version, releasing[]` | `204`. Isi dan hasilnya hilang, sedangkan baris pemakaian dan XP tetap. |
@@ -87,7 +87,12 @@ PIN dimasukkan lewat dialog native dan hanya diteruskan sebagai handle. Tidak ad
 | `POST /v1/workspaces/{w}/tasks/{t}/runs` | `expected_version, route, model_profile_id?, expected_profile_version?, context[], limits?, egress_digest?` | `202` run `queued` dan snapshot model/rute. |
 | `GET /v1/workspaces/{w}/runs/{r}` | — | `200` status, hasil bila berhasil, penggunaan per panggilan dan rujukan versi. |
 | `POST /v1/workspaces/{w}/runs/{r}/cancel` | `reason?` | `202` permintaan pembatalan; status akhir diamati lewat run/event. |
-| `POST /v1/workspaces/{w}/runs/{r}/review` | `expected_version, decision, note?` | `200` keputusan, status tugas, dan `xp_awarded`. |
+| `POST /v1/workspaces/{w}/runs/{r}/review` | `expected_version, decision, note?` | `200` keputusan, status tugas, dan `xp_awarded`. Revisi atas pengerjaan di perangkat ini langsung mengantrekan run baru. Dengan `delegate`, persetujuannya juga membuat tugas yang diusulkan hasil itu untuk agen lain. |
+| `GET /v1/workspaces/{w}/schedules` | — | `200` jadwal yang belum dihapus, saat berikutnya, dan lima hasil terakhir. |
+| `POST /v1/workspaces/{w}/projects/{p}/schedules` | `work, timing, catches_up, request_key` | `201` jadwal aktif. `work` berisi workflow dengan jawabannya, atau tugas dengan cuplikannya. Jawaban yang tidak cocok dengan workflow-nya dan waktu yang sudah lewat ditolak dengan `INVALID_INPUT`. |
+| `PUT /v1/workspaces/{w}/schedules/{s}` | `expected_version, work, timing, catches_up` | `200` jadwal terbaru. Workflow yang dijadwalkan tidak bisa diganti dengan workflow lain. |
+| `POST /v1/workspaces/{w}/schedules/{s}/pause`, `/resume` | `expected_version` | `200`. Jadwal yang dilanjutkan mulai dari saat berikutnya, bukan dari yang terlewat. |
+| `DELETE /v1/workspaces/{w}/schedules/{s}` | `expected_version` | `204`. Isinya hilang, dan yang sudah dibuatnya tetap ada. |
 | `GET /v1/workspaces/{w}/usage` | `from_ms, to_ms, project_id?, task_id?, route?`, cursor | `200` total aktual, jumlah panggilan unknown, lalu baris per panggilan. |
 | `SUBSCRIBE /v1/workspaces/{w}/events` | `after_sequence?` | Snapshot awal atau replay journal serta event perubahan. |
 
@@ -211,7 +216,9 @@ Satu run berisi paling banyak 20 langkah dan bekerja paling lama 10 menit. Waktu
 | `screen.read` | `target_id, window?` | `read_only`. Semua tulisan di satu jendela. |
 | `screen.type` | `target_id, mark, place` dan nilai literal | `external_send`. Mengklik di, di kanan, atau di bawah sebuah tulisan, lalu mengetik. Isi lama tidak dihapus. |
 | `screen.press` | `target_id, mark` dan tulisan yang diharapkan baru muncul | `external_send`, apa pun tulisannya. |
-| `task.run_model` | `task_id, model_profile_id, context[]` dan limits | Snapshot run model. Rute cloud termasuk `external_send` dan disetujui di desktop. Belum didukung, dan rencana yang memuatnya ditolak. |
+| `screen.scroll` | `target_id, window?, pane, way, pages` | `ui_write`. Membaca sambil menggulir 2 sampai 10 layar di satu bagian jendela. |
+| `screen.tour` | `target_id, window?, names[], way, pages` | `external_send`. Membuka 1 sampai 10 percakapan yang namanya tertulis di sini, lalu membaca 1 sampai 5 layar dari masing-masing. |
+| `task.run_model` | `task_id, model_profile_id, context[]` dan limits | Snapshot run model. Rute cloud termasuk `external_send` dan disetujui per run. Belum didukung, dan rencana yang memuatnya ditolak. |
 
 Pembayaran, transfer, penghapusan, login, dan pemberian izin tidak pernah ditekan, apa pun persetujuannya, dan diserahkan kepada pengguna. Yang dinilai adalah nama tombol, jenis kontrol, jendela, dan tulisan di sekitarnya. **OK** pada dialog penghapusan karena itu ditolak, sedangkan baris **Sales Order** di daftar menu boleh dibuka. Bila akibatnya tidak bisa dinilai, langkahnya ditahan dengan `impact_unknown`. Tombol tanpa tanda selesai selalu berakhir `needs_confirmation`, karena COSMUS tidak bisa membuktikan akibatnya.
 
@@ -286,6 +293,7 @@ Semuanya perintah di dalam proses, seperti yang lain di dokumen ini.
 | `POST …/connections/{connection_id}/pairing-challenges` | `presence_proof_id` untuk koneksi itu | `201` kode sekali pakai, tiga menit, lima percobaan. Hanya ada di memori. |
 | `POST …/pairing-challenges/confirm` | `telegram_user_id` yang sedang tampil | `201` chat terpasang. Chat sebelumnya dicabut, dan izin menyetujui mati. |
 | `POST …/pairings/{pairing_id}/read-approval` | `presence_proof_id` untuk pairing itu | `200` chat boleh menjawab run `read_only`. Mencabutnya tidak memerlukan bukti. |
+| `POST …/pairings/{pairing_id}/team` | `presence_proof_id` untuk `{pairing_id}/team` | `200` chat boleh mengelola tim. Mencabutnya tidak memerlukan bukti, dan menghentikan yang sudah disetujui dari sana dan belum berjalan. |
 | `POST …/pairings/{pairing_id}/revoke` | — | `200` pairing dicabut beserta tombol dan pesannya yang belum terkirim. |
 | `POST …/telegram/test-report` | — | `202` pesan uji masuk antrean. |
 | `POST …/telegram/messages/{outbox_id}/resend` | — | `202` hanya untuk pesan `failed` atau `unknown` yang bukan pertanyaan persetujuan. |
@@ -294,14 +302,28 @@ Semuanya perintah di dalam proses, seperti yang lain di dokumen ini.
 | --- | --- |
 | `/start <kode>` | Mulai pairing chat privat. Desktop menampilkan identitas kandidat. Pemilik mengonfirmasi sebelum koneksi berstatus aktif. |
 | `/help` | Daftar perintah. |
-| `/status` | Aplikasi terkunci atau terbuka, otomasi diizinkan atau dihentikan, jumlah tugas dan run, serta token 24 jam terakhir. |
+| `/status` | Aplikasi terkunci atau terbuka, otomasi diizinkan atau dihentikan, jumlah tugas dan run, run yang perlu dipastikan, run yang selesai dan yang gagal dalam 24 jam terakhir, serta token 24 jam terakhir. |
 | `/tasks` | Jumlah tugas. Sepuluh tugas pertama disebut judulnya bila pemilik menyalakannya dan aplikasi tidak terkunci. |
-| `/approvals` | Kode dan kelas risiko run yang menunggu, tanpa nilai parameter. Judulnya mengikuti aturan `/tasks`. Bila chat boleh menjawab, paling banyak tiga run `read_only` dikirim sebagai pertanyaan bertombol. |
+| `/approvals` | Kode dan kelas risiko run yang menunggu, tanpa nilai parameter. Judulnya mengikuti aturan `/tasks`. Bila chat boleh menjawab, paling banyak tiga run `read_only` dikirim sebagai pertanyaan bertombol. Selama aplikasi terkunci, jawabannya hanya jumlah yang menunggu persetujuan dan jumlah yang perlu dipastikan, tanpa kode dan tanpa tombol. |
 | `/run <slug>` | Buat run `pending_approval` dari workflow aktif. Workflow yang meminta isian dijalankan dari desktop. Paling banyak lima run dari Telegram menunggu bersamaan. |
 | `/cancel <kode>` | Batalkan run yang belum selesai. Kodenya delapan karakter terakhir ID run. |
 | Tombol **Setujui** dan **Tolak** | Pakai ID acak yang terikat pada pairing, persetujuan, keputusan, dan masa berlakunya, satu kali. |
 
-Update diproses berurutan, dan `(connection_id, update_id)` hanya diproses satu kali. Perintah harus sama persis dan paling panjang 160 byte. ID Telegram disimpan sebagai teks desimal. Paling banyak 20 perintah per menit dilayani. Yang pertama di atas itu diberi tahu, dan sisanya tidak dijawab. Pesan dari grup, orang lain, bot lain, atau yang diteruskan dilewati tanpa jawaban dan tanpa catatan. Perintah yang lebih tua dari 2 menit dibuang, dan jumlahnya disebut dalam satu balasan. [Telegram Bot API](https://core.telegram.org/bots/api)
+Perintah berikut hanya dilayani untuk chat yang mengelola tim. Kode tugas adalah delapan karakter terakhir ID-nya.
+
+| Input Bot | Penerjemahan |
+| --- | --- |
+| `/agents` | Semua agen, perannya, tugas yang sedang dikerjakan, dan jumlah yang menunggu. |
+| `/task <agen> <tugas>` atau `@agen tugas` | Buat tugas di proyek **Dari Telegram** dan kerjakan di perangkat ini. Tanpa model lokal, pengirimannya ke cloud ditanyakan. Bila tugasnya menyebut aplikasi terdaftar sebagai sumbernya, ajukan dulu workflow yang membacanya. |
+| `/tasks` | Tugas yang belum selesai, dengan agen dan kodenya. |
+| `/result <kode>` | Kirim lagi hasil terakhirnya. |
+| `/revise <kode> <catatan>` | Minta revisi dan langsung kerjakan lagi. |
+| `/accept <kode>` | Setujui hasilnya. |
+| `/work <kode> [cloud]` | Kerjakan tugas yang siap. |
+| `/approvals` | Tanyakan lagi semua yang menunggu, dengan nilai lengkapnya. |
+| Tombol kerja | **Setujui**, **Setujui dan tugaskan**, **Kirim isi**, **Kirim ke cloud**, dan **Jangan kirim**. Terikat pada pesan yang memuatnya. Tombol cloud berlaku lima menit, yang lain 24 jam. **Kirim isi** dan **Kirim ke cloud** ditolak selama aplikasi terkunci, dan tombolnya belum terpakai. |
+
+Update diproses berurutan, dan `(connection_id, update_id)` hanya diproses satu kali. Perintah harus sama persis dan paling panjang 160 byte, kecuali `/task` dan `/revise` yang memuat teks bebas. ID Telegram disimpan sebagai teks desimal. Paling banyak 20 perintah per menit dilayani. Yang pertama di atas itu diberi tahu, dan sisanya tidak dijawab. Pesan dari grup, orang lain, bot lain, atau yang diteruskan dilewati tanpa jawaban dan tanpa catatan. Perintah yang lebih tua dari 2 menit dibuang, dan jumlahnya disebut dalam satu balasan. [Telegram Bot API](https://core.telegram.org/bots/api)
 
 ## Event dan error
 
@@ -351,6 +373,8 @@ Event durabel membawa `sequence, workspace_id, type, occurred_at_ms, payload`. R
 | `PROVIDER_ERROR`, `RUNTIME_UNAVAILABLE` | 502, 503 | Tampilkan kegagalan adapter dan status pemakaian yang diketahui. |
 | `MODEL_INCOMPATIBLE`, `INSUFFICIENT_DISK`, `MEMORY_LIMIT` | 422 | Tampilkan alasan perangkat dan tindakan yang tersedia. |
 | `MODEL_TRANSFER_EXISTS` | 409 | Model itu sedang dipasang atau dijeda. Arahkan ke daftar **Pemasangan**. |
+
+Saat jadwal yang tidak menghasilkan pekerjaan menyimpan alasannya di `schedule_fires.code`. Selain kode di atas, alasannya adalah `late` (terlambat melewati batasnya), `still_waiting` (usulan sebelumnya belum diputuskan), `stopped` (orang menghentikan otomasi), `no_local_model` (tugasnya hanya disiapkan), atau `timing_unreadable` (zona waktunya tidak dikenal lagi).
 
 Run yang gagal menyimpan salah satu kode ini di `task_runs.error_code`. Tugasnya kembali bisa dijalankan. Jawaban yang sempat diterima sebelum terpotong disimpan sebagai `partial`, dan tidak bisa disetujui atau dijadikan workflow. Jawaban utuh yang gagal ditulis tetap di memori dan dicoba disimpan lagi tanpa memanggil model.
 

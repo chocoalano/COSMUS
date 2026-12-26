@@ -5,7 +5,7 @@ use std::{borrow::Cow, sync::Arc};
 
 use cosmus_app_core::{
     AppError, AppGrant, AppService, Board, Change, Confirmation, Definition, Flow, FoundApp, OpenedWorkspace,
-    Part, PlanRequest, Standing, StepDraft, Workflow, WorkflowVersion,
+    Part, PlanRequest, Reader, Standing, StepDraft, Workflow, WorkflowVersion,
     automation::{ActionKey, Author, FlowStatus, LABEL_CHARS, StepStatus, VALUE_CHARS, WorkflowState},
     new_id,
     rules::Ability,
@@ -32,6 +32,9 @@ use crate::{
 
 const RELEASE: &str = "mengizinkan otomasi berjalan lagi";
 const GOAL_CHARS: usize = 1_000;
+const NO_INPUT: &str = "macOS belum mengizinkan COSMUS mengirim klik dan ketikan, jadi langkah lewat layar belum bisa \
+                        dipakai. Di Pengaturan Sistem, bagian Privasi & Keamanan, lalu Aksesibilitas, matikan COSMUS \
+                        dan nyalakan lagi.";
 /// Paling banyak satu pertanyaan untuk tiap langkah.
 const ANSWERS: [&str; 20] = [
     "jawaban-1",
@@ -418,8 +421,10 @@ impl Shell {
     /// Membuka penyusun dengan langkah versi terbaru.
     fn compose(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(workflow) = self.find_workflow(id) else { return };
-        let steps = read(workflow.latest.as_ref()).map(|latest| latest.steps).unwrap_or_default();
-        let builder = Builder::new(workflow.id.clone(), workflow.version, steps, cx);
+        let (id, version, latest) = (workflow.id.clone(), workflow.version, read(workflow.latest.as_ref()));
+        let agents = self.opened().into_iter().flat_map(|opened| &opened.office.agents);
+        let reporter = agents.filter(|agent| agent.is_active).map(|agent| agent.id.clone()).next();
+        let builder = Builder::new(id, version, latest, reporter, cx);
         self.change_flows(|flows| flows.builder = Some(builder), cx);
         self.scroll.to_top();
     }
@@ -544,6 +549,7 @@ impl Shell {
             },
             (None, Shown::Guide) => guide(self.far_stop, runs_apps),
         };
+        let readiness = snapshot.automation.readiness;
         self.scroll
             .body()
             .flex()
@@ -551,24 +557,37 @@ impl Shell {
             .gap_4()
             .child(head)
             .when(runs_apps && snapshot.automation.is_stopped, |page| page.child(self.stopped_panel(cx)))
-            .when(runs_apps && !snapshot.automation.has_permission, |page| {
-                page.child(self.permission_panel(cx))
+            .when(runs_apps && !readiness.controls, |page| page.child(self.permission_panel(cx)))
+            .when(runs_apps && readiness.controls && !readiness.input, |page| {
+                page.child(panel().px_4().py_3().child(line("tanpa-masukan", NO_INPUT)))
             })
-            .when(runs_apps && !snapshot.automation.can_see_screen && needs_screen(board), |page| {
+            .when(runs_apps && !readiness.screen && needs_screen(board), |page| {
                 page.child(self.screen_permission_panel(cx))
+            })
+            .when(runs_apps && readiness.screen && readiness.reader != Reader::Works, |page| {
+                page.child(self.reader_panel(readiness.reader, cx))
             })
             .child(columns(self.width, self.workflows_side(flows, board, cx), main))
             .into_any_element()
     }
 
     fn stopped_panel(&self, cx: &mut Context<Self>) -> Div {
-        let row = panel().px_4().py_3().flex().flex_wrap().items_center().gap_3().child(
-            div().flex_1().min_w(px(280.)).child(line(
-                "berhenti",
-                "Otomasi dihentikan. Selama berhenti, tidak ada run yang bisa diajukan atau disetujui. COSMUS selalu \
-                 mulai dalam keadaan ini, dan kembali ke sini setiap kali terkunci.",
-            )),
-        );
+        let is_called_off = self.snapshot().is_none_or(|snapshot| snapshot.automation.is_called_off);
+        let why = if is_called_off {
+            "Otomasi dihentikan. Selama berhenti, tidak ada run yang bisa diajukan atau disetujui, dan jadwal tidak \
+             mengajukan apa pun."
+        } else {
+            "Otomasi berhenti sementara, karena COSMUS baru dibuka atau baru terkunci. Run yang menunggu tetap \
+             tersimpan. Setelah Anda mengizinkannya berjalan, persetujuannya diminta lagi dan aplikasinya diperiksa ulang."
+        };
+        let row = panel()
+            .px_4()
+            .py_3()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .child(div().flex_1().min_w(px(280.)).child(line("berhenti", why)));
         if !self.may(Ability::ReleaseStop) {
             return row;
         }
@@ -579,6 +598,37 @@ impl Shell {
             self.busy.is_none(),
             cx.listener(|shell, _, window, cx| shell.release_automation(window, cx)),
         ))
+    }
+
+    /// Langkah lewat layar baru bisa diandalkan setelah pengenal tulisannya lolos pemeriksaan.
+    fn reader_panel(&self, reader: Reader, cx: &mut Context<Self>) -> Div {
+        let is_broken = reader == Reader::Broken;
+        let text = if is_broken {
+            "Pembaca layar milik macOS tidak lolos pemeriksaan, jadi langkah lewat layar belum bisa dipakai. COSMUS \
+             mencobanya lagi sendiri. Bila tetap begini, mulai ulang Mac ini."
+        } else {
+            "COSMUS sedang memeriksa pembaca layar milik macOS. Yang pertama bisa memakan waktu beberapa menit. Langkah \
+             yang tidak lewat layar sudah bisa dipakai."
+        };
+        let again = button(
+            "periksa-pembaca",
+            "Periksa sekarang",
+            Look::Secondary,
+            self.busy.is_none(),
+            cx.listener(|shell, _, _, cx| {
+                shell.feed.app.check_reader_again();
+                cx.notify();
+            }),
+        );
+        panel()
+            .px_4()
+            .py_3()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .child(div().flex_1().min_w(px(280.)).child(line("pembaca-layar", text)))
+            .when(is_broken, |row| row.child(again))
     }
 
     fn screen_permission_panel(&self, cx: &mut Context<Self>) -> Div {
@@ -928,6 +978,7 @@ impl Shell {
                     panel.child(chip("workflow-risiko", &text::risk(active.risk())))
                 })
                 .children(steps.map(step_list))
+                .children(active.as_ref().and_then(|active| self.reported(active)))
                 .children(active.as_ref().and_then(|active| chat_command(board, workflow, active)))
                 .when_some(active.filter(|_| self.may(Ability::RequestRun)), |panel, _| {
                     panel.child(self.request_form(flows, workflow, cx))
@@ -936,6 +987,14 @@ impl Shell {
                     panel.child(div().flex().flex_wrap().gap_3().child(changes).child(archive))
                 }),
         )
+    }
+
+    /// Yang terjadi sesudah semua langkahnya selesai.
+    fn reported(&self, definition: &Definition) -> Option<Div> {
+        let report = definition.report.as_ref()?;
+        let mut agents = self.opened()?.office.agents.iter();
+        let agent = agents.find(|agent| agent.id == report.agent_id && agent.is_active);
+        Some(after(agent.map(|agent| agent.name.as_str()), &report.instructions))
     }
 
     /// Versi terbaru yang belum aktif, dengan bedanya dari versi yang aktif.
@@ -987,6 +1046,7 @@ impl Shell {
             ))
             .child(chip("versi-risiko", &text::risk(latest.risk())))
             .child(step_list(rows))
+            .children(self.reported(&latest))
             .when(may_change, |card| {
                 card.child(div().flex().child(button(
                     "aktifkan",
@@ -1135,7 +1195,21 @@ impl Shell {
         };
         let before = link("run-sebelumnya", "Lihat run sebelumnya", &flow.resumed_from, cx);
         let after = link("run-lanjutan", "Lihat lanjutannya", &flow.next, cx);
-        let has_link = before.is_some() || after.is_some();
+        let report = flow.report.as_ref().and_then(|id| {
+            let project_id =
+                board.workflows.iter().find(|known| known.id == flow.workflow_id)?.project_id.clone();
+            let id = id.clone();
+            Some(button(
+                "buka-laporan",
+                "Buka laporannya",
+                Look::Primary,
+                is_ready,
+                cx.listener(move |shell, _, window, cx| {
+                    shell.open_task(project_id.clone(), id.clone(), window, cx);
+                }),
+            ))
+        });
+        let has_link = before.is_some() || after.is_some() || report.is_some();
         let part = flow.plan.part.as_ref().map(|part| {
             format!("Melanjutkan run sebelumnya dari langkah {} dari {}.", part.from, part.total)
         });
@@ -1169,7 +1243,8 @@ impl Shell {
             .when(is_unsure, |panel| panel.child(self.unsure(flow, may_request, cx)))
             .when(!is_unsure, |panel| panel.child(actions))
             .when(has_link, |panel| {
-                panel.child(div().flex().flex_wrap().gap_3().children(before).children(after))
+                panel
+                    .child(div().flex().flex_wrap().gap_3().children(report).children(before).children(after))
             })
             .child(step_list(steps))
     }
@@ -1260,7 +1335,14 @@ fn guide(far_stop: FarStop, runs_apps: bool) -> Div {
 /// Ada aplikasi yang diizinkan memakai aksi lewat layar.
 fn needs_screen(board: &Board) -> bool {
     let is_on_screen = |key: &ActionKey| {
-        matches!(key, ActionKey::ScreenRead | ActionKey::ScreenType | ActionKey::ScreenPress)
+        matches!(
+            key,
+            ActionKey::ScreenRead
+                | ActionKey::ScreenType
+                | ActionKey::ScreenPress
+                | ActionKey::ScreenScroll
+                | ActionKey::ScreenTour
+        )
     };
     board.targets.iter().any(|target| target.is_enabled && target.allowed.iter().any(is_on_screen))
 }
@@ -1294,6 +1376,20 @@ pub(crate) fn outside(app: &str, read: &str, is_cut: bool) -> Div {
         .border_color(theme::now().border)
         .child(muted("asal", label))
         .child(passage("terbaca", exact))
+}
+
+/// Laporan yang ditulis dengan teks yang dibaca, dan siapa yang menulisnya.
+pub(crate) fn after(agent: Option<&str>, instructions: &str) -> Div {
+    let agent = agent.map_or_else(
+        || "Sesudah selesai, tugas laporannya menunggu Anda memilih agen, karena agennya sudah tidak bekerja.".into(),
+        |agent| format!("Sesudah selesai, yang dibaca dilaporkan oleh {}:", spelled(agent)),
+    );
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(line("sesudah-selesai", agent))
+        .child(passage("laporan-diminta", spelled(instructions)))
 }
 
 pub(crate) fn step_list(rows: Vec<Stateful<Div>>) -> Stateful<Div> {

@@ -1482,6 +1482,7 @@ dependencies = [
 name = "cosmus-telegram-bridge"
 version = "0.1.0"
 dependencies = [
+ "cosmus-approval",
  "cosmus-domain",
  "cosmus-notifications",
  "proptest",

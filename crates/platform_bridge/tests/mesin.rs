@@ -17,6 +17,14 @@ fn the_device_is_read_from_the_system() {
     assert!(device.chip.as_deref().is_some_and(|chip| chip.starts_with("Apple")), "{device:?}");
 }
 
+/// Berjalan tanpa izin Aksesibilitas atau Pemantauan Input. Proses tes ini tidak mengirim masukan apa pun.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_time_since_the_last_input_needs_no_permission() {
+    let idle = cosmus_platform_bridge::user_idle().expect("macOS selalu bisa menjawab");
+    assert!(idle < std::time::Duration::from_secs(365 * 24 * 3600), "{idle:?}");
+}
+
 #[test]
 fn a_folder_that_does_not_exist_has_no_free_space() {
     assert_eq!(device(Path::new("/tidak/ada/di/sini")).disk_free, None);

@@ -126,12 +126,7 @@ impl Room {
     fn workflow(&self, actions: &[Action]) -> String {
         let app = &self.desk.device.app;
         let id = app.create_workflow(&self.project, "Lewat layar", &new_id()).unwrap();
-        let step = |action: &Action| StepDraft {
-            target_id: self.target.clone(),
-            action: action.clone(),
-            ask: None,
-            wait_s: None,
-        };
+        let step = |action: &Action| StepDraft::new(self.target.clone(), action.clone());
         let definition = Definition::new(actions.iter().map(step).collect());
         let version = app.save_workflow(&id, 1, &definition).unwrap();
         app.activate_workflow(&id, 2, &version).unwrap();

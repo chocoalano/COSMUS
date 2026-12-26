@@ -168,11 +168,14 @@ fn the_rest_of_a_plan_keeps_its_numbers_and_its_steps() {
     assert_eq!((whole.number(3), whole.total(), whole.has_later()), (3, 4, false));
     let rest = whole.rest(2).unwrap();
     assert_eq!(rest.steps, whole.steps[2..]);
-    assert_eq!(rest.part, Some(Part { from: 3, skipped: vec![], total: 4 }));
+    assert_eq!(rest.part, Some(Part { from: 3, skipped: vec![], total: 4, answers: vec![] }));
     assert_eq!((rest.number(1), rest.number(2), rest.total(), rest.has_later()), (3, 4, 4, false));
     assert_eq!(rest.check(), Ok(()));
     assert_eq!(Plan::read(&rest.to_json()), Ok(rest.clone()));
-    assert_eq!(rest.rest(1).unwrap().part, Some(Part { from: 4, skipped: vec![], total: 4 }));
+    assert_eq!(
+        rest.rest(1).unwrap().part,
+        Some(Part { from: 4, skipped: vec![], total: 4, answers: vec![] })
+    );
     assert_eq!((whole.rest(4), whole.rest(9), rest.rest(2)), (None, None, None));
 
     // Langkah yang sama tanpa penanda letaknya bukan rencana yang sama.
@@ -184,7 +187,8 @@ fn the_rest_of_a_plan_keeps_its_numbers_and_its_steps() {
 
 #[test]
 fn a_part_that_skips_steps_says_so_and_stays_inside_its_workflow() {
-    let part = |from, skipped: &[usize], total| Part { from, skipped: skipped.to_vec(), total };
+    let part =
+        |from, skipped: &[usize], total| Part { from, skipped: skipped.to_vec(), total, answers: vec![] };
     let of = |part: Part| Plan { part: Some(part), ..plan(&[read(), read()]) };
     let staged = of(part(3, &[4, 7], 8));
     assert_eq!(staged.check(), Ok(()));

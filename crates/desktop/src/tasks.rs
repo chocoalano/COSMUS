@@ -2,14 +2,15 @@
 
 use cosmus_app_core::{
     Agent, AppError, AppSight, Board, EgressRefusal, OpenedWorkspace, Part, Run, SIMULATION, StoreError,
-    Task, UsedSource, local_zone,
+    Task, UsedSource, app_to_read, local_zone, names_a_talk_app, proposed_orders,
     rules::{Ability, Decision, ExecutionKind, Priority, Route, RunStatus, TaskStatus, Template},
-    shown, spelled, today,
+    shown, spelled, today, wants_reading,
 };
 use gpui::{AnyElement, Context, Div, Role, Stateful, div, prelude::*, px};
 
 use crate::{
     desk::{Choice, Desk, Form, is_reviewable},
+    flows::outside,
     removal::Target,
     schedules::is_schedulable,
     shell::{Page, Shell},
@@ -21,6 +22,7 @@ use crate::{
     },
 };
 
+const ORDER_ROWS: [&str; 3] = ["usulan-tugas-1", "usulan-tugas-2", "usulan-tugas-3"];
 const STARTS_ITSELF: &str = "Mulai sendiri setelah prasyaratnya disetujui";
 
 impl Shell {
@@ -268,6 +270,7 @@ impl Shell {
                     .child(desk.instructions.clone())
                     .child(muted("instruksi-bantuan", help)),
             )
+            .children(self.source_choice(form, cx))
             .child(labelled(
                 "agen-label",
                 "Dikerjakan oleh",
@@ -326,6 +329,41 @@ impl Shell {
                         cx.listener(|shell, _, window, cx| shell.leave_form(window, cx)),
                     )),
             )
+    }
+
+    /// Agen tidak bisa membuka aplikasi. Bahannya dibaca COSMUS lebih dulu, sesudah orangnya menyetujui.
+    fn source_choice(&self, form: &Form, cx: &mut Context<Self>) -> Option<Div> {
+        if let Some(grant) = self.source_of(form, cx) {
+            let label = format!("Baca {} dulu", spelled(&grant.name));
+            return Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().flex().child(check_box(
+                        "baca-dulu".into(),
+                        label,
+                        form.reads_first,
+                        cx.listener(|shell, _, _, cx| {
+                            shell.change_form(|form| form.reads_first = !form.reads_first, cx);
+                        }),
+                    )))
+                    .child(muted(
+                        "baca-dulu-bantuan",
+                        "COSMUS melihat jendelanya, lalu menanyakan persetujuan Anda sebelum membuka apa pun. \
+                         Percakapan yang dibuka bisa tertandai sudah dibaca. Laporannya ditulis agen yang Anda pilih.",
+                    )),
+            );
+        }
+        let text = self.written(cx)?;
+        let is_blind = form.task.is_none()
+            && self.offers(Part::Apps)
+            && wants_reading(&text)
+            && names_a_talk_app(&text)
+            && app_to_read(&text, &self.board()?.targets).is_none();
+        let told = "Agen tidak bisa melihat isi aplikasi itu, karena aplikasinya belum diizinkan. Tambahkan dulu \
+                    aplikasinya di halaman Workflow.";
+        is_blind.then(|| div().child(notice("belum-diizinkan", &Notice::new(Tone::Attention, told))))
     }
 
     // Rincian
@@ -419,6 +457,23 @@ impl Shell {
                     )),
             )
             .when(has_choice, |detail| detail.child(self.model_choice(board, cx)))
+            .children(board.detail.as_ref().and_then(|detail| detail.report.as_ref()).map(|report| {
+                let shown = report.readings.iter().map(|reading| match &reading.text {
+                    Some(text) => outside(&spelled(&reading.label), text, reading.is_cut),
+                    None => {
+                        let text = "Yang terbaca sudah dihapus karena masa simpannya tujuh hari. Untuk melaporkannya \
+                                    lagi, jalankan workflow-nya lagi.";
+                        div().child(line("bacaan-terhapus", text))
+                    }
+                });
+                let shown: Vec<_> = shown.collect();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(muted("bacaan-label", format!("Yang dibaca oleh {}", spelled(&report.workflow))))
+                    .children(shown)
+            }))
             .children(sight_of(board).map(|sight| {
                 let app = spelled(&sight.app);
                 div()
@@ -640,6 +695,9 @@ impl Shell {
     fn result(&self, desk: &Desk, task: &Task, runs: &[Run], index: usize, cx: &mut Context<Self>) -> Div {
         let run = &runs[index];
         let number = runs.len() - index;
+        let agents = self.opened().map(|opened| opened.office.agents.as_slice()).unwrap_or_default();
+        let orders = run.result.as_ref().map(|text| proposed_orders(text, agents)).unwrap_or_default();
+        let delegated = run.id.clone();
         let is_reviewing = is_reviewable(task, index) && run.result.is_some();
         let copied = run.result.clone().or_else(|| run.partial.clone()).unwrap_or_default();
         let id = run.id.clone();
@@ -702,6 +760,29 @@ impl Shell {
             .children(self.plan_offer(run, is_reviewing, cx))
             .when(is_reviewing, |result| {
                 result
+                    .when(!orders.is_empty(), |result| {
+                        let rows = ORDER_ROWS.into_iter().zip(&orders).map(|(id, (agent, text))| {
+                            passage(id, format!("{}: {}", spelled(agent), shown(text)).into())
+                        });
+                        let rows: Vec<_> = rows.collect();
+                        result.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(muted("usulan-tugas", "Diusulkan untuk agen lain"))
+                                .children(rows)
+                                .child(div().flex().child(button(
+                                    "setujui-tugaskan",
+                                    "Setujui dan tugaskan",
+                                    Look::Secondary,
+                                    self.busy.is_none(),
+                                    cx.listener(move |shell, _, window, cx| {
+                                        shell.delegate(delegated.clone(), window, cx);
+                                    }),
+                                ))),
+                        )
+                    })
                     .child(desk.note.clone())
                     .child(
                         div()

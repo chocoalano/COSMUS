@@ -148,12 +148,7 @@ async fn automation(desk: &Desk) -> String {
     let target = app.register_app(&editor().id).await.unwrap();
     let act = Act::on(Purpose::GrantTarget, &target);
     app.enable_target(&target, 1, ActionKey::PLANNABLE, proof(act)).await.unwrap();
-    let step = StepDraft {
-        target_id: target,
-        action: Action::Read { control: control(ControlKind::TextArea, "Isi") },
-        wait_s: None,
-        ask: None,
-    };
+    let step = StepDraft::new(target, Action::Read { control: control(ControlKind::TextArea, "Isi") });
     let project = desk.board().projects[0].id.clone();
     let id = app.create_workflow(&project, "Baca laporan", &new_id()).unwrap();
     let version = app.save_workflow(&id, 1, &Definition::new(vec![step])).unwrap();

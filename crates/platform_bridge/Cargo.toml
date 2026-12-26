@@ -12,6 +12,10 @@ name = "aksesibilitas_macos"
 harness = false
 
 [[test]]
+name = "gulir_macos"
+harness = false
+
+[[test]]
 name = "layar_macos"
 harness = false
 
@@ -44,7 +48,9 @@ objc2-app-kit = { workspace = true, features = [
   "NSButton",
   "NSControl",
   "NSApplication",
+  "NSDockTile",
   "NSEvent",
+  "NSGraphics",
   "NSGraphicsContext",
   "NSMenu",
   "NSMenuItem",
@@ -81,8 +87,11 @@ objc2-app-kit = { workspace = true, features = [
   "NSButton",
   "NSControl",
   "NSGraphics",
+  "NSClipView",
   "NSResponder",
+  "NSScrollView",
   "NSSecureTextField",
+  "NSSlider",
   "NSTextField",
   "NSView",
   "NSWindow",

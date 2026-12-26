@@ -19,8 +19,14 @@ const START: Duration = Duration::from_secs(5);
 const OPERATION: Duration = Duration::from_secs(10);
 /// Tambahan untuk tiap satuan UTF-16 yang diketik. Yang terukur sekitar 4 ms.
 const PER_UNIT: Duration = Duration::from_millis(15);
+/// Untuk menggulir, menunggu isinya diam, dan membaca satu layar.
+const PER_PAGE: Duration = Duration::from_secs(3);
 /// Berapa pun panjang masukannya.
 const LONGEST: Duration = Duration::from_secs(40);
+/// Mencari satu percakapan di daftarnya dan menunggunya terbuka.
+const PER_NAME: Duration = Duration::from_secs(8);
+/// Batas satu langkah yang membuka beberapa percakapan. Masih muat di waktu kerja satu run.
+const LONGEST_TOUR: Duration = Duration::from_secs(240);
 /// Selisih letak antara dua pembacaan layar yang tidak berubah.
 const JITTER: u32 = 6;
 
@@ -168,9 +174,18 @@ pub struct Decided {
     pub principal_id: String,
     pub session_id: String,
     pub channel: Channel,
+    /// Pertanyaannya dibuat untuk chat yang sekarang masih boleh mengelola tim. Bukti kehadirannya diberikan pemilik
+    /// saat menyalakan izin itu.
+    pub is_chat_in_charge: bool,
     pub is_approved: bool,
     pub at_ms: i64,
     pub proof: Option<Proof>,
+}
+
+impl Decided {
+    fn is_by_chat_in_charge(&self) -> bool {
+        self.channel == Channel::Telegram && self.is_chat_in_charge
+    }
 }
 
 /// Bukti kehadiran yang tersimpan bersama keputusannya.
@@ -338,12 +353,19 @@ impl StartedStep {
 }
 
 fn time_for(action: &Action) -> Duration {
-    let typed = match action {
-        Action::ScreenType { value, .. } => value.encode_utf16().count(),
-        _ => 0,
+    if let Action::ScreenTour { names, pages, .. } = action {
+        let each = PER_NAME.saturating_add(PER_PAGE.saturating_mul((*pages).into()));
+        let all = each.saturating_mul(u32::try_from(names.len()).unwrap_or(u32::MAX));
+        return OPERATION.saturating_add(all).min(LONGEST_TOUR);
+    }
+    let more = match action {
+        Action::ScreenType { value, .. } => {
+            PER_UNIT.saturating_mul(u32::try_from(value.encode_utf16().count()).unwrap_or(u32::MAX))
+        }
+        Action::ScreenScroll { pages, .. } => PER_PAGE.saturating_mul((*pages).into()),
+        _ => Duration::ZERO,
     };
-    let typing = PER_UNIT.saturating_mul(u32::try_from(typed).unwrap_or(u32::MAX));
-    OPERATION.saturating_add(typing).min(LONGEST)
+    OPERATION.saturating_add(more).min(LONGEST)
 }
 
 /// Satu-satunya jalan untuk memperoleh [`ApprovedStep`]. Berhenti pada penolakan pertama.
@@ -453,7 +475,11 @@ fn approved(case: &Case, scope: &StepScope, now: i64) -> Result<(), Denied> {
 impl Approval {
     fn was_given(&self, run_id: &str, risk: Risk, may_be_remote: bool) -> bool {
         let is_given = self.decided.as_ref().is_some_and(|decided| {
-            decided.is_approved && (decided.channel == Channel::Desktop || may_be_remote)
+            let is_allowed = match decided.channel {
+                Channel::Desktop => true,
+                Channel::Telegram => may_be_remote || decided.is_chat_in_charge,
+            };
+            decided.is_approved && is_allowed
         });
         is_given && self.run_id == run_id && self.risk == risk
     }
@@ -475,6 +501,10 @@ fn person_present(case: &Case, now: i64) -> Result<(), Denied> {
         };
         // Untuk rencana cukup hadir saat memutuskan. Langkahnya harus dibuktikan masih berlaku sekarang.
         let is_present = approval.decided.as_ref().is_some_and(|decided| {
+            // Umur jawabannya tetap sama dengan jawaban di desktop, dan izin chat-nya dibaca ulang barusan.
+            if decided.is_by_chat_in_charge() {
+                return is_within(approval.created_at_ms, approval.expires_at_ms, decided.at_ms);
+            }
             decided.proof.as_ref().is_some_and(|proof| {
                 proof.purpose == purpose
                     && proof.subject == *subject
@@ -532,7 +562,7 @@ fn element_found(action: &Action, live: &dyn Live) -> Result<Option<Spot>, Denie
         judge_press(label, seen.around.as_ref())?;
     }
     let is_in_place =
-        |asked: Spot| seen.spot.is_some_and(|now| asked.is_same_place(now)) || action.mark().is_none();
+        |asked: Spot| seen.spot.is_some_and(|now| asked.is_same_place(now)) || !action.has_spot();
     ensure(live.asked_spot().is_none_or(is_in_place), Denied::TargetMoved)?;
     Ok(seen.spot)
 }

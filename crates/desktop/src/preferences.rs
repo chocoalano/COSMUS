@@ -25,6 +25,7 @@ impl Shell {
             .children(self.trial_settings(cx))
             .child(self.appearance(snapshot, cx))
             .child(self.lock_settings(&snapshot.settings, cx))
+            .child(self.notice_settings(&snapshot.settings, cx))
             .child(self.staying_section(&snapshot.settings, cx))
             .children(
                 snapshot
@@ -137,6 +138,45 @@ impl Shell {
                  perangkat tidur. Kunci otomatis tidak bisa dimatikan.",
             ))
             .child(group("kunci-waktu", "Terkunci setelah").children(options))
+    }
+
+    fn notice_settings(&self, current: &DeviceSettings, cx: &mut Context<Self>) -> Div {
+        let wanted = DeviceSettings { notifies: !current.notifies, ..*current };
+        let with_sound = DeviceSettings { notify_sound: !current.notify_sound, ..*current };
+        let is_ready = self.busy.is_none();
+        section("pemberitahuan-judul", "Pemberitahuan")
+            .child(switch(
+                "pemberitahuan",
+                "Beri tahu di luar jendela COSMUS",
+                if cfg!(target_os = "macos") {
+                    "Pemberitahuan macOS dan angka di ikon Dock saat ada yang menunggu keputusan, selesai, atau gagal. \
+                     Isinya hanya jumlah, jadi aman terlihat di layar terkunci."
+                } else {
+                    "Pemberitahuan sistem saat ada yang menunggu keputusan, selesai, atau gagal. Isinya hanya jumlah."
+                },
+                current.notifies,
+                is_ready,
+                cx.listener(move |shell, _, window, cx| shell.change_settings(wanted, window, cx)),
+            ))
+            .when(current.notifies, |section| {
+                section
+                    .child(switch(
+                        "suara-pemberitahuan",
+                        "Suara",
+                        "Memutar suara peringatan dari pengaturan suara perangkat ini.",
+                        current.notify_sound,
+                        is_ready,
+                        cx.listener(move |shell, _, window, cx| shell.change_settings(with_sound, window, cx)),
+                    ))
+                    .child(muted("pemberitahuan-izin", text::NOTICE_PERMISSION))
+                    .child(div().flex().child(button(
+                        "contoh-pemberitahuan",
+                        "Kirim contoh",
+                        Look::Secondary,
+                        is_ready,
+                        cx.listener(|shell, _, _, cx| shell.send_sample_notice(cx)),
+                    )))
+            })
     }
 
     fn storage(&self) -> Div {

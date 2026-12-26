@@ -13,8 +13,8 @@ use alat::{
 };
 use cosmus_ai_gateway::Simulator;
 use cosmus_app_core::{
-    AppError, AppService, Confirmation, Part, Planned, PlannedTask, Refusal, Repeat, SessionError, TaskDraft,
-    Terms, Timing,
+    AppError, AppService, Confirmation, DeviceState, Part, Planned, PlannedTask, Refusal, Repeat,
+    SessionError, TaskDraft, Terms, Timing,
     pilot::{
         Consented, Delivery, DeliveryStep, Legal, LegalError, LicenseError, Owner, Phone, PilotConfig,
         PilotError, Stage,
@@ -353,7 +353,7 @@ async fn a_license_for_someone_or_something_else_opens_nothing() {
 async fn a_license_that_ends_while_the_app_is_open_stops_work_and_leaves_the_vault() {
     let pilot = Pilot::slow(Duration::from_secs(60)).await;
     let code = pilot.activate();
-    let watch = tokio::spawn(pilot.app.clone().watch(|| false, || {}));
+    let watch = tokio::spawn(pilot.app.clone().watch(DeviceState::default, || {}));
     let running = pilot.start_task().unwrap();
     let id = pilot.app.opened().unwrap().unwrap().id;
     for _ in 0..500 {
@@ -539,7 +539,7 @@ async fn a_schedule_works_behind_the_lock_but_never_after_the_license() {
     assert!(app.create_schedule(&project, &flow, &daily, true, &new_id()).is_err());
     drop(app);
 
-    let watch = tokio::spawn(pilot.app.clone().watch(|| false, || {}));
+    let watch = tokio::spawn(pilot.app.clone().watch(DeviceState::default, || {}));
     pilot.app.lock();
     pilot.clock.step(4 * MINUTE);
     tokio::time::sleep(Duration::from_millis(700)).await;

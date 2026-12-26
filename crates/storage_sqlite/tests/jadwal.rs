@@ -70,6 +70,7 @@ fn workflow(studio: &Studio) -> (String, Plan) {
         target: Target { id: target, name: "Editor kerja".into(), app, grant_version: 2 },
         action: Action::Read { control },
         wait_s: None,
+        taken: None,
     };
     let digest = Digest::of_text(DEFINITION).to_string();
     (id, Plan { version_id: version, definition_digest: digest, steps: vec![step], part: None })

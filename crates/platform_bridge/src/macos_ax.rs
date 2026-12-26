@@ -183,6 +183,10 @@ impl Node {
 }
 
 /// Yang ada di sebuah titik menurut aplikasinya sendiri.
+/// Kontrol yang di sebagian aplikasi berganti nilai saat digulir.
+const TURNED_BY_SCROLLING: [&str; 6] =
+    ["AXSlider", "AXIncrementor", "AXComboBox", "AXPopUpButton", "AXTextField", "AXDateTimeArea"];
+
 pub struct Under {
     pub is_secret: bool,
     /// Nama tombolnya, bila tombol itu tidak pernah boleh ditekan.
@@ -296,6 +300,20 @@ impl Screen {
             element = parent(&node.element)?;
         }
         None
+    }
+
+    /// Yang ada di titik itu tidak berganti nilai ketika digulir, sejauh aplikasinya menyebutkannya.
+    pub fn may_scroll_at(&self, at: (f64, f64)) -> bool {
+        let mut element = self.hit(at);
+        for _ in 0..NESTED {
+            let Some(current) = element else { break };
+            let role = text(&current, "AXRole").ok().flatten().unwrap_or_default();
+            if TURNED_BY_SCROLLING.contains(&&*role) {
+                return false;
+            }
+            element = parent(&current);
+        }
+        true
     }
 
     /// Ketikan berikutnya masuk ke kolom ini, menurut aplikasinya sendiri.

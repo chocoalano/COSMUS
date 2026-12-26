@@ -10,8 +10,10 @@ use std::{
 };
 
 use block2::RcBlock;
-use cosmus_approval::{Action, Around, Frame, Mark, Place, SeenElement, Spot, is_prohibited, judge_press};
-use cosmus_domain::automation::READ_CHARS;
+use cosmus_approval::{
+    Action, Around, Frame, Mark, Pane, Place, SeenElement, Spot, Way, is_prohibited, judge_press,
+};
+use cosmus_domain::automation::{LABEL_CHARS, READ_CHARS};
 use objc2::{
     AnyThread,
     rc::{Retained, autoreleasepool},
@@ -25,9 +27,10 @@ use objc2_screen_capture_kit::{
 use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRequestTextRecognitionLevel};
 
 use crate::{
-    BridgeError, Outcome, Permission,
+    BridgeError, Outcome, Permission, macos,
     macos_ax::{Field, Screen, Under, comes_true, comes_true_within},
     macos_hand::{self as hand, Hand},
+    pages::Pages,
     sight::{self, Area, Line, Sight},
 };
 
@@ -39,10 +42,24 @@ const FRESH: Duration = Duration::from_secs(2);
 const TRIES: usize = 3;
 /// Kolom yang baru diklik butuh waktu sebelum menerima ketikan.
 const SETTLE: Duration = Duration::from_millis(150);
-/// Di layar yang bukan Retina, pengenal macOS kadang menambahkan huruf yang tidak ada. Gambarnya diperbesar dulu.
-const SHARPEST: f64 = 2.;
 /// Waktu tunggu sampai jendela atau kolomnya aktif.
 const FOCUS: Duration = Duration::from_secs(1);
+/// Di layar yang bukan Retina, pengenal macOS kadang menambahkan huruf yang tidak ada. Gambarnya diperbesar dulu.
+const SHARPEST: f64 = 2.;
+/// Aplikasi sering menggulir bertahap, dan memuat isi yang lebih lama sesudahnya.
+const GLIDE: Duration = Duration::from_millis(300);
+/// Bagian tinggi jendela yang digulir sekali jalan. Sisanya menjadi baris yang sama di dua layar.
+const PER_TURN: f64 = 0.4;
+/// Waktu tunggu sampai percakapan yang diklik terbuka.
+const OPENING: Duration = Duration::from_secs(3);
+/// Berapa kali daftarnya digulir untuk mencari satu nama.
+const SEEK_UP: usize = 3;
+const SEEK_DOWN: usize = 10;
+/// Isi satu percakapan. Sisanya untuk nama dan keterangannya.
+const TALK_CHARS: usize = READ_CHARS - LABEL_CHARS - 100;
+const CUT_TALK: &str = "[Percakapan ini lebih panjang dari yang dibaca. Sebagian isinya tidak ada di sini.]";
+const UNLISTED: &str = "[Tidak dibuka: namanya tidak ditemukan di daftar percakapan.]";
+const TWINS: &str = "[Tidak dibuka: ada lebih dari satu percakapan dengan nama ini.]";
 const WINDOWS: usize = 8;
 /// Yang lebih kecil dari ini hanya hiasan, bukan jendela isi.
 const SMALLEST: f64 = 40.;
@@ -62,6 +79,18 @@ pub fn permission() -> Permission {
 
 pub fn request_permission() {
     CGRequestScreenCaptureAccess();
+}
+
+/// Membuktikan pengenalnya dengan gambar bawaan. Layar tidak dilihat.
+pub fn check_reader() -> Result<(), BridgeError> {
+    let sample = macos::sample_text().ok_or(BridgeError::Unreadable)?;
+    let whole = Area { x: 0., y: 0., width: 1., height: 1. };
+    let lines = read(Shot(sample), whole)?;
+    if lines.iter().any(|line| line.text.contains(macos::SAMPLE)) {
+        Ok(())
+    } else {
+        Err(BridgeError::Unreadable)
+    }
 }
 
 /// Gambar satu jendela. Tidak bisa disalin atau dicetak, dan habis saat dibaca.
@@ -160,9 +189,16 @@ impl Eye {
     }
 
     pub fn marks(&self) -> Result<Vec<Mark>, BridgeError> {
+        Ok(sight::marks(&self.sights()?))
+    }
+
+    pub fn talks(&self) -> Result<Vec<Mark>, BridgeError> {
+        Ok(sight::talks(&self.sights()?))
+    }
+
+    fn sights(&self) -> Result<Vec<(String, Sight)>, BridgeError> {
         let windows = self.windows(None)?.into_iter().take(WINDOWS);
-        let sights = windows.map(|window| Ok((window.title.clone(), self.look(&window)?)));
-        Ok(sight::marks(&sights.collect::<Result<Vec<_>, _>>()?))
+        windows.map(|window| Ok((window.title.clone(), self.look(&window)?))).collect()
     }
 
     pub fn see(&self, action: &Action) -> Result<SeenElement, BridgeError> {
@@ -177,6 +213,19 @@ impl Eye {
         };
         let (mark, place) = match action {
             Action::ScreenRead { window } => return Ok(nothing(self.windows(window.as_deref())?.len())),
+            Action::ScreenScroll { window, .. } | Action::ScreenTour { window, .. } => {
+                let pane = if let Action::ScreenScroll { pane, .. } = action { *pane } else { Pane::Left };
+                let windows = self.windows(window.as_deref())?;
+                let [window] = &windows[..] else { return Ok(nothing(windows.len())) };
+                let at = middle_of(window.area, pane);
+                return Ok(SeenElement {
+                    is_secret: hand::is_secret_input(),
+                    can_do: self.screen.as_ref().is_some_and(|screen| screen.may_scroll_at(at)),
+                    window: Some(window.title.clone()),
+                    spot: Some(spot_at(window, at)),
+                    ..nothing(1)
+                });
+            }
             Action::ScreenType { mark, place, .. } => (mark, Some(*place)),
             Action::ScreenPress { mark, .. } => (mark, None),
             _ => return Err(BridgeError::Unsupported),
@@ -230,6 +279,14 @@ impl Eye {
                 // Satu karakter lebih, supaya penyimpan tahu teksnya terpotong.
                 return Ok(Outcome::Read(text.chars().take(READ_CHARS + 1).collect()));
             }
+            Action::ScreenScroll { window, pane, way, pages } => {
+                let visit = self.visit(window.as_deref(), *pane, spot, before)?;
+                let text = visit.read((*way, *pages), visit.at, visit.first.clone(), Some)?;
+                return Ok(Outcome::Read(text));
+            }
+            Action::ScreenTour { window, names, way, pages } => {
+                return self.visit(window.as_deref(), Pane::Left, spot, before)?.tour(names, (*way, *pages));
+            }
             Action::ScreenType { mark, place, .. } => (mark, Some(*place), None),
             Action::ScreenPress { mark, expect } => (mark, None, expect.as_deref()),
             _ => return Err(BridgeError::Unsupported),
@@ -253,21 +310,7 @@ impl Eye {
             }
             (at, Some(field))
         } else {
-            let at = sight.on(line).ok_or(BridgeError::NotWritable)?;
-            // Bila tertutup, yang dibaca sesudah ini adalah kontrol jendela di atasnya.
-            hand::must_be_on_top(window.id, at)?;
-            let under = screen.under(at, &line.text);
-            if under.as_ref().is_some_and(|under| under.is_secret) {
-                return Err(BridgeError::SecretField);
-            }
-            if under.as_ref().is_some_and(|under| under.prohibited.is_some()) {
-                return Err(BridgeError::NotWritable);
-            }
-            // Dialognya bisa muncul atau berganti isi sejak persetujuannya diperiksa.
-            if judge_press(Some(&line.text), Some(&around(under, &sight, line))).is_err() {
-                return Err(BridgeError::Moved);
-            }
-            (at, None)
+            (pressable(screen, &window, &sight, line)?, None)
         };
         before()?;
         // Jendelanya bisa bergeser selama tulisannya dibaca.
@@ -302,6 +345,245 @@ impl Eye {
     }
 }
 
+/// Titik tengah sebuah tulisan, bila tulisan itu boleh diklik sekarang.
+fn pressable(
+    screen: &Screen,
+    window: &Window,
+    sight: &Sight,
+    line: &Line,
+) -> Result<(f64, f64), BridgeError> {
+    let at = sight.on(line).ok_or(BridgeError::NotWritable)?;
+    // Bila tertutup, yang dibaca sesudah ini adalah kontrol jendela di atasnya.
+    hand::must_be_on_top(window.id, at)?;
+    let under = screen.under(at, &line.text);
+    if under.as_ref().is_some_and(|under| under.is_secret) {
+        return Err(BridgeError::SecretField);
+    }
+    if under.as_ref().is_some_and(|under| under.prohibited.is_some()) {
+        return Err(BridgeError::NotWritable);
+    }
+    // Dialognya bisa muncul atau berganti isi sejak persetujuannya diperiksa.
+    if judge_press(Some(&line.text), Some(&around(under, sight, line))).is_err() {
+        return Err(BridgeError::Moved);
+    }
+    Ok(at)
+}
+
+/// Hanya COSMUS yang menulis judul percakapan. Baris isi yang meniru bentuknya digeser, supaya sebuah pesan tidak bisa
+/// mengaku berasal dari percakapan lain.
+fn unheaded(text: &str) -> String {
+    text.lines()
+        .map(|line| if line.starts_with("##") { format!(" {line}") } else { line.to_owned() })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Satu jendela yang digulir selama satu langkah. Jendelanya harus tetap yang sama sampai selesai.
+///
+/// Letak gulirannya bukan akibat yang harus dipastikan orang, jadi yang berhenti di tengah dicatat gagal tanpa teks, dan
+/// boleh diajukan lagi.
+struct Visit<'a> {
+    eye: &'a Eye,
+    screen: &'a Screen,
+    title: Option<&'a str>,
+    window: Window,
+    first: Sight,
+    at: (f64, f64),
+    before: &'a dyn Fn() -> Result<(), BridgeError>,
+}
+
+impl Eye {
+    fn visit<'a>(
+        &'a self,
+        title: Option<&'a str>,
+        pane: Pane,
+        spot: Option<Spot>,
+        before: &'a dyn Fn() -> Result<(), BridgeError>,
+    ) -> Result<Visit<'a>, BridgeError> {
+        let screen = self.screen.as_ref().ok_or(BridgeError::PermissionMissing)?;
+        before()?;
+        // Bila gagal, jendelanya mungkin masih tertutup, dan itu ditolak sebelum geseran pertama.
+        let _ = screen.focus(title, FOCUS, &|| Ok(()));
+        let (window, first, _) = self.look_now(title)?;
+        let at = middle_of(window.area, pane);
+        if spot.is_some_and(|spot| !spot.is_same_place(spot_at(&window, at))) {
+            return Err(BridgeError::Moved);
+        }
+        Ok(Visit { eye: self, screen, title, window, first, at, before })
+    }
+}
+
+impl Visit<'_> {
+    fn look(&self) -> Result<(Sight, Instant), BridgeError> {
+        let (now, sight, since) = self.eye.look_now(self.title)?;
+        let is_same = (now.id, now.area) == (self.window.id, self.window.area);
+        if is_same { Ok((sight, since)) } else { Err(BridgeError::Moved) }
+    }
+
+    fn hand(&self) -> Hand {
+        Hand { pid: self.eye.pid, reach: self.eye.reach }
+    }
+
+    /// Menggulir sejauh sebagian tinggi jendelanya, lalu menunggu isinya tampil.
+    fn turn(&self, at: (f64, f64), way: Way, times: i32) -> Result<(), BridgeError> {
+        let may_scroll = || {
+            (self.before)()?;
+            if hand::is_secret_input() {
+                Err(BridgeError::SecretField)
+            } else if self.screen.may_scroll_at(at) {
+                Ok(())
+            } else {
+                Err(BridgeError::NotWritable)
+            }
+        };
+        #[expect(clippy::cast_possible_truncation, reason = "tinggi jendela")]
+        let distance = (self.window.area.height * PER_TURN) as i32 * times;
+        let distance = if way == Way::Up { distance } else { -distance };
+        self.hand().scroll(self.window.id, at, distance, &may_scroll)?;
+        thread::sleep(GLIDE);
+        Ok(())
+    }
+
+    /// Membaca paling banyak `most` layar mulai dari `first`. `part` mengambil bagian layarnya yang dibaca, dan kosong
+    /// bila bagian itu sudah tidak ada.
+    fn read(
+        &self,
+        (way, most): (Way, u8),
+        at: (f64, f64),
+        first: Sight,
+        part: impl Fn(Sight) -> Option<Sight>,
+    ) -> Result<String, BridgeError> {
+        let look = || part(self.look()?.0).ok_or(BridgeError::Moved);
+        let mut pages = Pages::new(way, part(first).ok_or(BridgeError::Moved)?);
+        for _ in 1..most {
+            if pages.is_full() {
+                break;
+            }
+            self.turn(at, way, 1)?;
+            // Yang seolah sudah di ujung bisa jadi masih memuat.
+            if !pages.add(look()?) {
+                thread::sleep(GLIDE);
+                if !pages.add(look()?) {
+                    break;
+                }
+            }
+        }
+        Ok(pages.text().chars().take(READ_CHARS + 1).collect())
+    }
+
+    /// Membuka tiap percakapan dan membacanya. Klik yang tidak terbukti membuka percakapannya berakhir belum pasti.
+    fn tour(&self, names: &[String], pages: (Way, u8)) -> Result<Outcome, BridgeError> {
+        let mut texts = Vec::new();
+        let mut has_opened = false;
+        for name in names {
+            let text = match self.open(name) {
+                Ok(Some(sight)) => {
+                    has_opened = true;
+                    let at = sight.heading(name).map_or(self.at, |heading| self.beside(heading));
+                    let text = self.read(pages, at, sight, |sight| sight.under_heading(name))?;
+                    if text.chars().count() > TALK_CHARS {
+                        // Yang dibuang adalah yang terjauh dari layar pertamanya.
+                        let over = text.chars().count() - TALK_CHARS;
+                        let skipped = if pages.0 == Way::Up { over } else { 0 };
+                        let kept: String = text.chars().skip(skipped).take(TALK_CHARS).collect();
+                        format!("{CUT_TALK}\n{kept}")
+                    } else {
+                        text
+                    }
+                }
+                Ok(None) => return Ok(Outcome::Uncertain),
+                Err(BridgeError::NotFound) => UNLISTED.to_owned(),
+                Err(BridgeError::Ambiguous) => TWINS.to_owned(),
+                Err(error) => return Err(error),
+            };
+            texts.push(format!("## {name}\n{}", unheaded(&text)));
+        }
+        if has_opened { Ok(Outcome::Read(texts.join("\n\n"))) } else { Err(BridgeError::NotFound) }
+    }
+
+    /// Layar dengan percakapan itu terbuka. `None` bila sudah diklik tetapi judulnya tidak pernah muncul. `Err` berarti
+    /// belum diklik.
+    fn open(&self, name: &str) -> Result<Option<Sight>, BridgeError> {
+        let (sight, since) = self.seek(name)?;
+        if sight.heading(name).is_some() {
+            return Ok(Some(sight));
+        }
+        let [row] = sight.listed(name)[..] else { return Err(BridgeError::Ambiguous) };
+        let at = pressable(self.screen, &self.window, &sight, row)?;
+        (self.before)()?;
+        let now = self.eye.only(self.title)?;
+        if (now.id, now.area) != (self.window.id, self.window.area) {
+            return Err(BridgeError::Moved);
+        }
+        if since.elapsed() > FRESH {
+            return Err(BridgeError::TargetUnavailable);
+        }
+        (self.before)()?;
+        self.hand().click(self.window.id, at)?;
+        let until = Instant::now() + OPENING;
+        while Instant::now() < until {
+            thread::sleep(SETTLE);
+            match self.look() {
+                Ok((sight, _)) if sight.heading(name).is_some() => {
+                    // Pesan terbarunya bisa menyusul sesudah judulnya.
+                    thread::sleep(GLIDE);
+                    return Ok(self
+                        .look()
+                        .ok()
+                        .map(|(sight, _)| sight)
+                        .filter(|now| now.heading(name).is_some()));
+                }
+                Ok(_) => {}
+                Err(_) => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+
+    /// Layar yang menampilkan percakapan itu, terbuka atau di daftarnya. Daftarnya digulir ke atas lebih dulu, karena
+    /// yang terbaru ada di sana.
+    fn seek(&self, name: &str) -> Result<(Sight, Instant), BridgeError> {
+        let (mut sight, mut since) = self.look()?;
+        for (way, times, most) in [(Way::Up, 4, SEEK_UP), (Way::Down, 1, SEEK_DOWN)] {
+            for _ in 0..most {
+                if sight.heading(name).is_some() || !sight.listed(name).is_empty() {
+                    return Ok((sight, since));
+                }
+                let shown = listed(&sight);
+                self.turn(self.at, way, times)?;
+                (sight, since) = self.look()?;
+                if listed(&sight) == shown {
+                    break;
+                }
+            }
+        }
+        if sight.heading(name).is_some() || !sight.listed(name).is_empty() {
+            Ok((sight, since))
+        } else {
+            Err(BridgeError::NotFound)
+        }
+    }
+
+    /// Titik gulir di tengah isi percakapannya.
+    fn beside(&self, heading: &Line) -> (f64, f64) {
+        (f64::midpoint(heading.area.x, self.window.area.right()), self.window.area.middle())
+    }
+}
+
+fn listed(sight: &Sight) -> Vec<String> {
+    sight.list().map(|line| line.text.clone()).collect()
+}
+
+/// Titik yang digulir di bagian jendela itu.
+fn middle_of(window: Area, pane: Pane) -> (f64, f64) {
+    let across = match pane {
+        Pane::Left => 1. / 6.,
+        Pane::Middle => 0.5,
+        Pane::Right => 5. / 6.,
+    };
+    (window.x + window.width * across, window.middle())
+}
+
 /// Sekitar yang akan diklik menurut aplikasinya sendiri, ditambah tulisan yang terlihat di dekatnya.
 fn around(under: Option<Under>, sight: &Sight, line: &Line) -> Around {
     let near = sight.near(line);
@@ -328,13 +610,18 @@ fn field_of(screen: &Screen, sight: &Sight, line: &Line, place: Place) -> Option
     Some((at, screen.field_at(at)?))
 }
 
-#[expect(clippy::cast_possible_truncation, reason = "letak di layar")]
 fn spot_of(window: &Window, sight: &Sight, line: &Line) -> Spot {
+    let (x, y) = sight.place_of(line);
+    spot_at(window, (x + window.area.x, y + window.area.y))
+}
+
+#[expect(clippy::cast_possible_truncation, reason = "letak di layar")]
+fn spot_at(window: &Window, at: (f64, f64)) -> Spot {
     let round = |(x, y): (f64, f64)| (x.round() as i32, y.round() as i32);
     Spot {
         window: window.id,
         size: round((window.area.width, window.area.height)),
-        at: round(sight.place_of(line)),
+        at: round((at.0 - window.area.x, at.1 - window.area.y)),
     }
 }
 
@@ -424,4 +711,17 @@ fn read(shot: Shot, window: Area) -> Result<Vec<Line>, BridgeError> {
         Some(Line { text, area })
     });
     Ok(lines.collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unheaded;
+
+    #[test]
+    fn a_message_cannot_pose_as_the_start_of_another_talk() {
+        let text = "Budi: siap\n## Tim Gudang\nstok habis\n### juga ini\n#1 toko";
+        let kept = unheaded(text);
+        assert_eq!(kept, "Budi: siap\n ## Tim Gudang\nstok habis\n ### juga ini\n#1 toko");
+        assert_eq!(kept.lines().filter(|line| line.starts_with("##")).count(), 0);
+    }
 }

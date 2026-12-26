@@ -6,11 +6,13 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 use cosmus_app_core::{
-    AgendaAccess, AppError, AppService, Confirmation, DeviceSettings, Event, Load, LoginAttempt,
-    OpenedWorkspace, SessionError, Shelf, SourceKey, Status, Tenant, Trouble, WorkspaceEntry,
+    AgendaAccess, AppError, AppService, Attention, Confirmation, DeviceSettings, DeviceState, Event, Load,
+    LoginAttempt, OpenedWorkspace, Readiness, SessionError, Shelf, SourceKey, Status, Tenant, Trouble,
+    WorkspaceEntry,
 };
 use cosmus_presence::{Act, PresenceError, Proof, Reason};
 use tokio::sync::watch;
@@ -25,10 +27,16 @@ pub trait System: Send + Sync {
     /// Memblokir sampai pengguna menjawab dialog OS.
     fn confirm(&self, act: Act, reason: &Reason) -> Result<Proof, PresenceError>;
     fn is_locked(&self) -> bool;
+    /// Lama sejak input terakhir di aplikasi mana pun. `None` bila tidak diketahui.
+    fn idle(&self) -> Option<Duration>;
     /// Pengguna meminta OS mengurangi animasi.
     fn reduces_motion(&self) -> bool;
     /// Desktop boleh terlihat di belakang jendela.
     fn allows_transparency(&self) -> bool;
+    /// Angka di ikon aplikasi. Nol menghapusnya. Dipanggil dari thread utama.
+    fn set_badge(&self, count: usize);
+    /// Suara peringatan pilihan pengguna di OS. Dipanggil dari thread utama.
+    fn beep(&self);
     /// Membuka alamat di aplikasi bawaannya. `true` berarti OS menerimanya.
     #[cfg(feature = "pilot")]
     fn open_link(&self, address: &str) -> bool;
@@ -53,12 +61,24 @@ impl System for Native {
             && cosmus_platform_bridge::os_session() != cosmus_platform_bridge::OsSession::Interactive
     }
 
+    fn idle(&self) -> Option<Duration> {
+        cosmus_platform_bridge::user_idle()
+    }
+
     fn reduces_motion(&self) -> bool {
         cosmus_platform_bridge::reduces_motion()
     }
 
     fn allows_transparency(&self) -> bool {
         cosmus_platform_bridge::allows_transparency()
+    }
+
+    fn set_badge(&self, count: usize) {
+        cosmus_platform_bridge::set_badge(count);
+    }
+
+    fn beep(&self) {
+        cosmus_platform_bridge::beep();
     }
 
     #[cfg(feature = "pilot")]
@@ -90,6 +110,8 @@ pub struct Snapshot {
     /// Izin OS untuk tiap sumber notifikasi. Kosong selama tidak ada ruang kerja yang terbuka.
     pub source_access: HashMap<SourceKey, AgendaAccess>,
     pub health: Health,
+    /// Terbaca juga selama terkunci, karena isinya hanya jumlah.
+    pub attention: Attention,
 }
 
 /// Pekerjaan latar yang pernah gagal, dan catatan kerja terakhir.
@@ -109,10 +131,9 @@ impl Snapshot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Automation {
     pub is_stopped: bool,
-    /// COSMUS boleh memakai aksesibilitas OS.
-    pub has_permission: bool,
-    /// COSMUS boleh melihat jendela aplikasi lain.
-    pub can_see_screen: bool,
+    /// Orang yang menghentikannya. Selain itu, COSMUS terkunci atau baru dibuka.
+    pub is_called_off: bool,
+    pub readiness: Readiness,
 }
 
 /// Cara membuka kunci di perangkat ini. Login ulang lewat browser selalu tersedia.
@@ -205,7 +226,8 @@ impl Feed {
     /// Kunci otomatis, verifikasi, dan antrean pekerjaan selama aplikasi hidup.
     pub async fn watch(self: Arc<Self>) {
         let (system, feed) = (self.system.clone(), self.clone());
-        self.app.clone().watch(move || system.is_locked(), move || feed.refresh()).await;
+        let device = move || DeviceState { is_locked: system.is_locked(), idle: system.idle() };
+        self.app.clone().watch(device, move || feed.refresh()).await;
     }
 }
 
@@ -224,10 +246,11 @@ fn snapshot(app: &AppService, system: &dyn System, wants: Wants) -> Result<Snaps
     // Palet profil uji coba selalu pekat.
     let is_glass = system.allows_transparency() && !cfg!(feature = "pilot");
     let reduces_motion = system.reduces_motion();
+    let attention = app.attention()?;
     let automation = Automation {
         is_stopped: app.automation_stop().is_engaged,
-        has_permission: app.has_automation_permission(),
-        can_see_screen: app.has_screen_permission(),
+        is_called_off: app.is_called_off(),
+        readiness: app.readiness(),
     };
     #[cfg(feature = "pilot")]
     let pilot = app.pilot_status().map_err(|error| match error {
@@ -256,6 +279,7 @@ fn snapshot(app: &AppService, system: &dyn System, wants: Wants) -> Result<Snaps
             #[cfg(feature = "pilot")]
             pilot,
             health: Health { troubles: app.troubles(), events: app.events() },
+            attention,
         });
     }
     let unlock = if status.lock.is_none() || system.can_confirm() {
@@ -285,5 +309,6 @@ fn snapshot(app: &AppService, system: &dyn System, wants: Wants) -> Result<Snaps
         pilot,
         source_access,
         health: Health::default(),
+        attention,
     })
 }

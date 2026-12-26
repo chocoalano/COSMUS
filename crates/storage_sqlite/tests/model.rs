@@ -307,12 +307,8 @@ fn file_names_stay_out_of_the_security_record() {
 fn a_model_leaves_memory_after_one_to_sixty_minutes() {
     let device = Device::new();
     assert_eq!(device.registry.device_settings().unwrap().unload_model_after_minutes, 5);
-    let wanted = |minutes| DeviceSettings {
-        lock_after_minutes: 5,
-        theme: Theme::Dark,
-        unload_model_after_minutes: minutes,
-        keep_running: false,
-    };
+    let wanted =
+        |minutes| DeviceSettings { unload_model_after_minutes: minutes, ..DeviceSettings::default() };
     let save = |minutes| device.registry.save_device_settings(&device.owner, "s-1", &wanted(minutes), T0);
     for minutes in [0, 61] {
         assert!(matches!(save(minutes), Err(StoreError::InvalidSetting)), "{minutes}");

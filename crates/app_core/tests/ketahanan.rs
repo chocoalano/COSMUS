@@ -12,7 +12,7 @@ use std::{
 
 use alat::{Desk, Device, watch_with};
 use cosmus_ai_gateway::{Answer, Counted, GatewayError, InferenceGateway, Model, Reply, Request, Simulator};
-use cosmus_app_core::{Board, Run};
+use cosmus_app_core::{Board, DeviceSettings, DeviceState, LockReason, Run, Waiting};
 use cosmus_domain::work::{Decision, RunStatus, TaskStatus, Template};
 
 type Act = Box<dyn Fn() -> Answer + Send>;
@@ -98,7 +98,7 @@ async fn a_crashed_part_starts_again_and_is_reported() {
     let (mut desk, task) = desk(&gateway).await;
     desk.watch.abort();
     // Layarnya juga gagal terus, dan itu tidak menghentikan apa pun.
-    desk.watch = watch_with(&desk.device, || false, || panic!("layar gagal"));
+    desk.watch = watch_with(&desk.device, DeviceState::default, || panic!("layar gagal"));
     start(&desk, &task);
     gateway.is_broken.store(true, SeqCst);
     let since = Instant::now();
@@ -128,8 +128,12 @@ async fn a_blocked_worker_does_not_delay_the_lock() {
     let (mut desk, task) = desk(&gateway).await;
     desk.watch.abort();
     let is_os_locked = entered.clone();
-    let _other = watch_with(&Device::beside(&desk.device), || false, || {});
-    desk.watch = watch_with(&desk.device, move || is_os_locked.load(SeqCst), || {});
+    let _other = watch_with(&Device::beside(&desk.device), DeviceState::default, || {});
+    desk.watch = watch_with(
+        &desk.device,
+        move || DeviceState { is_locked: is_os_locked.load(SeqCst), idle: None },
+        || {},
+    );
     let app = desk.device.app.clone();
     let locked = std::thread::spawn(move || {
         while !entered.load(SeqCst) {
@@ -148,6 +152,68 @@ async fn a_blocked_worker_does_not_delay_the_lock() {
     }
     let waited = locked.join().unwrap();
     assert!(waited < Duration::from_secs(3), "terkunci sesudah {waited:?}");
+}
+
+/// Penjaga kunci meneruskan input di aplikasi lain, dan mengunci begitu OS tidak lagi melaporkannya.
+#[tokio::test]
+async fn the_watcher_counts_input_in_other_apps() {
+    let (mut desk, _) = desk(&Scripted::new(|| says("Tidak dipakai."))).await;
+    desk.watch.abort();
+    let app = desk.device.app.clone();
+    app.change_device_settings(&DeviceSettings { lock_after_minutes: 1, ..DeviceSettings::default() })
+        .unwrap();
+    let (is_away, beats) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+    let (away, seen) = (is_away.clone(), beats.clone());
+    let state = move || {
+        seen.fetch_add(1, SeqCst);
+        DeviceState { is_locked: false, idle: (!away.load(SeqCst)).then_some(Duration::ZERO) }
+    };
+    desk.watch = watch_with(&desk.device, state, || {});
+    let beat = async || {
+        let next = beats.load(SeqCst) + 2;
+        while beats.load(SeqCst) < next {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    beat().await;
+    for _ in 0..4 {
+        desk.device.clock.step(25_000);
+        beat().await;
+    }
+    assert_eq!(app.status().unwrap().lock, None);
+    is_away.store(true, SeqCst);
+    beat().await;
+    for _ in 0..3 {
+        desk.device.clock.step(25_000);
+        beat().await;
+    }
+    assert_eq!(app.status().unwrap().lock, Some(LockReason::Idle));
+}
+
+/// Jumlah yang menunggu orang terbaca juga selama terkunci, tanpa judul, dan hilang bersama ruang kerjanya.
+#[tokio::test]
+async fn what_waits_is_still_counted_behind_the_lock() {
+    let (desk, _) = desk(&Scripted::new(|| says("Brief."))).await;
+    let app = desk.device.app.clone();
+    let before = app.attention().unwrap();
+    let task = desk.task(Template::Checklist, "Satu", &[]);
+    desk.start(&task, &[]).unwrap();
+    app.lock();
+    let mut now = app.attention().unwrap();
+    for _ in 0..1_000 {
+        if now.waiting.results > before.waiting.results {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        now = app.attention().unwrap();
+    }
+    assert_eq!(now.waiting.results, before.waiting.results + 1);
+    assert_eq!(now.news.results, before.news.results + 1);
+    assert_eq!(app.attention().unwrap(), now, "dibaca lagi tidak menambah apa pun");
+    assert!(app.opened().is_err(), "isi ruang kerjanya tetap tertutup");
+    app.close_workspace();
+    let closed = app.attention().unwrap();
+    assert_eq!((closed.waiting, closed.news), (Waiting::default(), now.news));
 }
 
 /// Jawaban yang gagal ditulis tidak hilang, dan menyimpannya lagi tidak memanggil model.

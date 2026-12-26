@@ -73,7 +73,7 @@ async fn a_silent_login_to_a_known_account_still_needs_the_person() {
     device.sessions.sign_out().await.unwrap();
     device.sign_in_after(long_ago).await.unwrap();
     assert_eq!(device.status().state, SessionState::Online);
-    assert!(device.status().lock.is_some(), "terbuka tanpa bukti siapa yang masuk");
+    assert_eq!(device.status().lock, Some(LockReason::SilentSignIn), "terbuka tanpa bukti siapa yang masuk");
     assert_eq!(device.refused(Need::Local), Some("APP_LOCKED"));
     assert_eq!(device.sessions.pin_attempts_left(), Some(0), "percobaan PIN tidak boleh kembali");
     device.unlock();
@@ -96,6 +96,45 @@ async fn fifteen_minutes_without_input_lock_the_app() {
     assert_eq!(device.status().lock, Some(LockReason::Idle));
     device.sessions.input();
     assert_eq!(device.status().lock, Some(LockReason::Idle), "input tidak membuka kunci");
+}
+
+/// Orang yang bekerja di aplikasi lain masih ada di depan perangkatnya.
+#[tokio::test]
+async fn work_in_another_app_keeps_the_app_open() {
+    let device = Device::signed_in().await;
+    for _ in 0..4 {
+        device.pass(10 * MINUTE);
+        device.sessions.used_elsewhere(Duration::from_secs(2));
+    }
+    device.pass(14 * MINUTE);
+    assert_eq!(device.status().lock, None);
+    device.pass(MINUTE);
+    assert_eq!(device.status().lock, Some(LockReason::Idle));
+    device.sessions.used_elsewhere(Duration::ZERO);
+    device.sessions.tick(false);
+    assert_eq!(device.status().lock, Some(LockReason::Idle), "input di aplikasi lain tidak membuka kunci");
+}
+
+/// Laporan OS hanya bisa memajukan saat input terakhir, sejauh yang benar-benar terjadi.
+#[tokio::test]
+async fn an_old_input_elsewhere_adds_no_time() {
+    let device = Device::signed_in().await;
+    device.pass(10 * MINUTE);
+    device.sessions.used_elsewhere(Duration::from_secs(5 * 60));
+    device.sessions.used_elsewhere(Duration::from_secs(3600));
+    device.pass(9 * MINUTE);
+    assert_eq!(device.status().lock, None);
+    device.pass(MINUTE);
+    assert_eq!(device.status().lock, Some(LockReason::Idle));
+}
+
+#[tokio::test]
+async fn sleep_locks_even_when_the_system_reports_recent_input() {
+    let device = Device::signed_in().await;
+    device.sleep(MINUTE);
+    device.sessions.used_elsewhere(Duration::ZERO);
+    device.sessions.tick(false);
+    assert_eq!(device.status().lock, Some(LockReason::Slept));
 }
 
 #[tokio::test]

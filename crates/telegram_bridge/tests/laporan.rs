@@ -7,8 +7,17 @@ use cosmus_domain::{
 };
 use cosmus_telegram_bridge::{Counts, Report, RunLine, TEXT_CHARS, TaskLine, Why, safe_title};
 
-const COUNTS: Counts =
-    Counts { waiting_tasks: 3, in_progress: 1, in_review: 2, waiting_runs: 4, running: 0, tokens: 1250 };
+const COUNTS: Counts = Counts {
+    waiting_tasks: 3,
+    in_progress: 1,
+    in_review: 2,
+    waiting_runs: 4,
+    unsure_runs: 6,
+    running: 0,
+    finished_runs: 7,
+    failed_runs: 8,
+    tokens: 1250,
+};
 
 fn all() -> Vec<Report> {
     let title = || "Naskah iklan".to_owned();
@@ -26,7 +35,10 @@ fn all() -> Vec<Report> {
         Report::Approvals {
             runs: vec![RunLine { reference: "00abcdef".into(), risk: Risk::UiWrite, title: Some(title()) }],
             more: 2,
+            unsure: 3,
+            asks_all: false,
         },
+        Report::Waiting { approvals: 2, unsure: 1 },
         Report::ApprovalRequest {
             approval_id: "a".into(),
             reference: "00abcdef".into(),
@@ -100,8 +112,42 @@ fn the_text_says_what_the_person_needs() {
     let write = text(Report::Approvals {
         runs: vec![RunLine { reference: "00abcdef".into(), risk: Risk::ExternalSend, title: None }],
         more: 0,
+        unsure: 0,
+        asks_all: false,
     });
     assert!(write.contains("di komputer"), "{write}");
+}
+
+/// Ringkasannya menyebut hasil dan yang menunggu keputusan, dan yang terkunci hanya menyebut jumlahnya.
+#[test]
+fn a_summary_names_success_failure_and_what_waits() {
+    let daily = Report::Daily { counts: COUNTS }.text();
+    for part in ["4 menunggu persetujuan", "6 perlu dipastikan", "7 selesai", "8 gagal"] {
+        assert!(daily.contains(part), "{part} tidak ada di {daily}");
+    }
+    let locked = Report::Waiting { approvals: 2, unsure: 1 }.text();
+    for part in ["2 run menunggu persetujuan", "1 run perlu dipastikan", "terkunci", "di komputer"] {
+        assert!(locked.contains(part), "{part} tidak ada di {locked}");
+    }
+    let quiet = Report::Waiting { approvals: 0, unsure: 0 }.text();
+    assert!(quiet.contains("Tidak ada run yang menunggu"), "{quiet}");
+    let unsure = Report::Approvals { runs: Vec::new(), more: 0, unsure: 2, asks_all: false }.text();
+    assert!(unsure.contains("2 run perlu dipastikan"), "{unsure}");
+}
+
+/// Pesan yang sudah antre sebelum aplikasinya diperbarui tetap terkirim.
+#[test]
+fn a_report_queued_by_the_previous_version_is_still_read() {
+    let counts =
+        r#"{"waiting_tasks":1,"in_progress":0,"in_review":0,"waiting_runs":0,"running":0,"tokens":5}"#;
+    let old = format!(r#"{{"kind":"daily","counts":{counts}}}"#);
+    let known = Counts { waiting_tasks: 1, tokens: 5, ..Counts::default() };
+    assert_eq!(Report::read(&old), Some(Report::Daily { counts: known }));
+    let old = r#"{"kind":"approvals","runs":[],"more":0}"#;
+    assert_eq!(
+        Report::read(old),
+        Some(Report::Approvals { runs: Vec::new(), more: 0, unsure: 0, asks_all: false })
+    );
 }
 
 #[test]

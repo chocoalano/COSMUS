@@ -10,7 +10,7 @@ use std::{
 use cosmus_app_core::Revocation;
 use cosmus_app_core::{
     AppError, AppService, Ask, CloudPreview, DeviceSettings, LOGIN_TIME, LoginAttempt, NewModel, OfficeView,
-    Part, Theme, View, new_id, whole_workspace,
+    Part, Theme, View, managing_team, new_id, whole_workspace,
 };
 use cosmus_presence::{Act, PresenceError, Purpose, Reason};
 use gpui::{
@@ -24,6 +24,7 @@ use tokio::{
 };
 
 use crate::{
+    attention::Herald,
     connections, consent,
     desk::Desk,
     feed::{Feed, Reading, Snapshot, System, Unlock},
@@ -101,7 +102,7 @@ pub enum Screen {
 
 impl Screen {
     /// Tidak ada ruang kerja yang boleh terlihat di sini.
-    fn is_outside(self) -> bool {
+    pub(crate) fn is_outside(self) -> bool {
         #[cfg(feature = "pilot")]
         if self == Self::Onboarding {
             return true;
@@ -168,6 +169,8 @@ pub(crate) enum Goal {
     PairChat(String),
     /// ID pairing yang diizinkan menjawab run baca-saja.
     TrustChat(String),
+    /// ID pairing yang diizinkan mengelola tim.
+    ManageTeam(String),
 }
 
 pub(crate) struct Waiting {
@@ -244,6 +247,7 @@ pub struct Shell {
     pub(crate) scroll: Scroll,
     last_input: Option<Instant>,
     probe: Option<Task<()>>,
+    pub(crate) herald: Herald,
     _heart: AbortOnDrop,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -302,6 +306,7 @@ impl Shell {
                 shell.sync_load();
                 cx.notify();
             }),
+            cx.observe_window_activation(window, Self::sync_notices_on_return),
             // Tombol yang difokus bisa hilang dari layar. Pintasan, terutama penghentian, harus tetap bekerja.
             cx.on_focus_lost(window, |shell, window, cx| shell.focus.focus(window, cx)),
         ];
@@ -313,6 +318,14 @@ impl Shell {
                 put_away(window, cx);
             }
             !stays
+        });
+
+        // Hanya membuka halaman. Tidak ada keputusan yang bisa diambil dari pemberitahuannya.
+        let (this, handle) = (cx.weak_entity(), window.window_handle());
+        cx.on_system_notification_response(move |response, cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                this.update(cx, |shell, cx| shell.follow_notice(&response, window, cx))
+            });
         });
 
         let mut readings = feed.subscribe();
@@ -372,6 +385,7 @@ impl Shell {
             scroll: Scroll::default(),
             last_input: None,
             probe: None,
+            herald: Herald::default(),
             _heart: heart,
             _tasks: vec![showing],
             _subscriptions: subscriptions,
@@ -468,7 +482,12 @@ impl Shell {
         self.fit_to_os(window, cx);
         self.enter(before, is_other_session, window, cx);
         self.drop_stale_consent(window, cx);
+        self.sync_notices(window, cx);
         cx.notify();
+    }
+
+    fn sync_notices_on_return(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_notices(window, cx);
     }
 
     // Tema
@@ -598,9 +617,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.sync_intro(window, cx);
+        if is_other_session {
+            self.herald.wanted = None;
+        }
         if self.screen().is_outside() {
             self.page = Page::Office;
         }
+        self.turn_to_wanted();
         let is_closed = self.snapshot().is_some_and(|snapshot| snapshot.opened.is_none());
         #[cfg(feature = "pilot")]
         let is_closed = is_closed && self.page != Page::Legal;
@@ -864,6 +887,10 @@ impl Shell {
                 Begin::Again(telegram::act(id)),
                 "Buktikan diri Anda lagi di browser untuk mengizinkan chat ini menjawab run baca-saja.",
             ),
+            Goal::ManageTeam(id) => (
+                Begin::Again(managing_team(id)),
+                "Buktikan diri Anda lagi di browser untuk mengizinkan chat ini mengelola tim.",
+            ),
         };
         self.run_async(
             "Menyiapkan login…",
@@ -958,6 +985,11 @@ impl Shell {
                 Goal::TrustChat(id) => {
                     let act = telegram::act(&id);
                     let work = move |feed: &Feed, proof| telegram::trust(feed, &id, proof);
+                    return feed.confirmed(attempt, act, work).await;
+                }
+                Goal::ManageTeam(id) => {
+                    let act = managing_team(&id);
+                    let work = move |feed: &Feed, proof| telegram::hand_over(feed, &id, proof);
                     return feed.confirmed(attempt, act, work).await;
                 }
                 Goal::SetPin(pin) => {

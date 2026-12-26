@@ -1,0 +1,303 @@
+//! Satu teks dari beberapa layar yang digulir. Baris yang sama dikenali dari letaknya sesudah geseran dihitung, bukan
+//! dari isinya, sehingga dua pesan yang sama-sama berbunyi "Siap" tetap dua.
+
+use cosmus_approval::{Way, looks_same};
+use cosmus_domain::automation::READ_CHARS;
+
+use crate::sight::{Area, Line, Sight, in_reading_order};
+
+/// Selisih letak satu tulisan yang tidak bergeser di antara dua pembacaan.
+const NEAR: f64 = 4.;
+
+/// Baris yang ikut bergulir. Letaknya dihitung dari layar pertama.
+struct Moving {
+    line: Line,
+    /// Jarak ke tepi jendela saat dibaca. Baris di tepi sering terpotong, jadi pembacaan yang lebih ke tengah dipakai.
+    from_edge: f64,
+}
+
+pub struct Pages {
+    way: Way,
+    /// Yang tetap di tempatnya, seperti judul atau daftar di sampingnya. Baru diketahui sesudah geseran pertama.
+    still: Vec<Line>,
+    moving: Vec<Moving>,
+    last: Vec<Line>,
+    shift: f64,
+    has_moved: bool,
+}
+
+impl Pages {
+    pub fn new(way: Way, first: Sight) -> Self {
+        let moving = first.lines.iter().map(|line| moving(line, first.area, 0.)).collect();
+        Self { way, still: Vec::new(), moving, last: first.lines, shift: 0., has_moved: false }
+    }
+
+    /// Menambahkan layar sesudah satu geseran. `false` bila tidak ada yang bergeser, sehingga ujungnya sudah tercapai.
+    pub fn add(&mut self, sight: Sight) -> bool {
+        let (old, now) = (&self.last, &sight.lines);
+        if now.iter().all(|line| has_twin(line, old, 0.)) {
+            return false;
+        }
+        let shift = shift_of(self.way, old, now);
+        let columns: Vec<f64> = shift.map_or_else(Vec::new, |shift| {
+            let has_moved = |line: &&Line| has_twin(line, old, -shift) && !has_twin(line, old, 0.);
+            now.iter().filter(has_moved).map(|line| line.area.x).collect()
+        });
+        // Di kolom yang bergulir, baris berikutnya yang berbunyi sama bisa jatuh tepat di tempat baris sebelumnya. Yang
+        // lama ketahuan bergeser, atau yang baru ketahuan berasal dari tempat lain.
+        // Selisihnya dua kali lipat, karena geserannya sendiri hasil dua pembacaan.
+        let came_from = |line: &Line, among: &[Line], shift| {
+            among.iter().any(|other| is_twin(line, other, shift, 2. * NEAR))
+        };
+        let is_still = |line: &&Line| {
+            let is_passing = |shift: f64| {
+                columns.iter().any(|x| shares_column(line, *x))
+                    && (came_from(line, old, shift) || came_from(line, now, -shift))
+            };
+            has_twin(line, old, 0.) && !shift.is_some_and(is_passing)
+        };
+        let (still, new): (Vec<&Line>, Vec<&Line>) = now.iter().partition(is_still);
+        self.shift += shift.unwrap_or_else(|| {
+            let beside = |line: &&&Line| new.iter().any(|new| shares_column(line, new.area.x));
+            if still.iter().filter(beside).count() > new.len() {
+                // Hanya beberapa baris yang berganti di tempatnya, seperti jam atau baris yang tadinya terpotong.
+                return 0.;
+            }
+            // Tanpa satu pun baris yang sama, layarnya dianggap bersambung tepat di ujung yang sebelumnya.
+            match self.way {
+                Way::Up => sight.area.height,
+                Way::Down => -sight.area.height,
+            }
+        });
+        if !self.has_moved {
+            self.has_moved = true;
+            let first = std::mem::take(&mut self.moving);
+            let is_still = |old: &Moving| still.iter().any(|line| is_twin(line, &old.line, 0., NEAR));
+            let (still, moving): (Vec<_>, Vec<_>) = first.into_iter().partition(is_still);
+            self.still = still.into_iter().map(|old| old.line).collect();
+            self.moving = moving;
+        }
+        let mut has_more = shift.is_some();
+        for line in new {
+            let new = moving(line, sight.area, self.shift);
+            match self.moving.iter_mut().find(|old| is_same_spot(old.line.area, new.line.area)) {
+                Some(old) if new.from_edge > old.from_edge => *old = new,
+                Some(_) => {}
+                None => {
+                    self.moving.push(new);
+                    has_more = true;
+                }
+            }
+        }
+        self.last = sight.lines;
+        has_more
+    }
+
+    /// Lebih panjang dari [`READ_CHARS`] bila ada yang harus dibuang, supaya penyimpan tahu teksnya terpotong. Yang
+    /// dibuang adalah yang terjauh dari layar pertama.
+    pub fn text(self) -> String {
+        let Self { way, still, moving, .. } = self;
+        let mut moving: Vec<Line> = moving.into_iter().map(|moving| moving.line).collect();
+        in_reading_order(&mut moving);
+        let mut head = joined(&still);
+        if !head.is_empty() {
+            head.push('\n');
+        }
+        let body = joined(&moving);
+        let room = READ_CHARS.saturating_sub(head.chars().count());
+        let over = body.chars().count().saturating_sub(room);
+        match way {
+            Way::Up if over > 0 => head.chars().chain(body.chars().skip(over)).chain(['\n']).collect(),
+            _ => head + &body,
+        }
+    }
+
+    /// Menggulir lagi hanya menambah yang akan dibuang.
+    pub fn is_full(&self) -> bool {
+        let lines = self.still.iter().chain(self.moving.iter().map(|moving| &moving.line));
+        lines.map(|line| line.text.chars().count() + 1).sum::<usize>() > READ_CHARS
+    }
+}
+
+fn moving(line: &Line, window: Area, shift: f64) -> Moving {
+    let area = line.area;
+    let from_edge = (area.y - window.y).min(window.y + window.height - area.y - area.height);
+    Moving { line: Line { text: line.text.clone(), area: Area { y: area.y - shift, ..area } }, from_edge }
+}
+
+/// Geseran yang paling banyak disepakati baris yang sama di dua layar, ke arah yang diminta. Baris yang berulang tidak
+/// ikut memilih, karena pasangannya tidak pasti. Kolom yang sebagian besar barisnya diam tidak bergeser.
+fn shift_of(way: Way, old: &[Line], now: &[Line]) -> Option<f64> {
+    let only = |line: &Line, among: &[Line]| {
+        let mut same = among
+            .iter()
+            .filter(|other| shares_column(line, other.area.x) && looks_same(&line.text, &other.text))
+            .map(|other| other.area.y);
+        same.next().filter(|_| same.next().is_none())
+    };
+    let votes = now.iter().filter_map(|line| Some((line.area.x, only(line, now)? - only(line, old)?)));
+    let votes: Vec<(f64, f64)> = votes.collect();
+    let count = |wanted: f64, is_beside: &dyn Fn(f64) -> bool| {
+        votes.iter().filter(|(x, shift)| (shift - wanted).abs() <= NEAR && is_beside(*x)).count()
+    };
+    let strength = |wanted: f64| {
+        let beside = |x: f64| {
+            votes.iter().any(|(other, shift)| (shift - wanted).abs() <= NEAR && (x - other).abs() <= NEAR)
+        };
+        let moved = count(wanted, &|_| true);
+        (moved >= count(0., &beside)).then_some(moved)
+    };
+    let is_wanted = |shift: f64| shift.abs() > NEAR && (way == Way::Up) == (shift > 0.);
+    let known = votes.iter().filter(|(_, shift)| is_wanted(*shift));
+    let known = known.filter_map(|(_, shift)| Some((strength(*shift)?, *shift)));
+    // Bila sama banyak, geseran yang lebih kecil tidak melompati apa pun.
+    let best = known.max_by(|(one, by), (other, by_other)| {
+        one.cmp(other).then_with(|| by_other.abs().total_cmp(&by.abs()))
+    });
+    best.map(|(_, shift)| shift)
+}
+
+/// Sekolom dengan tulisan yang mulai di `x`.
+fn shares_column(line: &Line, x: f64) -> bool {
+    (line.area.x - x).abs() <= NEAR
+}
+
+fn has_twin(line: &Line, among: &[Line], shift: f64) -> bool {
+    among.iter().any(|other| is_twin(line, other, -shift, NEAR))
+}
+
+/// Tulisan yang sama di kolom yang sama, dengan `line` sejauh `shift` di bawah `other`.
+fn is_twin(line: &Line, other: &Line, shift: f64, reach: f64) -> bool {
+    shares_column(line, other.area.x)
+        && (line.area.y - other.area.y - shift).abs() <= reach
+        && looks_same(&line.text, &other.text)
+}
+
+fn is_same_spot(one: Area, other: Area) -> bool {
+    let is_level = (one.middle() - other.middle()).abs() < one.height.min(other.height) / 2.;
+    is_level && one.x < other.right() && other.x < one.right()
+}
+
+fn joined(lines: &[Line]) -> String {
+    lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WINDOW: Area = Area { x: 50., y: 80., width: 600., height: 400. };
+    /// Isinya bergulir di antara judul dan kolom pesan.
+    const TOP: f64 = 60.;
+    const BOTTOM: f64 = 340.;
+    const ROW: f64 = 22.;
+
+    /// Percakapan dengan judul dan daftar di samping yang tidak ikut bergulir. `offset` adalah tinggi yang sudah
+    /// tergulung ke atas.
+    fn screen(talk: &[String], offset: f64) -> Sight {
+        let line = |text: &str, x: f64, y: f64| Line {
+            text: text.into(),
+            area: Area { x: WINDOW.x + x, y: WINDOW.y + y, width: 120., height: 14. },
+        };
+        let mut lines = vec![
+            line("Grup Keluarga", 260., 20.),
+            line("Budi", 10., 90.),
+            line("Siap", 10., 130.),
+            line("Tulis pesan", 260., 370.),
+        ];
+        for (index, text) in talk.iter().enumerate() {
+            let y = TOP + index as f64 * ROW - offset;
+            if y + 14. <= TOP || y >= BOTTOM {
+                continue;
+            }
+            // Yang terpotong tepinya terbaca salah.
+            let is_cut = y < TOP || y + 14. > BOTTOM;
+            // Pembacaan yang sama tidak pernah persis sama letaknya.
+            let jitter = if index % 2 == 0 { 0.6 } else { -0.7 };
+            let text = if is_cut { format!("~{index}~") } else { text.clone() };
+            lines.push(line(&text, 260., y + jitter));
+        }
+        Sight::new(WINDOW, lines)
+    }
+
+    fn talk(count: usize) -> Vec<String> {
+        // Tiap pesan ketiga berbunyi sama.
+        (0..count).map(|n| if n % 3 == 2 { "Siap".into() } else { format!("Pesan nomor {n}") }).collect()
+    }
+
+    fn body(text: &str) -> Vec<&str> {
+        let skip = ["Grup Keluarga", "Budi", "Tulis pesan"];
+        let mut lines: Vec<_> = text.lines().filter(|line| !skip.contains(line)).collect();
+        // "Siap" di daftar samping tampil lebih dulu bersama yang tetap.
+        assert_eq!(lines.remove(0), "Siap");
+        lines
+    }
+
+    #[test]
+    fn a_long_conversation_becomes_one_text_without_twins_or_holes() {
+        let talk = talk(60);
+        let last = talk.len() as f64 * ROW - (BOTTOM - TOP);
+        for step in (50..=180).map(f64::from) {
+            let mut down = Pages::new(Way::Down, screen(&talk, 0.));
+            let mut up = Pages::new(Way::Up, screen(&talk, last));
+            let mut at = 0.;
+            while at < last {
+                let is_whole = at + step <= last;
+                at = f64::min(at + step, last);
+                let has_more = [down.add(screen(&talk, at)), up.add(screen(&talk, last - at))];
+                assert!(!is_whole || has_more == [true, true], "{step} {at}");
+            }
+            for (way, text) in [("turun", down.text()), ("naik", up.text())] {
+                assert_eq!(body(&text), talk, "{way} {step}");
+                assert!(text.starts_with("Grup Keluarga\nBudi\nSiap\nTulis pesan\n"), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_end_is_noticed() {
+        let talk = talk(20);
+        let mut pages = Pages::new(Way::Down, screen(&talk, 100.));
+        assert!(pages.add(screen(&talk, 160.)));
+        assert!(!pages.add(screen(&talk, 160.)), "tidak bergeser lagi");
+        // Isi yang muat di satu layar tetap utuh.
+        let short = screen(&talk[..3], 0.);
+        let whole = short.text();
+        let mut pages = Pages::new(Way::Down, short);
+        assert!(!pages.add(screen(&talk[..3], 0.)));
+        assert_eq!(pages.text(), whole);
+    }
+
+    /// Geseran yang melewati semua yang terlihat tidak menghilangkan apa yang sudah dibaca.
+    #[test]
+    fn screens_without_a_common_line_are_put_one_after_the_other() {
+        let talk: Vec<String> = (0..60).map(|n| format!("Pesan nomor {n}")).collect();
+        let mut pages = Pages::new(Way::Down, screen(&talk, 0.));
+        assert!(pages.add(screen(&talk, 660.)));
+        let text = pages.text();
+        let first = text.find("Pesan nomor 3\n").unwrap();
+        assert!(first < text.find("Pesan nomor 33").unwrap(), "{text}");
+    }
+
+    /// Yang terlalu panjang membuang yang terjauh dari layar pertama, dan mengakuinya.
+    #[test]
+    fn a_text_that_is_too_long_keeps_the_side_it_started_from() {
+        let talk: Vec<String> = (0..60).map(|n| format!("Pesan nomor {n} {}", "x".repeat(300))).collect();
+        let last = talk.len() as f64 * ROW - (BOTTOM - TOP);
+        for way in [Way::Up, Way::Down] {
+            let offset = |at: f64| if way == Way::Up { last - at } else { at };
+            let mut pages = Pages::new(way, screen(&talk, offset(0.)));
+            let mut at = 0.;
+            while !pages.is_full() {
+                at += 154.;
+                assert!(pages.add(screen(&talk, offset(at))));
+            }
+            let text = pages.text();
+            assert!(text.chars().count() > READ_CHARS, "penyimpan tidak tahu teksnya terpotong");
+            let kept: String = text.chars().take(READ_CHARS).collect();
+            let near = if way == Way::Up { "Pesan nomor 59 " } else { "Pesan nomor 0 " };
+            assert!(kept.contains(near) && kept.starts_with("Grup Keluarga\n"), "{way:?}");
+            assert!(way == Way::Down || kept.ends_with('x'), "pesan terbaru utuh");
+        }
+    }
+}

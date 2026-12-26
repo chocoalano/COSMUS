@@ -150,11 +150,14 @@ ESAS tidak memberi tahu alasan pencabutan kepada COSMUS, dan desktop tidak dapat
 | Kelas perintah | Segar | `offline_grace` | Aplikasi terkunci | `expired`, `revoked`, `signed_out` |
 | --- | --- | --- | --- | --- |
 | Baca workspace, denah, daftar | Ya | Ya | Tidak | Tidak |
-| Tugas, tinjauan hasil, aturan lokal, GGUF | Ya | Ya | Run yang sudah jalan boleh selesai | Tidak |
+| Menulis tugas dan jadwal, tinjauan hasil | Ya | Ya | Tidak | Tidak |
+| Aturan lokal dan GGUF yang sudah diantrekan, dijadwalkan, atau ditandai mulai sendiri | Ya | Ya | Ya, tanpa menampilkan apa pun | Tidak |
+| Usulan run dari jadwal | Ya | Ya | Ya, dan menunggu persetujuan | Tidak |
 | Model cloud, unduhan model | Ya | Tidak | Run yang sudah terkirim boleh selesai, yang masih antre menunggu dibuka | Tidak |
 | Workflow perangkat dan persetujuannya | Ya | Tidak | Tidak | Tidak |
 | Laporan Telegram berisi metadata | Ya | Tidak | Ya | Tidak |
-| `/run` dan persetujuan lewat Telegram | Ya | Tidak | Tidak | Tidak |
+| Kabar dan hasil kerja ke chat yang mengelola tim, dan meninjaunya dari sana | Ya | Tidak | Ya | Tidak |
+| `/run`, membaca aplikasi, dan persetujuan lewat Telegram | Ya | Tidak | Tidak | Tidak |
 | Grant aplikasi, izin cloud, pairing, membership, ekspor dan pemulihan cadangan | Ya, dengan bukti kehadiran | Tidak | Tidak | Tidak |
 | **Hentikan otomasi**, keluar | Ya | Ya | Ya | Ya |
 | Perkenalan sistem, dan mencatat bahwa sudah dilihat | Ya | Ya | Tidak | Ya |

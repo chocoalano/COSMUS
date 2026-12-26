@@ -1,7 +1,7 @@
 //! Bot Telegram ruang kerja ini: chat yang dipasangkan, update yang sudah ditangani, pesan yang keluar, dan keputusan
 //! dari tombolnya. Aturannya di `docs/06-security.md` bagian "Notifikasi dan Telegram".
 //!
-//! Teks yang ditulis di chat tidak pernah sampai ke sini. Semua yang keluar adalah [`Report`].
+//! Semua yang keluar adalah [`Report`]. Yang hanya untuk chat yang mengelola tim ada di `chat.rs`.
 
 use cosmus_approval::{Denied, Digest, Plan};
 use cosmus_domain::{
@@ -13,15 +13,18 @@ use cosmus_domain::{
     },
     work::TaskStatus,
 };
-use cosmus_telegram_bridge::{Bot, Counts, Report, Sender, TaskLine, reference, safe_title};
+use cosmus_telegram_bridge::{Bot, Counts, Report, Sender, TaskLine, Team, reference, safe_title};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{
-    Actor, NewProof, Registry, StoreError, Verdict, Workspace,
-    automation::{Asker, asked, write_proof},
-    hex_digest, word,
+    Actor, Ask, NewProof, Registry, StoreError, Verdict, Workspace,
+    automation::{Asker, NOTHING_LEFT, asked, write_proof},
+    chat::{Does, composed, end_managing, question, write_buttons},
+    hex_digest,
+    inbox::{HAS_LATER, NOT_A_FAILURE},
+    word,
     work::journal,
 };
 
@@ -66,6 +69,8 @@ pub struct ChatPairing {
     pub user_id: i64,
     /// Boleh menjawab run baca-saja dari chat.
     pub can_approve: bool,
+    /// Boleh mengelola tim: menerima semua hasil, memberi tugas, dan menjawab semua persetujuan.
+    pub manages_team: bool,
     /// Orangnya masih owner atau admin aktif. Bila tidak, chat-nya tidak dilayani.
     pub is_entitled: bool,
     pub paired_at_ms: i64,
@@ -90,13 +95,17 @@ pub struct Outgoing {
     pub chat_id: i64,
     pub report: Report,
     pub attempts: u32,
+    /// Teksnya, disusun dari isi database sekarang.
+    pub text: String,
+    /// Tombol di bawahnya.
+    pub keys: Vec<Does>,
 }
 
 /// Isi acak sebuah tombol dan artinya. Yang disimpan hanya digest-nya.
 #[derive(Debug, Clone, Copy)]
 pub struct Button<'a> {
     pub data: &'a str,
-    pub approves: bool,
+    pub does: Does,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,12 +151,14 @@ impl ChatMessage {
 }
 
 /// Chat yang sedang dilayani.
-struct LiveChat {
-    id: String,
+pub(crate) struct LiveChat {
+    pub(crate) id: String,
     connection_id: String,
     principal_id: String,
     user_id: i64,
     can_approve: bool,
+    /// Boleh mengelola tim.
+    pub(crate) is_in_charge: bool,
     policy: ReportPolicy,
 }
 
@@ -185,7 +196,8 @@ impl Workspace {
             .conn
             .query_row(
                 "SELECT p.id, p.principal_id, m.display_name, p.person_name, p.telegram_user_id, p.grant_read_approval, \
-                 m.active = 1 AND m.role IN ('owner','admin'), p.paired_at_ms FROM telegram_pairings p \
+                 m.active = 1 AND m.role IN ('owner','admin'), p.paired_at_ms, \
+                 EXISTS (SELECT 1 FROM chat_managers g WHERE g.pairing_id = p.id) FROM telegram_pairings p \
                  JOIN workspace_members m ON m.principal_id = p.principal_id \
                  WHERE p.connection_id = ?1 AND p.state = 'active'",
                 [&link.id],
@@ -199,6 +211,7 @@ impl Workspace {
                         can_approve: row.get(5)?,
                         is_entitled: row.get(6)?,
                         paired_at_ms: row.get(7)?,
+                        manages_team: row.get(8)?,
                     })
                 },
             )
@@ -498,8 +511,9 @@ impl Workspace {
     /// Pesan berikutnya yang sudah waktunya. Yang terlalu lama atau tidak berguna lagi dibatalkan di sini.
     pub fn next_message(&self, now_ms: i64) -> Result<Option<Outgoing>, StoreError> {
         self.conn.execute(
-            "UPDATE telegram_outbox SET status = 'cancelled' WHERE status = 'queued' AND created_at_ms <= ?1",
-            [now_ms - MESSAGE_LIFE_MS],
+            "UPDATE telegram_outbox SET status = 'cancelled' WHERE status = 'queued' AND created_at_ms <= \
+             CASE WHEN report_redacted_json ->> '$.about.kind' IN ('result','held') THEN ?2 ELSE ?1 END",
+            [now_ms - MESSAGE_LIFE_MS, now_ms - DAY_MS],
         )?;
         let Some(chat) = live_chat(&self.conn)? else { return Ok(None) };
         let next = "SELECT id, report_redacted_json, attempts FROM telegram_outbox WHERE pairing_id = ?1 \
@@ -510,22 +524,29 @@ impl Workspace {
                 .query_row(next, params![chat.id, now_ms], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
                 .optional()?;
             let Some((id, text, attempts)) = found else { return Ok(None) };
-            match Report::read(&text) {
-                Some(report) if is_wanted(&self.conn, &chat, &report, now_ms)? => {
-                    return Ok(Some(Outgoing { id, chat_id: chat.user_id, report, attempts }));
-                }
-                report => {
-                    let end = if report.is_some() { Delivery::Cancelled } else { Delivery::Failed };
-                    let update = "UPDATE telegram_outbox SET status = ?2 WHERE id = ?1";
-                    self.conn.execute(update, [&id, end.as_str()])?;
+            let mut end = Delivery::Failed;
+            if let Some(report) = Report::read(&text) {
+                end = Delivery::Cancelled;
+                if is_wanted(&self.conn, &chat, &report, now_ms)?
+                    && let Some(whole) = composed(&self.conn, &report, now_ms)?
+                {
+                    let (text, keys) = (whole.text, whole.keys);
+                    return Ok(Some(Outgoing { id, chat_id: chat.user_id, report, attempts, text, keys }));
                 }
             }
+            self.conn.execute("UPDATE telegram_outbox SET status = ?2 WHERE id = ?1", [&id, end.as_str()])?;
         }
     }
 
     /// Menandai pesannya sedang dikirim dan menerbitkan tombolnya dalam satu transaksi. Pesannya baru boleh keluar
-    /// sesudah ini berhasil.
-    pub fn dispatch_message(&self, id: &str, buttons: &[Button<'_>], now_ms: i64) -> Result<(), StoreError> {
+    /// sesudah ini berhasil. Yang isinya berubah sejak disusun ditolak, dan disusun lagi pada putaran berikutnya.
+    pub fn dispatch_message(
+        &self,
+        message: &Outgoing,
+        buttons: &[Button<'_>],
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        let id = message.id.as_str();
         let tx = self.conn.unchecked_transaction()?;
         let chat = live_chat(&tx)?.ok_or(StoreError::InvalidState)?;
         let text: String = tx
@@ -538,18 +559,24 @@ impl Workspace {
             .optional()?
             .ok_or(StoreError::InvalidState)?;
         let report = Report::read(&text).ok_or(StoreError::DamagedRow)?;
-        if report.approval().is_some() == buttons.is_empty() || !is_wanted(&tx, &chat, &report, now_ms)? {
+        let whole = composed(&tx, &report, now_ms)?.ok_or(StoreError::InvalidState)?;
+        let is_same =
+            whole.text == message.text && buttons.iter().map(|button| button.does).eq(whole.keys.clone());
+        if !is_same || !is_wanted(&tx, &chat, &report, now_ms)? {
             return Err(StoreError::InvalidState);
         }
         if let Some(approval_id) = report.approval() {
             tx.execute("DELETE FROM telegram_callback_grants WHERE approval_id = ?1", [approval_id])?;
             for button in buttons {
+                let decision = if button.does == Does::Approve { "approve" } else { "reject" };
                 tx.execute(
                     "INSERT INTO telegram_callback_grants (opaque_id_digest, pairing_id, approval_id, decision, \
                      expires_at_ms) SELECT ?1, ?2, id, ?4, expires_at_ms FROM approval_requests WHERE id = ?3",
-                    [hex_digest(button.data).as_str(), &chat.id, approval_id, decision(button.approves)],
+                    [hex_digest(button.data).as_str(), &chat.id, approval_id, decision],
                 )?;
             }
+        } else {
+            write_buttons(&tx, (&chat.id, id), &whole, buttons, now_ms)?;
         }
         tx.commit()?;
         Ok(())
@@ -615,6 +642,8 @@ impl Workspace {
         let tx = self.conn.unchecked_transaction()?;
         let before = now_ms - HISTORY_MS;
         tx.execute("DELETE FROM telegram_updates WHERE handled_at_ms < ?1", [before])?;
+        // Tombol yang dipakai adalah persetujuan sebuah pengiriman, yang berlaku paling lama 30 menit.
+        tx.execute("DELETE FROM chat_buttons WHERE expires_at_ms < ?1", [now_ms - DAY_MS])?;
         tx.execute(
             "DELETE FROM telegram_outbox WHERE created_at_ms < ?1 AND status NOT IN ('queued','sending')",
             [before],
@@ -651,19 +680,40 @@ impl Workspace {
         Ok(id)
     }
 
-    /// Menanyakan sebuah run baca-saja lewat chat. Pertanyaan yang sedang terbuka di desktop tidak diganggu.
-    pub fn ask_in_chat(&self, by: &Actor<'_>, run_id: &str) -> Result<(), StoreError> {
+    /// Menanyakan yang ditunggu sebuah run lewat chat. Pertanyaan yang sedang terbuka di desktop tidak diganggu. Chat
+    /// yang mengelola tim ditanya semuanya dengan nilai lengkapnya. Yang lain hanya run baca-saja. `None` bila
+    /// pertanyaannya tidak muat di satu pesan, sehingga hanya bisa dijawab di desktop.
+    pub fn ask_in_chat(&self, by: &Actor<'_>, run_id: &str) -> Result<Option<Ask>, StoreError> {
         let tx = self.conn.unchecked_transaction()?;
         let chat = own_chat(&tx, by)?;
-        if !chat.can_approve {
+        if !chat.can_approve && !chat.is_in_charge {
             return Err(Denied::ApproverNotAllowed.into());
         }
-        let at_desk = "SELECT 1 FROM approval_requests WHERE workflow_run_id = ?1 AND state = 'pending' \
-                       AND allow_telegram = 0 AND expires_at_ms > ?2";
+        let at_desk = "SELECT 1 FROM approval_requests a WHERE a.workflow_run_id = ?1 AND a.state = 'pending' \
+                       AND a.allow_telegram = 0 AND a.expires_at_ms > ?2 \
+                       AND NOT EXISTS (SELECT 1 FROM chat_approvals q WHERE q.approval_id = a.id)";
         if tx.prepare(at_desk)?.exists(params![run_id, by.now_ms])? {
             return Err(StoreError::InvalidState);
         }
         let ask = self.ask(&tx, by, run_id, Channel::Telegram)?;
+        if chat.is_in_charge {
+            let about = Team::Consent { approval_id: ask.id.clone(), run_id: run_id.into() };
+            let report = Report::Team { about };
+            let is_short = composed(&tx, &report, by.now_ms)?.is_some();
+            let key = format!("ask:{}", question(&tx, run_id)?);
+            if !is_short {
+                tx.rollback()?;
+                let report = Report::Team { about: Team::AtDesk { run_id: run_id.into() } };
+                queue(&self.conn, &chat.id, &key, &report, by.now_ms)?;
+                return Ok(None);
+            }
+            // Pertanyaan pertama memakai kunci tetap, supaya COSMUS tidak menanyakannya sendiri dua kali.
+            if queue(&tx, &chat.id, &key, &report, by.now_ms)?.is_none() {
+                queue(&tx, &chat.id, &format!("ask:{}", new_id()), &report, by.now_ms)?;
+            }
+            tx.commit()?;
+            return Ok(Some(ask));
+        }
         let mut apps: Vec<String> = Vec::new();
         for step in &ask.plan.steps {
             let name = safe_title(&step.target.name);
@@ -676,11 +726,11 @@ impl Workspace {
             title: safe_title(&ask.title),
             apps,
             steps: ask.plan.steps.len(),
-            approval_id: ask.id,
+            approval_id: ask.id.clone(),
         };
         queue(&tx, &chat.id, &format!("ask:{}", new_id()), &report, by.now_ms)?;
         tx.commit()?;
-        Ok(())
+        Ok(Some(ask))
     }
 
     /// Memakai sebuah tombol satu kali dan mencatat keputusannya di jurnal yang sama dengan desktop. Hasilnya run-nya
@@ -739,18 +789,37 @@ impl Workspace {
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
-        let (waiting_runs, running) = self.conn.query_row(
-            "SELECT count(*) FILTER (WHERE status = 'pending_approval'), \
-             count(*) FILTER (WHERE status IN ('queued','running')) FROM workflow_runs",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+        let (waiting_runs, running, unsure_runs, finished_runs, failed_runs) = self.conn.query_row(
+            &format!(
+                "SELECT count(*) FILTER (WHERE r.status = 'pending_approval'), \
+                 count(*) FILTER (WHERE r.status IN ('queued','running')), \
+                 count(*) FILTER (WHERE r.status = 'needs_confirmation'), \
+                 count(*) FILTER (WHERE r.status = 'succeeded' AND r.finished_at_ms > ?1 \
+                   AND (NOT {HAS_LATER} OR r.follow_code = '{NOTHING_LEFT}')), \
+                 count(*) FILTER (WHERE r.finished_at_ms > ?1 AND (r.status IN ('failed','blocked') \
+                     AND coalesce(r.error_code, '') NOT IN ({NOT_A_FAILURE}) \
+                   OR r.status = 'succeeded' AND r.follow_code NOT IN ('{NOTHING_LEFT}',{NOT_A_FAILURE}) \
+                     AND NOT EXISTS (SELECT 1 FROM workflow_runs n WHERE n.resumed_from = r.id))) FROM workflow_runs r"
+            ),
+            [now_ms - DAY_MS],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         )?;
         let tokens = self.conn.query_row(
             "SELECT coalesce(sum(total_tokens), 0) FROM usage_receipts WHERE recorded_at_ms > ?1",
             [now_ms - DAY_MS],
             |row| row.get(0),
         )?;
-        Ok(Counts { waiting_tasks, in_progress, in_review, waiting_runs, running, tokens })
+        Ok(Counts {
+            waiting_tasks,
+            in_progress,
+            in_review,
+            waiting_runs,
+            unsure_runs,
+            running,
+            finished_runs,
+            failed_runs,
+            tokens,
+        })
     }
 
     /// Tugas yang belum selesai, yang menunggu orang lebih dulu. Judulnya masih seperti yang ditulis.
@@ -808,9 +877,10 @@ pub(crate) fn can_relay(tx: &Connection) -> Result<bool, StoreError> {
     Ok(live_chat(tx)?.is_some_and(|chat| chat.policy.automatic))
 }
 
-fn live_chat(conn: &Connection) -> Result<Option<LiveChat>, StoreError> {
+pub(crate) fn live_chat(conn: &Connection) -> Result<Option<LiveChat>, StoreError> {
     let sql = format!(
-        "SELECT p.id, c.id, p.principal_id, p.telegram_user_id, p.grant_read_approval, c.report_policy_json \
+        "SELECT p.id, c.id, p.principal_id, p.telegram_user_id, p.grant_read_approval, c.report_policy_json, \
+         EXISTS (SELECT 1 FROM chat_managers g WHERE g.pairing_id = p.id) \
          FROM telegram_pairings p JOIN telegram_connections c ON c.id = p.connection_id WHERE {LIVE}"
     );
     let chat = conn.prepare_cached(&sql)?.query_row([], |row| {
@@ -821,27 +891,33 @@ fn live_chat(conn: &Connection) -> Result<Option<LiveChat>, StoreError> {
             user_id: number(row, 3)?,
             can_approve: row.get(4)?,
             policy: word(row, 5, ReportPolicy::read)?,
+            is_in_charge: row.get(6)?,
         })
     });
     Ok(chat.optional()?)
 }
 
 /// Chat milik orang yang sesinya sedang dipakai.
-fn own_chat(tx: &Connection, by: &Actor<'_>) -> Result<LiveChat, StoreError> {
+pub(crate) fn own_chat(tx: &Connection, by: &Actor<'_>) -> Result<LiveChat, StoreError> {
     live_chat(tx)?.filter(|chat| chat.principal_id == by.principal_id).ok_or(StoreError::Missing)
 }
 
-/// Laporan otomatis hanya selama dinyalakan, dan pertanyaan hanya selama masih bisa dijawab.
+/// Laporan otomatis hanya selama dinyalakan, pertanyaan hanya selama masih bisa dijawab, dan kabar tim hanya selama chat
+/// itu mengelolanya.
 fn is_wanted(tx: &Connection, chat: &LiveChat, report: &Report, now_ms: i64) -> Result<bool, StoreError> {
+    if report.team().is_some() && !chat.is_in_charge {
+        return Ok(false);
+    }
     if let Some(approval) = report.approval() {
         let open =
             "SELECT 1 FROM approval_requests WHERE id = ?1 AND state = 'pending' AND expires_at_ms > ?2";
-        return Ok(chat.can_approve && tx.prepare_cached(open)?.exists(params![approval, now_ms])?);
+        let may_answer = chat.can_approve || chat.is_in_charge;
+        return Ok(may_answer && tx.prepare_cached(open)?.exists(params![approval, now_ms])?);
     }
     Ok(chat.policy.automatic || !report.is_automatic())
 }
 
-fn queue(
+pub(crate) fn queue(
     tx: &Connection,
     pairing_id: &str,
     key: &str,
@@ -904,7 +980,7 @@ fn move_bot(
     if changed == 1 { Ok(()) } else { Err(StoreError::InvalidState) }
 }
 
-fn connection_of(tx: &Connection, pairing_id: &str) -> Result<String, StoreError> {
+pub(crate) fn connection_of(tx: &Connection, pairing_id: &str) -> Result<String, StoreError> {
     let sql = "SELECT connection_id FROM telegram_pairings WHERE id = ?1 AND state = 'active'";
     tx.query_row(sql, [pairing_id], |row| row.get(0)).optional()?.ok_or(StoreError::Missing)
 }
@@ -912,6 +988,7 @@ fn connection_of(tx: &Connection, pairing_id: &str) -> Result<String, StoreError
 /// Mencabut chat bot ini beserta tombol dan pesannya yang belum terkirim.
 fn end_chats(tx: &Connection, connection_id: &str) -> Result<(), StoreError> {
     const ITS: &str = "pairing_id IN (SELECT id FROM telegram_pairings WHERE connection_id = ?1)";
+    end_managing(tx, ITS, connection_id)?;
     tx.execute(&format!("DELETE FROM telegram_callback_grants WHERE {ITS}"), [connection_id])?;
     tx.execute(
         &format!(
@@ -929,10 +1006,6 @@ fn end_chats(tx: &Connection, connection_id: &str) -> Result<(), StoreError> {
 
 fn policy_json(policy: &ReportPolicy) -> String {
     json!(policy).to_string()
-}
-
-const fn decision(approves: bool) -> &'static str {
-    if approves { "approve" } else { "reject" }
 }
 
 /// ID Telegram disimpan sebagai teks bilangan desimal.

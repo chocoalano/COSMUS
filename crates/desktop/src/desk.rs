@@ -4,19 +4,21 @@
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use cosmus_app_core::{
-    AppError, AppService, Board, Hit, Model, ModelProfile, NewReview, OpenedWorkspace, PAGE_CHARS, Source,
-    SuggestError, Task, TaskDraft, Terms, UsedSource, View, is_date, new_id,
+    AppError, AppGrant, AppService, Board, Errand, Hit, Model, ModelProfile, NewReview, OpenedWorkspace,
+    PAGE_CHARS, Part, Source, SuggestError, Task, TaskDraft, Terms, UsedSource, View, app_to_read, is_date,
+    new_id,
     rules::{
         Ability, Decision, INSTRUCTION_CHARS, NOTE_CHARS, Priority, Role, Route, TITLE_CHARS, TaskStatus,
         Template,
     },
     shown,
 };
-use gpui::{Context, Entity, Focusable, PathPromptOptions, Subscription, Window, prelude::*};
+use gpui::{App, Context, Entity, Focusable, PathPromptOptions, Subscription, Window, prelude::*};
 
 use crate::{
     connections::Link,
     crew::CrewDesk,
+    feed::Feed,
     flows::FlowDesk,
     history::HistoryDesk,
     inbox::InboxDesk,
@@ -24,7 +26,7 @@ use crate::{
     sending::Sending,
     shell::{Page, Shell},
     telegram::BotDesk,
-    text::{Notice, Tone},
+    text::{self, Notice, Tone},
     text_field::{Kind, Submitted, TextField},
 };
 
@@ -99,6 +101,8 @@ pub(crate) struct Form {
     /// Hanya berarti selama ada yang ditunggu.
     pub starts_itself: bool,
     pub priority: Priority,
+    /// Aplikasi yang disebut tugasnya dibaca dulu.
+    pub reads_first: bool,
 }
 
 impl Desk {
@@ -434,6 +438,7 @@ impl Shell {
                 waits_for: task.waits_for.into_iter().map(|needed| needed.task_id).collect(),
                 starts_itself: task.starts_itself,
                 priority: task.priority,
+                reads_first: false,
             },
             None => Form {
                 task: None,
@@ -442,6 +447,7 @@ impl Shell {
                 waits_for: Vec::new(),
                 starts_itself: false,
                 priority: Priority::Normal,
+                reads_first: true,
             },
         });
         desk.title.focus_handle(cx).focus(window, cx);
@@ -468,10 +474,55 @@ impl Shell {
         cx.notify();
     }
 
+    /// Aplikasi terdaftar yang akan dibaca sebelum tugas yang sedang ditulis ini dikerjakan.
+    pub(crate) fn source_of(&self, form: &Form, cx: &App) -> Option<&AppGrant> {
+        let is_meant = form.task.is_none()
+            && form.template == Template::General
+            && form.waits_for.is_empty()
+            && self.may(Ability::Automate)
+            && self.offers(Part::Apps);
+        app_to_read(&self.written(cx)?, &self.board()?.targets).filter(|_| is_meant)
+    }
+
+    /// Judul dan instruksi yang sedang ditulis.
+    pub(crate) fn written(&self, cx: &App) -> Option<String> {
+        let desk = self.desk.as_ref()?;
+        Some(format!("{}\n{}", desk.title.read(cx).text(), desk.instructions.read(cx).text()))
+    }
+
+    /// Melihat aplikasinya, lalu langsung menanyakan persetujuan untuk membacanya.
+    fn read_first(&mut self, errand: Errand, window: &mut Window, cx: &mut Context<Self>) {
+        let key = new_id();
+        let work = async move |feed: Arc<Feed>| feed.app.read_for_task(&errand, &key).await;
+        let then = |shell: &mut Self, asked, window: &mut Window, cx: &mut Context<Self>| match asked {
+            Ok(run) => {
+                shell.leave_form(window, cx);
+                shell.open_consent(run, window, cx);
+            }
+            Err(error) => shell.notice = Some(text::app_error(&error)),
+        };
+        self.run_async("Melihat aplikasinya…", work, then, window, cx);
+    }
+
     pub(crate) fn save_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project_id) = self.board().and_then(|board| board.view.project_id.clone()) else { return };
         let Some(desk) = &self.desk else { return };
         let Some(form) = desk.form.clone() else { return };
+        let source = self.source_of(&form, cx).filter(|_| form.reads_first).map(|grant| grant.id.clone());
+        if let (Some(target_id), Some(text)) = (source, self.written(cx)) {
+            match form.agent_id {
+                Some(agent_id) => {
+                    self.read_first(Errand { project_id, target_id, agent_id, text }, window, cx);
+                }
+                None => {
+                    let text = "Pilih agen yang menulis laporannya.";
+                    self.notice = Some(Notice::new(Tone::Attention, text));
+                    self.scroll.follow_focus();
+                    cx.notify();
+                }
+            }
+            return;
+        }
         let title = desk.title.read(cx).text().to_owned();
         let instructions = desk.instructions.read(cx).text().to_owned();
         let due = Some(desk.due.read(cx).text().trim().to_owned()).filter(|due| !due.is_empty());
@@ -594,7 +645,7 @@ impl Shell {
             cx.notify();
             return;
         }
-        self.decide_result(run_id, decision, note, window, cx);
+        self.decide_result(run_id, (decision, true), note, window, cx);
     }
 
     /// Mengembalikan usulan langkah yang tidak bisa dipakai, dengan sebabnya sebagai catatan. Tidak memanggil model.
@@ -605,20 +656,29 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.decide_result(run_id, Decision::RevisionRequested, wrong.repair(), window, cx);
+        self.decide_result(run_id, (Decision::RevisionRequested, false), wrong.repair(), window, cx);
     }
 
+    /// Revisi langsung dikerjakan lagi di perangkat ini bila `starts_again`.
     fn decide_result(
         &mut self,
         run_id: String,
-        decision: Decision,
+        (decision, starts_again): (Decision, bool),
         note: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(expected_version) = self.chosen_task().map(|task| task.version) else { return };
+        let Some((task_id, expected_version)) =
+            self.chosen_task().map(|task| (task.id.clone(), task.version))
+        else {
+            return;
+        };
         let work = move |app: &AppService| {
-            app.review(&NewReview { run_id: &run_id, expected_version, decision, note: &note })
+            let review = NewReview { run_id: &run_id, expected_version, decision, note: &note };
+            if decision == Decision::RevisionRequested && starts_again {
+                return app.revise(&task_id, &review).map(|_| 0);
+            }
+            app.review(&review)
         };
         let then = |shell: &mut Self, xp: i64, window: &mut Window, cx: &mut Context<Self>| {
             shell.forget_choices(window, cx);
@@ -626,6 +686,22 @@ impl Shell {
             if xp > 0 && shows_xp {
                 shell.notice = Some(Notice::new(Tone::Good, format!("Disetujui. Agennya mendapat {xp} XP.")));
             }
+        };
+        self.act("Menyimpan keputusan…", work, then, window, cx);
+    }
+
+    /// Menyetujui hasilnya dan memberikan tugas yang diusulkannya kepada agen lain.
+    pub(crate) fn delegate(&mut self, run_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(expected_version) = self.chosen_task().map(|task| task.version) else { return };
+        let Some(note) = self.desk.as_ref().map(|desk| desk.note.read(cx).text().to_owned()) else { return };
+        let work = move |app: &AppService| {
+            let decision = Decision::Approved;
+            app.accept_and_delegate(&NewReview { run_id: &run_id, expected_version, decision, note: &note })
+        };
+        let then = |shell: &mut Self, made: usize, window: &mut Window, cx: &mut Context<Self>| {
+            shell.forget_choices(window, cx);
+            let text = format!("Disetujui. {made} tugas baru diberikan kepada agen lain.");
+            shell.notice = Some(Notice::new(Tone::Good, text));
         };
         self.act("Menyimpan keputusan…", work, then, window, cx);
     }

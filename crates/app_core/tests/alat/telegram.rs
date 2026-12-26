@@ -92,6 +92,16 @@ impl FakeTelegram {
         Some((data(&row[0]), data(&row[1])))
     }
 
+    /// Tulisan dan isi semua tombol pada pesan terakhir yang memuat `text`.
+    pub fn keys(&self, text: &str) -> Vec<(String, String)> {
+        let book = self.book();
+        let is_meant = |message: &&Value| message["text"].as_str().unwrap().contains(text);
+        let Some(message) = book.sent.iter().rev().find(is_meant) else { return Vec::new() };
+        let row = message["reply_markup"]["inline_keyboard"][0].as_array().cloned().unwrap_or_default();
+        let part = |button: &Value, name: &str| button[name].as_str().unwrap().to_owned();
+        row.iter().map(|button| (part(button, "text"), part(button, "callback_data"))).collect()
+    }
+
     /// Permintaan berikutnya ke `method` dijawab dengan ini.
     pub fn fault(&self, method: &'static str, fault: Fault) {
         self.book().faults.entry(method).or_default().push_back(fault);

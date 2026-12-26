@@ -244,7 +244,7 @@ fn only_public_addresses_count_as_a_provider() {
         ("172.16.0.1", false),
         ("192.0.0.8", false),
         ("192.0.2.1", false),
-        ("192.168.1.19", false),
+        ("192.168.0.10", false),
         ("198.18.0.1", false),
         ("198.51.100.1", false),
         ("203.0.113.1", false),

@@ -59,6 +59,9 @@ INSERT INTO presence_proofs VALUES
   ('pp-bot-izin','own','s1','os_local_auth','grant_target','tc',1000000,1300000),
   ('pp-bot-op','op','s1','os_local_auth','pair_telegram','tc',1000000,1300000),
   ('pp-tombol','own','s1','os_local_auth','pair_telegram','tp',1000000,1300000),
+  ('pp-tim','own','s1','os_local_auth','pair_telegram','tp/team',1000000,1300000),
+  ('pp-tim-op','op','s1','os_local_auth','pair_telegram','tp/team',1000000,1300000),
+  ('pp-tim2','own','s1','os_local_auth','pair_telegram','tp/team',1000000,1300000),
   ('pp-m1','own','s1','os_local_auth','enable_cloud','mp-cloud',1,300001),
   ('pp-m2','own','s1','os_local_auth','enable_cloud','mp-alamat',1,300001),
   ('pp-m3','own','s1','os_local_auth','enable_cloud','x',1,300001),
@@ -151,6 +154,20 @@ const CHAT_MAY_APPROVE: &str =
 const BUTTON: &str = "INSERT INTO telegram_callback_grants VALUES (@7,'tp','ap-tg','approve',1300000,NULL);";
 const PRESSED: &str = "UPDATE telegram_callback_grants SET used_at_ms=1000100;";
 const UNPAIR: &str = "UPDATE telegram_pairings SET state='revoked';";
+const IN_CHARGE: &str = "INSERT INTO chat_managers VALUES ('tp','pp-tim',1000050,0);";
+const RELEASED: &str = "DELETE FROM chat_managers;";
+const RENEWED: &str =
+    "DELETE FROM chat_managers; INSERT INTO chat_managers VALUES ('tp','pp-tim2',1000050,0);";
+const ASKED_THERE: &str = "INSERT INTO chat_approvals VALUES ('ap-write','pp-tim');";
+const WRITE_BUTTON: &str =
+    "INSERT INTO telegram_callback_grants VALUES (@7,'tp','ap-write','approve',1300000,NULL);";
+const SAY_WRITE_CHAT: &str = "INSERT INTO approval_decisions VALUES
+  ('ap-write','own','s1','telegram','approve',NULL,@5,@8,1000100,'');";
+const CLOUD_BUTTON: &str =
+    "INSERT INTO chat_buttons VALUES (@e,'tp','tx','send_cloud','r-cloud',@1,1000000,1300000,NULL);";
+const CLOUD_PRESSED: &str = "UPDATE chat_buttons SET used_at_ms=1000100;";
+const CHAT_EGRESS: &str =
+    "INSERT INTO egress_approvals VALUES ('eg','r-cloud','own','s1',@1,1000100,2800000,NULL,NULL);";
 const SAY_PLAN: &str = "INSERT INTO approval_decisions VALUES
   ('ap-plan','own','s1','desktop','approve','pp-run',@5,@5,1000100,'');";
 const SAY_WRITE: &str = "INSERT INTO approval_decisions VALUES
@@ -295,6 +312,12 @@ const REGISTRY_ATTACKS: &[Attack] = &[
 ];
 
 const WORKSPACE_ATTACKS: &[Attack] = &[
+    attack("flow_reports_only_of_succeeded_runs", "laporan dari run yang belum selesai", &[],
+        "INSERT INTO flow_reports VALUES ('wr','tk-good',1)"),
+    attack("flow_reports_immutable", "laporan dialihkan ke tugas lain",
+        &[ASK_PLAN, SAY_PLAN, USE_ALL, RUNNING, "UPDATE workflow_runs SET status='succeeded', finished_at_ms=9 WHERE id='wr'",
+          "INSERT INTO flow_reports VALUES ('wr','tk-good',1)"],
+        "UPDATE flow_reports SET task_id='tk-done'"),
     attack("continuity_stays", "penanda sambungan workspace dihapus", &[MARKED], "DELETE FROM continuity"),
     attack("schedules_keep_their_owner", "jadwal dialihkan ke wewenang anggota lain", &[SCHEDULED],
         "UPDATE schedules SET created_by='op' WHERE id='sc'"),
@@ -399,6 +422,60 @@ const WORKSPACE_ATTACKS: &[Attack] = &[
             "INSERT INTO telegram_callback_grants VALUES (@7,'tp','ap-tg','reject',1300000,NULL)", PRESSED], SAY_CHAT),
     attack("approval_telegram_needs_its_button", "izin dicabut sesudah tombolnya ditekan",
         &[CHAT_MAY_APPROVE, ASK_CHAT, BUTTON, PRESSED, "UPDATE telegram_pairings SET grant_read_approval=0"], SAY_CHAT),
+    attack("chat_managers_need_presence", "chat mengelola tim dengan bukti untuk izin yang lebih kecil", &[],
+        "INSERT INTO chat_managers VALUES ('tp','pp-tombol',1000050,0)"),
+    attack("chat_managers_need_presence", "chat mengelola tim dengan bukti orang lain", &[],
+        "INSERT INTO chat_managers VALUES ('tp','pp-tim-op',1000050,0)"),
+    attack("chat_managers_need_presence", "chat mengelola tim sesudah buktinya kedaluwarsa", &[],
+        "INSERT INTO chat_managers VALUES ('tp','pp-tim',1300000,0)"),
+    attack("chat_managers_need_presence", "chat yang dicabut mengelola tim", &[UNPAIR], IN_CHARGE),
+    attack("chat_managers_stay", "izin mengelola diperpanjang diam-diam", &[IN_CHARGE],
+        "UPDATE chat_managers SET since_ms=2000000"),
+    attack("telegram_pairings_release_first", "izin mengelola terbawa ke orang lain", &[IN_CHARGE],
+        "UPDATE telegram_pairings SET telegram_user_id='9', chat_id='9', paired_proof_id='pp-bot2'"),
+    attack("chat_approvals_need_a_manager", "pertanyaan menulis untuk chat biasa", &[ASK_WRITE], ASKED_THERE),
+    attack("chat_approvals_final", "pertanyaan dipindahkan ke persetujuan lain", &[IN_CHARGE, ASK_WRITE, ASK_SEND, ASKED_THERE],
+        "UPDATE chat_approvals SET approval_id='ap-send'"),
+    attack("approval_telegram_scope", "pertanyaan desktop dijawab dari chat yang mengelola tim",
+        &[IN_CHARGE, ASK_WRITE, "DROP TRIGGER telegram_callbacks_in_scope; DROP TRIGGER approval_telegram_needs_its_button",
+            WRITE_BUTTON, PRESSED], SAY_WRITE_CHAT),
+    attack("telegram_callbacks_in_scope", "tombol untuk pertanyaan desktop di chat yang mengelola tim",
+        &[IN_CHARGE, ASK_WRITE], WRITE_BUTTON),
+    attack("telegram_callbacks_in_scope", "tombol sesudah izin mengelola dicabut",
+        &[IN_CHARGE, ASK_WRITE, ASKED_THERE, RELEASED], WRITE_BUTTON),
+    attack("telegram_callbacks_in_scope", "tombol untuk pertanyaan dari izin yang sudah dicabut dan diganti",
+        &[IN_CHARGE, ASK_WRITE, ASKED_THERE, RENEWED], WRITE_BUTTON),
+    attack("approval_telegram_needs_its_button", "menulis disetujui dari chat tanpa menekan tombol",
+        &[IN_CHARGE, ASK_WRITE, ASKED_THERE, WRITE_BUTTON], SAY_WRITE_CHAT),
+    attack("approval_telegram_needs_its_button", "izin mengelola dicabut sesudah tombolnya ditekan",
+        &[IN_CHARGE, ASK_WRITE, ASKED_THERE, WRITE_BUTTON, PRESSED, RELEASED], SAY_WRITE_CHAT),
+    attack("approval_telegram_needs_its_button", "jawaban untuk pertanyaan dari izin yang sudah diganti",
+        &[IN_CHARGE, ASK_WRITE, ASKED_THERE, WRITE_BUTTON, PRESSED, RENEWED], SAY_WRITE_CHAT),
+    attack("step_dispatch_needs_own_approval", "izin mengelola dicabut sebelum langkahnya berjalan",
+        &[ASK_PLAN, SAY_PLAN, IN_CHARGE, ASK_WRITE, ASKED_THERE, WRITE_BUTTON, PRESSED, SAY_WRITE_CHAT, USE_ALL, RUNNING,
+            FIRST_DONE, RELEASED],
+        "UPDATE workflow_step_runs SET status='dispatching' WHERE id='st-write'"),
+    attack("step_dispatch_needs_own_approval", "persetujuan lama hidup lagi bersama izin mengelola yang baru",
+        &[ASK_PLAN, SAY_PLAN, IN_CHARGE, ASK_WRITE, ASKED_THERE, WRITE_BUTTON, PRESSED, SAY_WRITE_CHAT, USE_ALL, RUNNING,
+            FIRST_DONE, RENEWED],
+        "UPDATE workflow_step_runs SET status='dispatching' WHERE id='st-write'"),
+    attack("chat_buttons_need_a_manager", "tombol kerja untuk chat biasa", &[], CLOUD_BUTTON),
+    attack("chat_buttons_used_once", "tombol kerja dipakai dua kali", &[IN_CHARGE, CLOUD_BUTTON, CLOUD_PRESSED],
+        "UPDATE chat_buttons SET used_at_ms=1000200"),
+    attack("chat_buttons_used_once", "tombol kerja dipakai sesudah kedaluwarsa", &[IN_CHARGE, CLOUD_BUTTON],
+        "UPDATE chat_buttons SET used_at_ms=1300000"),
+    attack("chat_buttons_used_once", "tombol kerja untuk isi lain", &[IN_CHARGE, CLOUD_BUTTON],
+        "UPDATE chat_buttons SET used_at_ms=1000100, subject_digest=@2"),
+    attack("egress_approvals_need_presence", "ke cloud dari chat tanpa menekan tombol", &[IN_CHARGE, CLOUD_BUTTON],
+        CHAT_EGRESS),
+    attack("egress_approvals_need_presence", "ke cloud sesudah izin mengelola dicabut",
+        &[IN_CHARGE, CLOUD_BUTTON, CLOUD_PRESSED, RELEASED], CHAT_EGRESS),
+    attack("model_calls_cloud_had_presence", "izin mengelola dicabut sebelum isinya dikirim",
+        &[IN_CHARGE, CLOUD_BUTTON, CLOUD_PRESSED, CHAT_EGRESS, RELEASED], SEND_CLOUD),
+    attack("delegations_need_an_approved_result", "agen menugaskan agen lain dari hasil yang belum disetujui", &[],
+        "INSERT INTO delegations VALUES ('tk-cloud','r-done',1)"),
+    attack("delegations_final", "asal sebuah tugas diganti", &["INSERT INTO delegations VALUES ('tk-cloud','r-good',1)"],
+        "UPDATE delegations SET run_id='r-done'"),
     attack(
         "inbox_needs_active_source",
         "notifikasi dari sumber yang dimatikan",
@@ -704,7 +781,7 @@ const WORKSPACE_ATTACKS: &[Attack] = &[
     attack("approval_decision_matches_request", "keputusan untuk digest lain", &[ASK_READ],
         "INSERT INTO approval_decisions VALUES ('ap-ro','own','s1','desktop','approve',NULL,@c,@d,1000100,'')"),
     attack("approval_telegram_scope", "Telegram menyetujui yang tidak diizinkan", &[CHAT_MAY_APPROVE, ASK_READ,
-        "DROP TRIGGER telegram_callbacks_in_scope;
+        "DROP TRIGGER telegram_callbacks_in_scope; DROP TRIGGER approval_telegram_needs_its_button;
          INSERT INTO telegram_callback_grants VALUES (@7,'tp','ap-ro','approve',1300000,NULL);", PRESSED],
         "INSERT INTO approval_decisions VALUES ('ap-ro','own','s1','telegram','approve',NULL,@c,@c,1000100,'')"),
     attack("approval_write_needs_presence", "tulis tanpa bukti kehadiran", &[ASK_WRITE],
@@ -1224,6 +1301,38 @@ fn the_approved_path_works_from_plan_to_effect() {
     }
 }
 
+/// Chat yang mengelola tim menyetujui langkah tulis, pengiriman ke cloud, dan penugasan antaragen.
+#[test]
+fn a_chat_in_charge_works_from_question_to_effect() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(&dir);
+    let steps = [
+        IN_CHARGE,
+        ASK_PLAN,
+        SAY_PLAN,
+        ASK_WRITE,
+        ASKED_THERE,
+        WRITE_BUTTON,
+        PRESSED,
+        SAY_WRITE_CHAT,
+        USE_ALL,
+        RUNNING,
+        FIRST_DONE,
+        WRITE_DONE,
+        CLOUD_BUTTON,
+        CLOUD_PRESSED,
+        CHAT_EGRESS,
+        SEND_CLOUD,
+        "INSERT INTO delegations VALUES ('tk-cloud','r-good',1);",
+        "UPDATE chat_managers SET told_sequence=9;",
+        RELEASED,
+        UNPAIR,
+    ];
+    for step in steps {
+        ws.connection().execute_batch(&sql(step)).unwrap_or_else(|e| panic!("{e}\n{step}"));
+    }
+}
+
 #[test]
 fn deleted_text_leaves_the_search_index() {
     let dir = tempfile::tempdir().unwrap();
@@ -1260,6 +1369,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/workspace/0015_jadwal.sql"),
     include_str!("../migrations/workspace/0016_tenggat.sql"),
     include_str!("../migrations/workspace/0017_agen_dan_peran.sql"),
+    include_str!("../migrations/workspace/0018_laporan_run.sql"),
+    include_str!("../migrations/workspace/0019_telegram_tim.sql"),
 ];
 
 /// Membangun ulang database ini dengan migrasi sampai `version` saja. Isinya hanya identitas ruang kerjanya.

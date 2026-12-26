@@ -233,7 +233,7 @@ fn the_app_locks_with_the_device_and_when_left_alone(cx: &mut TestAppContext) {
     assert_eq!(window.back.app.status().unwrap().lock, None, "input menunda kunci");
     window.back.pass(15 * MINUTE);
     window.wait(Screen::Locked);
-    window.wait_for("15 menit tanpa aktivitas");
+    window.wait_for("tidak dipakai selama 15 menit");
     window.click("buka-kunci");
     window.wait(Screen::Home);
 

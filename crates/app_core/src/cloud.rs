@@ -10,12 +10,13 @@ use cosmus_domain::{
 use cosmus_presence::{Act, Purpose as Presence};
 use cosmus_sso_client::Confirmation;
 use cosmus_storage_sqlite::{
-    Actor, CloudModel, EgressRefusal, How, Job, Limits, NewConnection, NewProof, RunRequest, Source,
-    StoreError, Workspace,
+    Actor, CloudModel, EgressRefusal, How, InputKind, Job, Limits, NewConnection, NewProof, RunRequest,
+    Source, StoreError, Workspace,
 };
+use cosmus_telegram_bridge::team::CloudQuestion;
 use secrecy::{ExposeSecret, SecretString};
 
-use crate::{AppError, AppService, flows::stored, scope::Part, worker::request_for};
+use crate::{AppError, AppService, flows::stored, material::CLOUD_ROOM, scope::Part, worker::request_for};
 
 /// Batas satu run cloud. Masukan dihitung sebagai byte UTF-8, yang selalu paling sedikit sebanyak tokennya.
 const LIMITS: Limits = Limits { input_tokens: 131_072, output_tokens: 8_192, model_calls: 1 };
@@ -96,7 +97,62 @@ impl CloudPreview {
         Act::on(Presence::ExternalSend, &*self.run_id)
     }
 
-    fn request(&self) -> RunRequest<'_> {
+    /// Permintaan tanpa isi, untuk disusun dari keadaan ruang kerja sekarang. `task` dan `profile` adalah ID dan
+    /// versinya.
+    pub(crate) fn blank(run_id: String, task: (&str, i64), sources: &[Source], profile: (&str, i64)) -> Self {
+        Self {
+            task_id: task.0.into(),
+            task_title: String::new(),
+            connection: Connection {
+                provider: Provider::OpenAi,
+                region: None,
+                base: None,
+                model_ref: String::new(),
+            },
+            host: String::new(),
+            system: String::new(),
+            prompt: String::new(),
+            limits: LIMITS,
+            input_ceiling: 0,
+            run_id,
+            expected_version: task.1,
+            profile: (profile.0.into(), profile.1),
+            sources: sources.to_vec(),
+            digest: NO_DIGEST.into(),
+        }
+    }
+
+    /// Mengisi permintaan ini tanpa mengubah apa pun.
+    pub(crate) fn previewed(self, workspace: &Workspace, by: &Actor<'_>) -> Result<(Self, Job), AppError> {
+        let job = workspace.preview_run(by, &self.request())?;
+        Ok((self.filled(&job)?, job))
+    }
+
+    /// Yang ditanyakan lewat chat untuk isi ini.
+    pub(crate) fn question(&self, job: &Job) -> CloudQuestion {
+        let count = |is_meant: fn(&InputKind) -> bool| {
+            job.inputs.iter().filter(|input| is_meant(&input.kind)).count()
+        };
+        CloudQuestion {
+            run_id: self.run_id.clone(),
+            task_id: self.task_id.clone(),
+            task_version: self.expected_version,
+            profile_id: self.profile.0.clone(),
+            profile_version: self.profile.1,
+            digest: self.digest.clone(),
+            host: self.host.clone(),
+            model: self.connection.model_ref.clone(),
+            // Hasil yang direvisi ikut dikirim bersama catatannya.
+            results: count(|kind| matches!(kind, InputKind::Result)) + usize::from(job.revision.is_some()),
+            excerpts: count(|kind| matches!(kind, InputKind::Excerpt)),
+            readings: count(|kind| matches!(kind, InputKind::Reading { .. } | InputKind::Sight)),
+            characters: self.system.chars().count() + self.prompt.chars().count(),
+            input_ceiling: self.input_ceiling,
+            output_tokens: self.limits.output_tokens,
+        }
+    }
+
+    pub(crate) fn request(&self) -> RunRequest<'_> {
         RunRequest {
             task_id: &self.task_id,
             expected_version: self.expected_version,
@@ -115,7 +171,7 @@ impl CloudPreview {
     /// Mengisi pratinjau dari pekerjaan yang akan benar-benar dijalankan.
     fn filled(self, job: &Job) -> Result<Self, AppError> {
         let connection = connection_of(job).ok_or(StoreError::InvalidState)?;
-        let request = request_for(job, LIMITS.output_tokens);
+        let request = request_for(job, LIMITS.output_tokens, CLOUD_ROOM);
         let input_ceiling = cloud::input_ceiling(&request);
         if input_ceiling > LIMITS.input_tokens {
             return Err(AppError::InputTooLong);
@@ -220,26 +276,7 @@ impl AppService {
         sources: &[Source],
         profile: (&str, i64),
     ) -> Result<CloudPreview, AppError> {
-        let blank = CloudPreview {
-            task_id: task_id.into(),
-            task_title: String::new(),
-            connection: Connection {
-                provider: Provider::OpenAi,
-                region: None,
-                base: None,
-                model_ref: String::new(),
-            },
-            host: String::new(),
-            system: String::new(),
-            prompt: String::new(),
-            limits: LIMITS,
-            input_ceiling: 0,
-            run_id: new_id(),
-            expected_version,
-            profile: (profile.0.into(), profile.1),
-            sources: sources.to_vec(),
-            digest: NO_DIGEST.into(),
-        };
+        let blank = CloudPreview::blank(new_id(), (task_id, expected_version), sources, profile);
         let job = self.change_now(Ability::ChangeWork, "run.preview", |workspace, by| {
             must_allow_cloud(workspace)?;
             workspace.preview_run(by, &blank.request())
@@ -285,7 +322,7 @@ impl AppService {
     }
 }
 
-fn must_allow_cloud(workspace: &Workspace) -> Result<(), StoreError> {
+pub(crate) fn must_allow_cloud(workspace: &Workspace) -> Result<(), StoreError> {
     if workspace.is_cloud_allowed()? { Ok(()) } else { Err(EgressRefusal::CloudOff.into()) }
 }
 

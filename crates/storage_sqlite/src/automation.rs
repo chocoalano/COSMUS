@@ -18,12 +18,15 @@ use serde_json::{Value, json};
 use crate::{
     Actor, Outcome, StoreError, Workspace,
     audit::Entry,
+    chat::managing,
+    inbox::HAS_LATER,
+    telegram::own_chat,
     word,
     work::{journal, open_project, title},
 };
 
 /// Naik bila aturan persetujuan berubah. Run yang diajukan dengan aturan lama tidak dijalankan.
-const POLICY: i64 = 1;
+const POLICY: i64 = 2;
 /// Bukti kehadiran lama hanya dipakai lagi bila sisanya cukup untuk sampai ke gerbang.
 const PROOF_SPARE_MS: i64 = 30_000;
 const UNFINISHED: &str = "('draft','pending_approval','queued','running')";
@@ -100,6 +103,8 @@ pub struct Flow {
     pub next: Option<String>,
     /// Alasan lanjutannya belum bisa disusun.
     pub follow_code: Option<String>,
+    /// Tugas yang melaporkan yang dibaca run ini.
+    pub report: Option<String>,
     pub steps: Vec<FlowStep>,
 }
 
@@ -117,7 +122,10 @@ impl Flow {
 
     /// Semua langkahnya selesai, dan tahap berikutnya belum disusun.
     pub fn awaits_a_stage(&self) -> bool {
-        self.status == FlowStatus::Succeeded && self.next.is_none() && self.plan.has_later()
+        self.status == FlowStatus::Succeeded
+            && self.next.is_none()
+            && self.plan.has_later()
+            && self.follow_code.as_deref() != Some(NOTHING_LEFT)
     }
 
     /// Jumlah langkah yang sudah terbukti selesai. Selalu dari depan.
@@ -125,6 +133,19 @@ impl Flow {
         self.steps.iter().take_while(|step| step.status == StepStatus::Verified).count()
     }
 }
+
+/// Teks yang dibaca sebuah langkah di run ini atau di run yang dilanjutkannya.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadText {
+    /// Nomor langkahnya di workflow.
+    pub number: usize,
+    /// Kosong bila masa simpannya sudah lewat.
+    pub text: Option<String>,
+    pub is_cut: bool,
+}
+
+/// Semua langkah yang tersisa dilewati karena syaratnya tidak terpenuhi, jadi workflow-nya selesai.
+pub const NOTHING_LEFT: &str = "nothing_left";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Made {
@@ -161,6 +182,16 @@ pub struct Ask {
     pub expires_at_ms: i64,
     /// Kehadiran yang harus dibuktikan supaya bisa disetujui.
     pub proof: Option<Act>,
+    /// Hanya untuk persetujuan rencana: yang dikerjakan sesudahnya dengan teks yang dibaca.
+    pub report: Option<AskedReport>,
+}
+
+/// Laporan yang ditulis sesudah semua langkahnya selesai.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskedReport {
+    /// Kosong bila agennya sudah tidak bekerja.
+    pub agent: Option<String>,
+    pub instructions: String,
 }
 
 /// Jawaban seseorang, bersama digest dari yang benar-benar tampil di layarnya.
@@ -516,11 +547,13 @@ impl Workspace {
     }
 
     /// Mengajukan sisa langkah sebuah run yang berhenti di tengah. Langkah yang akibatnya belum pasti harus dijawab
-    /// dulu, dan yang sudah terbukti selesai tidak pernah diulang.
+    /// dulu, dan yang sudah terbukti selesai tidak pernah diulang. `stage` adalah tahap berikutnya, bila semua langkah
+    /// run itu sudah selesai.
     pub fn resume_flow(
         &self,
         by: &Actor<'_>,
         run_id: &str,
+        stage: Option<Plan>,
         epoch: i64,
         request_key: &str,
     ) -> Result<String, StoreError> {
@@ -530,8 +563,10 @@ impl Workspace {
             if !flow.can_resume() {
                 return Err(StoreError::InvalidState);
             }
-            let plan = flow.plan.rest(flow.done()).ok_or(StoreError::InvalidState)?;
-            let plan = with_current_grants(&tx, plan)?;
+            // Tahap hanya untuk run yang selesai, dan sisa hanya untuk yang berhenti.
+            let rest = flow.plan.rest(flow.done()).xor(stage).ok_or(StoreError::InvalidState)?;
+            let plan = with_current_grants(&tx, rest)?;
+            tx.execute("UPDATE workflow_runs SET follow_code = NULL WHERE id = ?1", [run_id])?;
             self.insert_flow(&tx, by, &plan, epoch, Asker::Rest { of: run_id, is_automatic: false })
         })?;
         tx.commit()?;
@@ -554,13 +589,36 @@ impl Workspace {
         Ok(id)
     }
 
-    /// Mencatat mengapa tahap berikutnya belum bisa disusun.
-    pub fn cannot_follow(&self, run_id: &str, code: &str) -> Result<(), StoreError> {
-        self.conn.execute(
-            "UPDATE workflow_runs SET follow_code = ?2, version = version + 1 WHERE id = ?1",
+    /// Mencatat mengapa tahap berikutnya belum bisa disusun, atau bahwa tidak ada lagi yang perlu disusun.
+    pub fn cannot_follow(&self, run_id: &str, code: &str, now_ms: i64) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let changed = tx.execute(
+            "UPDATE workflow_runs SET follow_code = ?2, version = version + 1 \
+             WHERE id = ?1 AND status = 'succeeded' AND follow_code IS NOT ?2",
             [run_id, code],
         )?;
+        if changed > 0 {
+            let status = if code == NOTHING_LEFT { FlowStatus::Succeeded } else { FlowStatus::Blocked };
+            let details = json!({ "status": status.as_str(), "code": code });
+            self.note(&tx, None, now_ms, "flow.stage", ("flow", run_id), details)?;
+        }
+        tx.commit()?;
         Ok(())
+    }
+
+    /// Run yang selesai dan tahap berikutnya belum pernah dicoba disusun.
+    pub fn due_stages(&self) -> Result<Vec<String>, StoreError> {
+        let mut statement = self.conn.prepare_cached(&format!(
+            "SELECT r.id FROM workflow_runs r WHERE r.status = 'succeeded' AND r.follow_code IS NULL \
+             AND NOT EXISTS (SELECT 1 FROM workflow_runs n WHERE n.resumed_from = r.id) AND {HAS_LATER}"
+        ))?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Yang dibaca run ini dan semua run yang dilanjutkannya, menurut nomor langkahnya.
+    pub fn read_texts(&self, run_id: &str) -> Result<Vec<ReadText>, StoreError> {
+        Ok(texts_of(&self.conn, run_id)?.into_iter().map(|(_, _, text)| text).collect())
     }
 
     /// Lanjutan tanpa orang yang menekannya, atas nama yang mengajukan run asalnya. Hanya usulan.
@@ -673,7 +731,7 @@ impl Workspace {
                     step.target.grant_version,
                     step.action.digest().to_string(),
                     scope.to_string(),
-                    if step.action.is_on_screen() { "screen" } else { "ui" },
+                    surface(&step.action),
                     plan.number(index + 1)
                 ],
             )?;
@@ -695,7 +753,7 @@ impl Workspace {
         Ok(ask)
     }
 
-    /// Lewat Telegram hanya rencana baca-saja yang bisa ditanyakan.
+    /// Lewat Telegram hanya rencana baca-saja yang bisa ditanyakan, kecuali chat-nya mengelola tim.
     pub(crate) fn ask(
         &self,
         tx: &Connection,
@@ -703,18 +761,7 @@ impl Workspace {
         run_id: &str,
         channel: Channel,
     ) -> Result<Ask, StoreError> {
-        let (plan, title, epoch): (String, String, i64) = tx
-            .query_row(
-                "SELECT r.plan_json, w.title, r.kill_switch_epoch FROM workflow_runs r \
-                 JOIN workflow_versions v ON v.id = r.workflow_version_id \
-                 JOIN automation_workflows w ON w.id = v.workflow_id \
-                 WHERE r.id = ?1 AND r.status = 'pending_approval'",
-                [run_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?
-            .ok_or(StoreError::InvalidState)?;
-        let plan = Plan::read(&plan)?;
+        let Asking { plan, title, epoch, report } = asking(tx, run_id)?.ok_or(StoreError::InvalidState)?;
         let step: Option<(String, usize)> = tx
             .query_row(
                 "SELECT id, ordinal FROM workflow_step_runs WHERE workflow_run_id = ?1 AND status = 'awaiting_approval'",
@@ -732,7 +779,8 @@ impl Workspace {
                 ("step", step.action.risk(), scope)
             }
         };
-        if channel == Channel::Telegram && !risk.is_read_only() {
+        let is_in_charge = channel == Channel::Telegram && own_chat(tx, by)?.is_in_charge;
+        if channel == Channel::Telegram && !risk.is_read_only() && !is_in_charge {
             return Err(Denied::PresenceRequired.into());
         }
         tx.execute(
@@ -757,10 +805,18 @@ impl Workspace {
                 epoch,
                 by.now_ms,
                 expires_at_ms,
-                channel == Channel::Telegram
+                channel == Channel::Telegram && risk.is_read_only()
             ],
         )?;
+        if is_in_charge {
+            tx.execute(
+                "INSERT INTO chat_approvals (approval_id, proof_id) \
+                 SELECT ?1, proof_id FROM chat_managers WHERE pairing_id = ?2",
+                [&id, &managing(tx, by)?],
+            )?;
+        }
         let proof = match risk {
+            _ if is_in_charge => None,
             Risk::ReadOnly => None,
             Risk::ExternalSend if ordinal.is_some() => Some(Act::on(Purpose::ExternalSend, &id)),
             _ if usable_proof(tx, by, run_id)?.is_some() => None,
@@ -779,6 +835,7 @@ impl Workspace {
             scope_digest,
             expires_at_ms,
             proof,
+            report: report.filter(|_| ordinal.is_none()),
         })
     }
 
@@ -852,6 +909,8 @@ impl Workspace {
         }
         let proof_id = match (asked.risk, asked.ordinal, proof) {
             (Risk::ReadOnly, ..) => None,
+            // Chat yang mengelola tim, dengan tombol untuk pertanyaan ini. Database menolak chat lain.
+            _ if channel == Channel::Telegram => None,
             (Risk::ExternalSend, Some(_), Some(proof)) => {
                 Some(write_proof(&tx, by, proof, Purpose::ExternalSend, verdict.approval_id)?)
             }
@@ -980,7 +1039,7 @@ impl Workspace {
         let (status, evidence, code) = match end {
             StepEnd::Verified { read: None } => (StepStatus::Verified, json!({}), None),
             StepEnd::Verified { read: Some(text) } => {
-                let kept: String = text.chars().take(READ_CHARS).collect();
+                let kept: String = text.chars().take(read_chars(&tx, step_id)?).collect();
                 (StepStatus::Verified, json!({ "is_cut": kept.len() < text.len(), "text": kept }), None)
             }
             StepEnd::Failed { code } => (StepStatus::Failed, json!({}), Some(code)),
@@ -1161,7 +1220,8 @@ impl Workspace {
             "SELECT r.id, w.id, w.title, v.version_number, r.status, r.plan_json, m.display_name, r.created_at_ms, \
              r.started_at_ms, r.finished_at_ms, r.error_code, r.origin, v.authored_via, a.display_name, \
              c.display_name, r.resumed_from, (SELECT n.id FROM workflow_runs n WHERE n.resumed_from = r.id), \
-             r.follow_code, EXISTS (SELECT 1 FROM schedule_fires f WHERE f.workflow_run_id = r.id) \
+             r.follow_code, EXISTS (SELECT 1 FROM schedule_fires f WHERE f.workflow_run_id = r.id), \
+             (SELECT f.task_id FROM flow_reports f WHERE f.run_id = r.id) \
              FROM workflow_runs r \
              JOIN workflow_versions v ON v.id = r.workflow_version_id JOIN automation_workflows w ON w.id = v.workflow_id \
              JOIN projects p ON p.id = w.project_id AND p.deleted_at_ms IS NULL \
@@ -1216,6 +1276,7 @@ impl Workspace {
                 resumed_from: row.get(15)?,
                 next: row.get(16)?,
                 follow_code: row.get(17)?,
+                report: row.get(19)?,
             });
         }
         Ok(flows)
@@ -1383,6 +1444,37 @@ pub(crate) enum Asker<'a> {
     },
 }
 
+/// Isi pertanyaan sebuah run yang sedang menunggu persetujuan.
+pub(crate) struct Asking {
+    pub(crate) plan: Plan,
+    pub(crate) title: String,
+    epoch: i64,
+    pub(crate) report: Option<AskedReport>,
+}
+
+/// Kosong bila run-nya tidak sedang menunggu.
+pub(crate) fn asking(tx: &Connection, run_id: &str) -> Result<Option<Asking>, StoreError> {
+    let found: Option<(String, String, i64, Option<AskedReport>)> = tx
+        .query_row(
+            "SELECT r.plan_json, w.title, r.kill_switch_epoch, v.definition_json ->> '$.report.instructions', \
+             (SELECT a.display_name FROM agents a WHERE a.id = v.definition_json ->> '$.report.agent_id' \
+             AND a.active = 1 AND a.archived_at_ms IS NULL) FROM workflow_runs r \
+             JOIN workflow_versions v ON v.id = r.workflow_version_id \
+             JOIN automation_workflows w ON w.id = v.workflow_id \
+             WHERE r.id = ?1 AND r.status = 'pending_approval'",
+            [run_id],
+            |row| {
+                let agent = row.get(4)?;
+                let instructions: Option<String> = row.get(3)?;
+                let report = instructions.map(|instructions| AskedReport { agent, instructions });
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, report))
+            },
+        )
+        .optional()?;
+    let Some((plan, title, epoch, report)) = found else { return Ok(None) };
+    Ok(Some(Asking { plan: Plan::read(&plan)?, title, epoch, report }))
+}
+
 /// Permintaan persetujuan yang masih menunggu jawaban.
 pub(crate) struct Asked {
     id: String,
@@ -1545,6 +1637,13 @@ pub(crate) fn targets(conn: &Connection) -> Result<Vec<AppGrant>, StoreError> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Pertanyaan `a` dibuat untuk chat yang masih boleh mengelola tim, dan dijawab orang yang dipasangkan di sana.
+const IN_CHARGE: &str = "EXISTS (SELECT 1 FROM chat_approvals q JOIN chat_managers g ON g.proof_id = q.proof_id \
+                         JOIN telegram_pairings t ON t.id = g.pairing_id AND t.state = 'active' \
+                           AND t.principal_id = d.principal_id \
+                         JOIN telegram_connections c ON c.id = t.connection_id AND c.state = 'active' \
+                         WHERE q.approval_id = a.id)";
+
 fn approval(conn: &Connection, filter: &str, id: &str) -> Result<Option<Approval>, StoreError> {
     let digest = |row: &Row<'_>, column| word(row, column, Digest::parse);
     Ok(conn
@@ -1553,7 +1652,7 @@ fn approval(conn: &Connection, filter: &str, id: &str) -> Result<Option<Approval
                 "SELECT a.id, a.state, a.workflow_run_id, a.step_run_id, a.risk, a.plan_digest, a.scope_digest, \
                  a.session_id, a.kill_switch_epoch, a.created_at_ms, a.expires_at_ms, d.principal_id, d.session_id, \
                  d.channel, d.decision = 'approve', d.decided_at_ms, p.purpose, p.subject_id, p.principal_id, \
-                 p.session_id, p.verified_at_ms, p.expires_at_ms FROM approval_requests a \
+                 p.session_id, p.verified_at_ms, p.expires_at_ms, {IN_CHARGE} FROM approval_requests a \
                  LEFT JOIN approval_decisions d ON d.approval_id = a.id \
                  LEFT JOIN presence_proofs p ON p.id = d.presence_proof_id \
                  WHERE {filter} ORDER BY a.created_at_ms DESC, a.id DESC LIMIT 1"
@@ -1576,6 +1675,7 @@ fn approval(conn: &Connection, filter: &str, id: &str) -> Result<Option<Approval
                         principal_id,
                         session_id: row.get(12)?,
                         channel: word(row, 13, Channel::parse)?,
+                        is_chat_in_charge: row.get(22)?,
                         is_approved: row.get(14)?,
                         at_ms: row.get(15)?,
                         proof,
@@ -1698,10 +1798,54 @@ fn has(tx: &Connection, sql: &str, id: &str) -> Result<bool, StoreError> {
     Ok(tx.prepare(sql)?.exists([id])?)
 }
 
-/// Aksi lewat layar disimpan sebagai padanan aksesibilitasnya, dibedakan kolom `surface`.
+/// Seperti [`Workspace::read_texts`], bersama run dan urutan langkah yang membacanya.
+pub(crate) fn texts_of(
+    conn: &Connection,
+    run_id: &str,
+) -> Result<Vec<(String, usize, ReadText)>, StoreError> {
+    let mut statement = conn.prepare(
+        "WITH RECURSIVE chain(id, up) AS ( \
+           SELECT id, resumed_from FROM workflow_runs WHERE id = ?1 \
+           UNION SELECT r.id, r.resumed_from FROM workflow_runs r JOIN chain ON r.id = chain.up) \
+         SELECT s.number, s.evidence_json ->> 'text', coalesce(s.evidence_json ->> 'is_cut', 0), \
+         s.workflow_run_id, s.ordinal FROM workflow_step_runs s JOIN chain ON chain.id = s.workflow_run_id \
+         WHERE s.status = 'verified' AND s.action_key = 'ui.read' ORDER BY s.number",
+    )?;
+    let rows = statement.query_map([run_id], |row| {
+        let text = ReadText { number: row.get(0)?, text: row.get(1)?, is_cut: row.get(2)? };
+        Ok((row.get(3)?, row.get(4)?, text))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Batas teks yang disimpan, menurut langkah di rencananya.
+fn read_chars(tx: &Connection, step_id: &str) -> Result<usize, StoreError> {
+    let (plan, ordinal): (String, usize) = tx.query_row(
+        "SELECT r.plan_json, s.ordinal FROM workflow_step_runs s JOIN workflow_runs r ON r.id = s.workflow_run_id \
+         WHERE s.id = ?1",
+        [step_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let step =
+        Plan::read(&plan).ok().and_then(|plan| plan.step(ordinal).map(|step| step.action.read_chars()));
+    Ok(step.unwrap_or(READ_CHARS))
+}
+
+/// Skema hanya mengenal cara lewat layar untuk yang murni membaca dan yang mengirim. Membaca sambil menggulir atau
+/// membuka percakapan dikenali dari kelas risikonya: hanya itu 'ui.read' yang bukan 'read_only'.
+const fn surface(action: &Action) -> &'static str {
+    match action {
+        Action::ScreenRead { .. } | Action::ScreenType { .. } | Action::ScreenPress { .. } => "screen",
+        _ => "ui",
+    }
+}
+
+/// Aksi lewat layar disimpan sebagai padanan aksesibilitasnya.
 const fn stored_key(action: &Action) -> &'static str {
     match action {
-        Action::ScreenRead { .. } => ActionKey::Read.as_str(),
+        Action::ScreenRead { .. } | Action::ScreenScroll { .. } | Action::ScreenTour { .. } => {
+            ActionKey::Read.as_str()
+        }
         Action::ScreenType { .. } => ActionKey::SetText.as_str(),
         Action::ScreenPress { .. } => ActionKey::Invoke.as_str(),
         _ => action.key().as_str(),

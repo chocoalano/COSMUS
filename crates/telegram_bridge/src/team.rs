@@ -1,0 +1,526 @@
+//! Kabar untuk chat yang mengelola tim. Yang disimpan hanya ID. Judul, nama agen, dan isinya dibaca dari database tepat
+//! sebelum dikirim, sehingga yang sudah dihapus tidak ikut terkirim.
+
+use std::fmt::Write;
+
+use cosmus_domain::work::TaskStatus;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    TEXT_CHARS,
+    report::{Why, refusal, status_name, words},
+};
+
+/// Isi satu bagian hasil. Sisanya untuk kepala dan penutupnya.
+const PART_CHARS: usize = 3_300;
+const TITLE_CHARS: usize = 120;
+/// Sesudah sepanjang ini, sisa daftarnya hanya disebut jumlahnya.
+const LIST_CHARS: usize = 3_500;
+
+words!(task_event: super::TaskEvent, flow_event: super::FlowEvent, why: super::Why);
+
+cosmus_domain::keyed! {
+    TaskEvent {
+        Given = "given",
+        Started = "started",
+        Failed = "failed",
+        Stopped = "stopped",
+        Accepted = "accepted",
+        Revising = "revising",
+        /// Tidak ada model di perangkat ini, dan cloud belum diizinkan.
+        NoModel = "no_model",
+        /// Butuh model cloud, tetapi aplikasinya terkunci.
+        Locked = "locked",
+        /// Usulan langkah untuk aplikasi lain, yang hanya bisa ditinjau di desktop.
+        Planned = "planned",
+        /// Pengirimannya ke cloud ditolak orangnya.
+        Declined = "declined",
+    }
+    FlowEvent {
+        Waiting = "waiting",
+        /// Menunggu, tetapi aplikasinya terkunci.
+        WaitingLocked = "waiting_locked",
+        /// Menunggu, tetapi otomasinya sedang dihentikan. Mengunci aplikasinya juga menghentikannya.
+        WaitingStopped = "waiting_stopped",
+        Step = "step",
+        Done = "done",
+        Ended = "ended",
+        Cancelled = "cancelled",
+        Unsure = "unsure",
+    }
+    /// Yang dilakukan sebuah tombol di pesan kerja.
+    Act {
+        SendCloud = "send_cloud",
+        DeclineCloud = "decline_cloud",
+        ShowResult = "show_result",
+        AcceptResult = "accept_result",
+        AcceptAndDelegate = "accept_and_delegate",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Team {
+    Welcome,
+    /// Tugas yang aplikasinya ternyata tidak bisa dibaca.
+    Refused {
+        #[serde(with = "why")]
+        why: Why,
+    },
+    Help,
+    Agents,
+    Tasks,
+    Task {
+        task_id: String,
+        #[serde(with = "task_event")]
+        event: TaskEvent,
+        code: Option<String>,
+    },
+    /// Satu bagian hasil sebuah run.
+    Result {
+        run_id: String,
+        part: usize,
+    },
+    /// Hasil yang bahannya dari aplikasi lain. Isinya menunggu tombol.
+    Held {
+        run_id: String,
+    },
+    Cloud(CloudQuestion),
+    /// Semua langkah dan nilainya, dengan tombol.
+    Consent {
+        approval_id: String,
+        run_id: String,
+    },
+    /// Pertanyaan yang tidak muat di satu pesan.
+    AtDesk {
+        run_id: String,
+    },
+    Flow {
+        run_id: String,
+        #[serde(with = "flow_event")]
+        event: FlowEvent,
+        /// Nomor langkahnya, atau alasan berhentinya.
+        code: Option<String>,
+    },
+}
+
+/// Semua yang dibutuhkan untuk menyusun ulang pengiriman yang sama saat tombolnya ditekan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudQuestion {
+    pub run_id: String,
+    pub task_id: String,
+    pub task_version: i64,
+    pub profile_id: String,
+    pub profile_version: i64,
+    pub digest: String,
+    pub host: String,
+    pub model: String,
+    /// Hasil tugas sebelumnya yang ikut dikirim.
+    pub results: usize,
+    pub excerpts: usize,
+    /// Teks yang dibaca dari aplikasi lain.
+    pub readings: usize,
+    pub characters: usize,
+    pub input_ceiling: i64,
+    pub output_tokens: i64,
+}
+
+/// Yang diketahui tentang sebuah tugas saat kabarnya dikirim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskFacts {
+    pub reference: String,
+    /// Kosong bila judulnya bisa memuat isi aplikasi lain.
+    pub title: Option<String>,
+    /// Agennya, seperti anggota grup: "Rani · Analis".
+    pub sign: Option<String>,
+    /// Agen yang mengusulkan tugas ini.
+    pub asked_by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentLine {
+    pub name: String,
+    pub role: String,
+    pub is_active: bool,
+    pub working_on: Option<TaskFacts>,
+    pub waiting: usize,
+    pub in_review: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskRow {
+    pub facts: TaskFacts,
+    pub status: TaskStatus,
+}
+
+/// Satu persetujuan, dengan semua yang akan dilakukan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsentFacts {
+    pub reference: String,
+    pub title: String,
+    /// Kosong untuk rencana lengkapnya.
+    pub step: Option<(usize, usize)>,
+    pub lines: Vec<String>,
+    pub risk: &'static str,
+    /// Agen yang menulis laporannya sesudah ini, dan yang diminta darinya.
+    pub report: Option<(Option<String>, String)>,
+}
+
+impl Team {
+    /// Untuk daftar pesan di Pengaturan. Tanpa judul dan isi.
+    pub(crate) fn summary(&self) -> String {
+        let code = |id: &str| crate::reference(id).to_owned();
+        match self {
+            Self::Welcome => "Chat ini boleh mengelola tim".into(),
+            Self::Refused { .. } => "Jawaban atas tugas yang belum bisa dikerjakan".into(),
+            Self::Help => "Daftar perintah".into(),
+            Self::Agents => "Daftar agen".into(),
+            Self::Tasks => "Daftar tugas".into(),
+            Self::Task { task_id, .. } => format!("Kabar tugas {}", code(task_id)),
+            Self::Result { run_id, part } => format!("Hasil {}, bagian {part}", code(run_id)),
+            Self::Held { run_id } => format!("Pengumuman hasil {}", code(run_id)),
+            Self::Cloud(question) => {
+                format!("Permintaan kirim ke cloud untuk tugas {}", code(&question.task_id))
+            }
+            Self::Consent { run_id, .. } => format!("Pertanyaan persetujuan run {}", code(run_id)),
+            Self::AtDesk { run_id } | Self::Flow { run_id, .. } => format!("Kabar run {}", code(run_id)),
+        }
+    }
+}
+
+impl Act {
+    /// Tulisan di tombolnya.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SendCloud => "Kirim ke cloud",
+            Self::DeclineCloud => "Jangan kirim",
+            Self::ShowResult => "Kirim isi",
+            Self::AcceptResult => "Setujui",
+            Self::AcceptAndDelegate => "Setujui dan tugaskan",
+        }
+    }
+}
+
+impl TaskFacts {
+    fn name(&self) -> String {
+        match &self.title {
+            Some(title) => format!("“{}” ({})", short(title, TITLE_CHARS), self.reference),
+            None => format!("tugas {}", self.reference),
+        }
+    }
+
+    fn signed(&self, text: &str) -> String {
+        signed(self.sign.as_deref(), text)
+    }
+}
+
+fn signed(sign: Option<&str>, text: &str) -> String {
+    format!("{}\n{text}", sign.unwrap_or("COSMUS"))
+}
+
+fn short(text: &str, chars: usize) -> String {
+    let text = text.trim();
+    if text.chars().count() <= chars {
+        return text.into();
+    }
+    text.chars().take(chars - 1).chain(['…']).collect()
+}
+
+pub fn welcome() -> String {
+    format!("Chat ini sekarang boleh mengelola tim Anda.\n\n{}", help())
+}
+
+pub fn refused(why: Why) -> String {
+    refusal(why).into()
+}
+
+pub fn help() -> String {
+    "Menugaskan dan memantau:\n\
+     /agents - agen dan yang sedang dikerjakannya\n\
+     /task <nama agen> <tugasnya> - memberi tugas. @nama tugasnya juga bisa\n\
+     /tasks - tugas yang belum selesai, dengan kodenya\n\
+     /result <kode tugas> - mengirim hasilnya lagi\n\
+     /revise <kode tugas> <catatan> - meminta perbaikan, langsung dikerjakan\n\
+     /accept <kode tugas> - menyetujui hasilnya\n\
+     /work <kode tugas> - mengerjakan tugas yang siap. Tambahkan cloud untuk memakai model cloud\n\n\
+     Aplikasi dan persetujuan:\n\
+     /approvals - menanyakan lagi yang menunggu persetujuan\n\
+     /run <kode workflow> - mengajukan workflow\n\
+     /cancel <kode run> - membatalkan run\n\
+     /status - keadaan COSMUS\n\n\
+     Sebut nama aplikasi yang sudah diizinkan di tugasnya, misalnya WhatsApp, supaya COSMUS menyiapkan pembacaannya \
+     lebih dulu. Persetujuan hanya bisa dijawab selama COSMUS di komputer menyala dan tidak terkunci."
+        .into()
+}
+
+pub fn agents(agents: &[AgentLine]) -> String {
+    if agents.is_empty() {
+        return "Belum ada agen. Tambahkan di halaman Agen di komputer.".into();
+    }
+    let mut text = "Tim Anda:".to_owned();
+    for (index, agent) in agents.iter().enumerate() {
+        if text.encode_utf16().count() > LIST_CHARS {
+            let _ = write!(text, "\n\nDan {} agen lain di komputer.", agents.len() - index);
+            break;
+        }
+        let _ = write!(text, "\n\n{} · {}", agent.name, agent.role);
+        if !agent.is_active {
+            text.push_str("\nNonaktif");
+            continue;
+        }
+        match &agent.working_on {
+            Some(task) => {
+                let _ = write!(text, "\nMengerjakan {}", task.name());
+            }
+            None => text.push_str("\nTidak sedang mengerjakan tugas"),
+        }
+        if agent.waiting + agent.in_review > 0 {
+            let _ = write!(text, "\n{} menunggu, {} perlu ditinjau", agent.waiting, agent.in_review);
+        }
+    }
+    text.push_str("\n\nBeri tugas dengan /task lalu nama agen dan tugasnya.");
+    text
+}
+
+pub fn tasks(rows: &[TaskRow], more: usize) -> String {
+    if rows.is_empty() {
+        return "Tidak ada tugas yang belum selesai.".into();
+    }
+    let (mut text, mut more) = ("Tugas yang belum selesai:".to_owned(), more);
+    for (index, TaskRow { facts, status }) in rows.iter().enumerate() {
+        if text.encode_utf16().count() > LIST_CHARS {
+            more += rows.len() - index;
+            break;
+        }
+        let agent = facts.sign.as_deref().unwrap_or("belum ada agen");
+        let title =
+            facts.title.as_deref().map_or("laporan dari aplikasi lain".into(), |title| short(title, 80));
+        let _ = write!(text, "\n\n{} · {title}\n{agent} · {}", facts.reference, status_name(*status));
+    }
+    if more > 0 {
+        let _ = write!(text, "\n\nDan {more} lainnya di komputer.");
+    }
+    text
+}
+
+pub fn task(facts: &TaskFacts, event: TaskEvent, code: Option<&str>) -> String {
+    let (name, reference) = (facts.name(), &facts.reference);
+    facts.signed(&match event {
+        TaskEvent::Given => {
+            let from = facts.asked_by.as_ref().map(|agent| format!(" dari {agent}")).unwrap_or_default();
+            format!("Menerima {name}{from}.")
+        }
+        TaskEvent::Started => format!("Mulai mengerjakan {name}."),
+        TaskEvent::Failed => {
+            let why = reason(code.unwrap_or_default());
+            format!("Belum berhasil mengerjakan {name}. {why}\n\nKirim /work {reference} untuk mencoba lagi.")
+        }
+        TaskEvent::Stopped => format!("Berhenti mengerjakan {name}, karena dibatalkan."),
+        TaskEvent::Accepted => format!("Hasil {name} sudah disetujui."),
+        TaskEvent::Revising => format!("Menerima catatan revisi untuk {name}."),
+        TaskEvent::NoModel => format!(
+            "Belum bisa mengerjakan {name}, karena belum ada model AI yang bisa dipakai. Pasang model di Model AI, atau \
+             izinkan dan hubungkan model cloud di Pengaturan. Sesudah itu kirim /work {reference}."
+        ),
+        TaskEvent::Locked => format!(
+            "Siap mengerjakan {name} dengan model cloud, tetapi COSMUS di komputer sedang terkunci. Buka kuncinya, lalu \
+             kirim /work {reference} cloud."
+        ),
+        TaskEvent::Declined => format!(
+            "Tidak mengirim {name} ke cloud. Kirim /work {reference} cloud bila Anda berubah pikiran."
+        ),
+        TaskEvent::Planned => format!("Usulan langkah untuk {name} sudah jadi. Tinjau di komputer."),
+    })
+}
+
+/// Alasan yang bisa ditindaklanjuti dari ponsel. Sisanya dibaca di komputer.
+fn reason(code: &str) -> &'static str {
+    match code {
+        "INPUT_TOO_LONG" => "Bahannya terlalu panjang untuk model ini.",
+        "MODEL_TIMEOUT" => "Modelnya tidak menjawab sampai batas waktu.",
+        "RATE_LIMITED" => "Provider sedang membatasi permintaan. Tunggu sebentar.",
+        "PROVIDER_QUOTA" => "Saldo atau kuota akun di provider sudah habis.",
+        "PROVIDER_UNREACHABLE" => "Provider tidak bisa dihubungi.",
+        "CREDENTIAL_REJECTED" | "CREDENTIAL_MISSING" => "Kunci API-nya perlu diperiksa di Pengaturan.",
+        "NETWORK_DISABLED" => "Pengiriman ke cloud sedang dimatikan.",
+        "APPROVAL_EXPIRED" | "APPROVAL_REQUIRED" => "Persetujuan kirimnya sudah tidak berlaku.",
+        "INTERRUPTED" => "COSMUS tertutup di tengah jalan.",
+        "MEMORY_LIMIT" => "Modelnya butuh memori lebih banyak dari batas amannya.",
+        _ => "Alasannya ada di halaman tugas di komputer.",
+    }
+}
+
+/// Mengapa sebuah run berhenti, untuk yang bisa ditindaklanjuti dari jauh.
+fn stopped(code: &str) -> &'static str {
+    match code {
+        "stopped" => "Otomasi sedang dihentikan di komputer.",
+        "paused" | "device_locked" => "COSMUS di komputer terkunci saat langkahnya akan berjalan.",
+        "session_not_fresh" | "session_changed" => "Sesi masuk di komputer perlu diperiksa.",
+        "approval_required" | "approval_expired" | "presence_required" | "approver_not_allowed" => {
+            "Persetujuannya sudah tidak berlaku. Ajukan lagi."
+        }
+        "plan_changed" | "step_changed" => "Workflow-nya berubah sejak disetujui. Ajukan lagi.",
+        "target_missing" => "Aplikasinya tidak sedang terbuka.",
+        "target_disabled" | "target_changed" => "Izin aplikasinya perlu diperiksa di komputer.",
+        "target_moved" | "target_covered" => "Jendela aplikasinya bergeser atau tertutup jendela lain.",
+        "element_missing" | "element_ambiguous" => {
+            "Tulisan atau tombol yang dituju tidak ditemukan, atau ada lebih dari satu."
+        }
+        "permission_missing" | "screen_permission_missing" => {
+            "macOS belum memberi COSMUS izin Aksesibilitas atau Perekaman Layar."
+        }
+        "prohibited" | "prohibited_here" => "Tindakan itu hanya boleh Anda lakukan sendiri.",
+        "restarted" => "COSMUS tertutup sebelum semuanya selesai.",
+        _ => "Alasannya ada di halaman Workflow di komputer.",
+    }
+}
+
+/// Membagi hasil menjadi beberapa pesan, sedapat mungkin di akhir baris. Dihitung sebagai UTF-16, seperti Telegram.
+pub fn parts(text: &str) -> Vec<&str> {
+    let mut rest = text.trim();
+    let mut parts = Vec::new();
+    while !rest.is_empty() {
+        let mut room = PART_CHARS;
+        let fits = rest.char_indices().find(|(_, c)| {
+            let size = c.len_utf16();
+            let is_full = size > room;
+            room = room.saturating_sub(size);
+            is_full
+        });
+        let Some((limit, _)) = fits else {
+            parts.push(rest);
+            break;
+        };
+        // Baris yang sangat panjang dipotong di spasi, atau di batasnya.
+        let head = &rest[..limit];
+        let least = limit / 2;
+        let cut = [head.rfind("\n\n"), head.rfind('\n'), head.rfind(' ')]
+            .into_iter()
+            .flatten()
+            .find(|at| *at >= least)
+            .unwrap_or(limit);
+        parts.push(rest[..cut].trim_end());
+        rest = rest[cut..].trim_start();
+    }
+    if parts.is_empty() {
+        parts.push("(hasilnya kosong)");
+    }
+    parts
+}
+
+/// `orders` adalah nama agen dan tugas yang diusulkan hasil ini.
+pub fn result(facts: &TaskFacts, text: &str, part: usize, can_review: bool, orders: usize) -> Option<String> {
+    let parts = parts(text);
+    let body = parts.get(part.checked_sub(1)?)?;
+    let mut message = if parts.len() == 1 {
+        facts.signed(&format!("Hasil {}:\n\n{body}", facts.name()))
+    } else {
+        facts.signed(&format!("Hasil {}, bagian {part} dari {}:\n\n{body}", facts.name(), parts.len()))
+    };
+    if part == parts.len() && can_review {
+        let _ = write!(
+            message,
+            "\n\n—\nSetujui dengan tombol di bawah, atau minta perbaikan:\n/revise {} catatan Anda",
+            facts.reference
+        );
+        if orders > 0 {
+            let _ = write!(
+                message,
+                "\n\nHasil ini mengusulkan {orders} tugas untuk agen lain, di baris yang diawali TUGASKAN."
+            );
+        }
+    }
+    Some(message)
+}
+
+/// Tanpa judul, supaya nama aplikasi atau percakapannya tidak ikut.
+pub fn held(facts: &TaskFacts) -> String {
+    facts.signed(&format!(
+        "Laporan untuk tugas {} sudah jadi. Bahannya berasal dari aplikasi lain di komputer Anda, jadi isinya baru \
+         dikirim ke Telegram bila Anda menekan tombol di bawah. Tombolnya berlaku 24 jam.",
+        facts.reference
+    ))
+}
+
+pub fn cloud(facts: &TaskFacts, question: &CloudQuestion) -> String {
+    let CloudQuestion { host, model, results, excerpts, readings, .. } = question;
+    let mut sent = vec!["judul dan instruksi tugasnya".to_owned()];
+    for (count, what) in [
+        (results, "hasil tugas sebelumnya"),
+        (excerpts, "cuplikan dokumen"),
+        (readings, "bacaan dari aplikasi lain"),
+    ] {
+        if *count > 0 {
+            sent.push(format!("{count} {what}"));
+        }
+    }
+    facts.signed(&format!(
+        "Minta izin mengirim {} ke model cloud.\n\nTujuan: {host}\nModel: {model}\nYang dikirim: {}, seluruhnya {} \
+         huruf\nPaling banyak {} token masukan dan {} token jawaban\n\nIsi lengkapnya bisa dilihat di halaman tugas di \
+         komputer. Tombol ini berlaku 5 menit. Sesudah itu kirim /work {} cloud.",
+        facts.name(),
+        sent.join(", "),
+        crate::report::grouped(i64::try_from(question.characters).unwrap_or(i64::MAX)),
+        crate::report::grouped(question.input_ceiling),
+        crate::report::grouped(question.output_tokens),
+        facts.reference
+    ))
+}
+
+/// Kosong bila tidak muat di satu pesan, karena yang terpotong tidak boleh disetujui.
+pub fn consent(facts: &ConsentFacts) -> Option<String> {
+    let what = match facts.step {
+        None => format!("Setujui rencana run {}?", facts.reference),
+        Some((number, all)) => format!("Setujui langkah {number} dari {all}, run {}?", facts.reference),
+    };
+    let mut text = format!("COSMUS\n{what}\n\nWorkflow: {}\nAkibat: {}\n", facts.title, facts.risk);
+    for line in &facts.lines {
+        let _ = write!(text, "\n{line}");
+    }
+    if let Some((agent, wanted)) = &facts.report {
+        let agent = agent.as_deref().unwrap_or("agen yang Anda pilih nanti");
+        let _ = write!(text, "\n\nSesudahnya {agent} menulis laporan: {wanted}");
+    }
+    if facts.step.is_none() {
+        text.push_str(
+            "\n\nTiap langkah yang mengubah atau membuka sesuatu masih ditanyakan lagi satu per satu.",
+        );
+    }
+    text.push_str("\n\nTombol ini berlaku 5 menit. Jangan memakai komputernya selama langkahnya berjalan.");
+    (text.encode_utf16().count() <= TEXT_CHARS).then_some(text)
+}
+
+pub fn at_desk(reference: &str) -> String {
+    format!(
+        "COSMUS\nRun {reference} menunggu persetujuan, tetapi isinya terlalu panjang untuk satu pesan. Jawab di komputer, \
+         supaya semuanya terbaca."
+    )
+}
+
+/// `title` adalah judul workflow yang ditulis orangnya.
+pub fn flow(reference: &str, title: &str, event: FlowEvent, code: Option<&str>, steps: usize) -> String {
+    let name = format!("“{}” ({reference})", short(title, TITLE_CHARS));
+    let text = match event {
+        FlowEvent::Waiting => format!("{name} menunggu persetujuan Anda."),
+        FlowEvent::WaitingLocked => format!(
+            "{name} menunggu persetujuan. COSMUS sedang terkunci. Buka kuncinya di komputer, lalu tekan Izinkan berjalan \
+             di halaman Workflow. Pertanyaannya menyusul di sini."
+        ),
+        FlowEvent::WaitingStopped => format!(
+            "{name} menunggu persetujuan, tetapi otomasi sedang dihentikan. Tekan Izinkan berjalan di halaman Workflow di \
+             komputer. Pertanyaannya menyusul di sini."
+        ),
+        FlowEvent::Step => {
+            format!("Menjalankan langkah {} dari {steps} di {name}.", code.unwrap_or("berikutnya"))
+        }
+        FlowEvent::Done => format!("{name} selesai."),
+        FlowEvent::Ended => format!("{name} berhenti. {}", stopped(code.unwrap_or_default())),
+        FlowEvent::Cancelled => format!("{name} dibatalkan."),
+        FlowEvent::Unsure => {
+            format!(
+                "{name} berhenti di langkah yang hasilnya belum pasti. Periksa aplikasinya, lalu jawab di komputer."
+            )
+        }
+    };
+    signed(None, &text)
+}

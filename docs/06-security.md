@@ -5,7 +5,7 @@ Dua janji yang harus tetap benar, apa pun yang terjadi pada bagian lain:
 1. **Tidak ada aksi pada aplikasi lain dan tidak ada data kerja yang keluar tanpa persetujuan pengguna yang terikat pada aksi atau isi itu.**
 2. **Tidak ada data workspace yang terbuka tanpa akun SSO-AUTH yang berhak.**
 
-Tiga jenis lalu lintas berjalan tanpa persetujuan per kejadian, karena pengguna mengaktifkannya lebih dulu dan isinya terbatas: verifikasi sesi ke ESAS, unduhan model yang dimulai pengguna, dan laporan metadata Telegram yang diaktifkan pemilik.
+Empat jenis lalu lintas berjalan tanpa persetujuan per kejadian, karena pengguna mengaktifkannya lebih dulu dan isinya terbatas: verifikasi sesi ke ESAS, unduhan model yang dimulai pengguna, laporan metadata Telegram yang diaktifkan pemilik, serta kabar dan hasil kerja ke chat Telegram yang diizinkan [mengelola tim](#mengelola-tim-dari-telegram).
 
 Alasan setiap kontrol, serangan yang dicegah, dan batas yang tersisa ada di [model ancaman](09-threat-model.md). Detail akun ada di [integrasi SSO](08-sso-integration.md).
 
@@ -15,7 +15,7 @@ Identitas pengguna adalah akun SSO-AUTH `(issuer, sub)`. Akun OS hanya menentuka
 
 Pemeriksaan diulang pada saat dipakai, bukan hanya saat command diterima. Job yang menunggu di antrean memeriksa ulang sesi, membership, dan epoch penghentian tepat sebelum bekerja.
 
-Aplikasi terkunci saat dimulai, setelah 15 menit tanpa input, saat OS terkunci, dan saat perangkat tidur. Pengguna dapat memilih 1 sampai 60 menit di Pengaturan dan tidak dapat mematikannya. Pilihan itu hanya bisa diubah saat aplikasi terbuka, berlaku untuk perangkat, dan tercatat di registry. Membuka kunci memakai bukti kehadiran. Login SSO memenuhinya hanya bila `auth_time` membuktikan bahwa orangnya baru memasukkan kredensial untuk percobaan ini. Browser yang masih mengingat login lama membuat COSMUS masuk dalam keadaan terkunci, dan ganti akun tanpa bukti itu ditolak.
+Aplikasi terkunci saat dimulai, setelah 15 menit tanpa input, saat OS terkunci, dan saat perangkat tidur. Di macOS, input di aplikasi lain ikut dihitung, karena orangnya masih di depan perangkat. COSMUS hanya menanyakan sudah berapa lama tidak ada input, tanpa tombol, posisi, atau nama aplikasinya. Klik dan ketikan yang dikirim COSMUS sendiri tidak dihitung, dan OS yang tidak bisa menjawab membuat COSMUS hanya menghitung input di jendelanya sendiri. Pengguna dapat memilih 1 sampai 60 menit di Pengaturan dan tidak dapat mematikannya. Pilihan itu hanya bisa diubah saat aplikasi terbuka, berlaku untuk perangkat, dan tercatat di registry. Membuka kunci memakai bukti kehadiran. Login SSO memenuhinya hanya bila `auth_time` membuktikan bahwa orangnya baru memasukkan kredensial untuk percobaan ini. Browser yang masih mengingat login lama membuat COSMUS masuk dalam keadaan terkunci, dan ganti akun tanpa bukti itu ditolak.
 
 Bila verifikasi OS tidak tersedia, login ulang SSO membutuhkan internet. Untuk itu pengguna membuat PIN kunci aplikasi minimal enam digit saat online. PIN disimpan sebagai Argon2id di vault, hanya berlaku untuk membuka kunci, dan tidak sah sebagai bukti kehadiran untuk tindakan apa pun. Lima kesalahan mematikan PIN sampai login SSO berikutnya. Tanpa PIN dan tanpa verifikasi OS, aplikasi yang terkunci hanya bisa dibuka saat online.
 
@@ -45,11 +45,21 @@ Semua di luar tabel ditolak. `owner` terakhir harus tetap aktif. Role tidak pern
 
 ### Yang tidak pernah ada di COSMUS
 
-- Tidak ada shell, terminal, interpreter, `eval`, makro, plugin, atau aksi yang menerima perintah bebas. Daftar aksi tertutup pada sembilan `action_key` di [kontrak API](04-api-contract.md).
+- Tidak ada shell, terminal, interpreter, `eval`, makro, plugin, atau aksi yang menerima perintah bebas. Daftar aksi tertutup pada sebelas `action_key` di [kontrak API](04-api-contract.md).
 - Tidak ada mode "setujui semua", "selalu izinkan", "ingat pilihan ini", atau persetujuan otomatis berdasarkan waktu, reputasi, atau skor model.
-- Tidak ada workflow yang berjalan sendiri. Jadwal, notifikasi, Telegram, dan model paling jauh menghasilkan draf atau run berstatus `pending_approval`.
+- Tidak ada workflow yang berjalan sendiri. Jadwal, notifikasi, Telegram, dan model paling jauh menghasilkan draf atau run berstatus `pending_approval`. Yang boleh mulai tanpa orang hanya tugas di perangkat ini: aturan dan model lokal, tanpa jaringan dan tanpa menyentuh aplikasi lain.
 - Tidak ada tool yang bisa dipanggil model. Keluaran model adalah teks atau JSON yang divalidasi, disimpan sebagai hasil atau usulan.
 - Tidak ada argumen baris perintah, URL, atau file dari pengguna maupun model pada `app.launch`. File skrip dan pintasan ditolak.
+
+### Selama pengguna pergi
+
+| Tetap berjalan | Menunggu orangnya |
+| --- | --- |
+| Tugas aturan dan model lokal yang sudah diantrekan, dijadwalkan, atau ditandai mulai sendiri | Setiap persetujuan rencana dan langkah |
+| Usulan run dari jadwal, dan usulan atau draf dari aturan Inbox | Setiap pengiriman ke model cloud |
+| Pemeriksaan sesi, cadangan otomatis, dan laporan metadata Telegram yang diaktifkan pemilik | Tinjauan hasil, dan semua yang sesudahnya. Di chat yang mengelola tim, hasil dari perangkat ini bisa ditinjau selagi terkunci |
+
+Kolom kiri membutuhkan sesi yang masih berlaku dan role yang masih mengizinkan, dan berhenti saat pengguna keluar. Layar yang terkunci tetap tidak menampilkan apa pun dari pekerjaannya.
 
 ### Kelas risiko dan persetujuan
 
@@ -57,9 +67,9 @@ Semua di luar tabel ditolak. `owner` terakhir harus tetap aktif. Role tidak pern
 | --- | --- | --- |
 | Rutinitas lokal | Triase, menyiapkan draf, menyusun preview, aktivitas agen | Aturan yang diaktifkan pemilik. Berhenti pada draf atau usulan. |
 | `read_only` | Membaca kontrol atau layar dari aplikasi terdaftar yang sudah terbuka | Satu persetujuan untuk snapshot rencana. Desktop secara bawaan. Telegram hanya bila pemilik mengaktifkannya untuk pairing itu. |
-| `ui_write` | Membuka atau memfokuskan aplikasi, mengisi field, menekan tombol | Persetujuan rencana, **lalu** persetujuan desktop per langkah. Bukti kehadiran berlaku 5 menit untuk run yang sama. |
-| `external_send` | Menerbitkan atau mengirim data ke luar, dan setiap klik atau ketikan lewat layar | Persetujuan rencana, **lalu** persetujuan desktop per langkah dengan bukti kehadiran baru khusus langkah itu. |
-| Pengiriman ke model cloud | Run tugas dengan rute `cloud` | Persetujuan per run yang terikat pada isi persis yang akan dikirim. Langkah `task.run_model` rute cloud di dalam workflow memakai satu sheet yang mencatat persetujuan langkah dan persetujuan pengiriman sekaligus. |
+| `ui_write` | Membuka atau memfokuskan aplikasi, mengisi field, menekan tombol, menggulir | Persetujuan rencana, **lalu** persetujuan per langkah. Di desktop bukti kehadirannya berlaku 5 menit untuk run yang sama. Di chat yang mengelola tim, tombol sekali pakai untuk langkah itu. |
+| `external_send` | Menerbitkan atau mengirim data ke luar, dan setiap klik atau ketikan lewat layar | Persetujuan rencana, **lalu** persetujuan per langkah. Di desktop dengan bukti kehadiran baru khusus langkah itu. Di chat yang mengelola tim, tombol sekali pakai untuk langkah itu. |
+| Pengiriman ke model cloud | Run tugas dengan rute `cloud` | Persetujuan per run yang terikat pada isi persis yang akan dikirim. Workflow tidak bisa memanggil model sendiri. Laporan dari yang dibaca workflow menjadi tugas biasa, dan mulai sendiri hanya di model perangkat ini. |
 
 Kelas risiko dihitung dari registry aksi dan parameter aktual. Bila ragu, naikkan kelasnya. Pemanggil, workflow, dan model tidak dapat menurunkannya.
 
@@ -67,7 +77,7 @@ Boleh tidaknya sebuah tombol ditekan dinilai dari namanya, jenis kontrolnya, jen
 
 ### Isi sebuah persetujuan
 
-Permintaan persetujuan dibuat ketika pengguna membuka run yang menunggu, bukan ketika run dibuat. Run dari Telegram, jadwal, atau notifikasi karena itu bisa menunggu lama tanpa membuat persetujuan yang menganggur.
+Permintaan persetujuan dibuat ketika pengguna membuka run yang menunggu, bukan ketika run dibuat. Run dari Telegram, jadwal, atau notifikasi karena itu bisa menunggu lama tanpa membuat persetujuan yang menganggur. Untuk chat yang mengelola tim, pertanyaannya dikirim satu kali begitu ada yang menunggu, selagi desktopnya tidak terkunci dan otomasi diizinkan.
 
 Satu persetujuan terikat pada akun SSO, sesi, workspace, run, versi workflow, digest rencana, digest langkah, kelas risiko, kanal, epoch penghentian, dan waktu kedaluwarsa. Masa berlaku paling lama 5 menit dan hanya bisa dipakai sekali. Persetujuan hangus ketika salah satu dari ini terjadi:
 
@@ -112,7 +122,7 @@ Klik saja bisa dipalsukan program lain. Bukti kehadiran memastikan orangnya yang
 | Windows | Windows Hello lewat `UserConsentVerifier` | Login ulang SSO |
 | Linux | Login ulang SSO | Polkit bila paketnya dipasang dengan kebijakan sistem |
 
-Diperlukan untuk `ui_write`, `external_send`, mengaktifkan aplikasi target, mengizinkan cloud, menghubungkan provider, setiap pengiriman ke model cloud, memasangkan Telegram, mengubah membership, ekspor dan pemulihan cadangan, menghapus workspace, membuka kunci, dan melepas penghentian. PIN kunci aplikasi hanya berlaku untuk membuka kunci. Hasilnya terikat pada satu tujuan dan satu objek, berlaku paling lama 5 menit, dan tidak dapat dipindahkan. Teks alasan pada dialog OS menyebut tindakan sebenarnya.
+Diperlukan untuk `ui_write`, `external_send`, mengaktifkan aplikasi target, mengizinkan cloud, menghubungkan provider, setiap pengiriman ke model cloud, memasangkan Telegram, mengubah membership, ekspor dan pemulihan cadangan, menghapus workspace, membuka kunci, dan melepas penghentian. Dua pengecualian berlaku di chat yang mengelola tim: langkah `ui_write` dan `external_send`, serta pengiriman ke model cloud, dijawab dengan tombolnya. Izin itu sendiri diberikan dengan bukti kehadiran. PIN kunci aplikasi hanya berlaku untuk membuka kunci. Hasilnya terikat pada satu tujuan dan satu objek, berlaku paling lama 5 menit, dan tidak dapat dipindahkan. Teks alasan pada dialog OS menyebut tindakan sebenarnya.
 
 ### Jendela persetujuan
 
@@ -134,10 +144,12 @@ Aplikasi dikenali dari penanda tangan binari, bukan nama atau judul jendela: Tea
 
 Klik di sebuah gambar tidak menyebut artinya, jadi aturannya lebih ketat daripada kontrol aksesibilitas.
 
-- Yang ditangkap hanya satu jendela milik aplikasi yang diizinkan memakai `screen.read` dan lolos pemeriksaan penanda tangan. Tangkapan hanya terjadi setelah tombol ditekan orang atau untuk langkah yang disetujui. Tidak ada tangkapan berkala atau seluruh layar.
+- Yang ditangkap hanya satu jendela milik aplikasi yang diizinkan memakai `screen.read` dan lolos pemeriksaan penanda tangan. Tangkapan hanya terjadi setelah tombol ditekan orang, untuk langkah yang disetujui, atau untuk tugas dari chat yang mengelola tim yang menyebut aplikasi itu sebagai sumbernya. Tidak ada tangkapan berkala atau seluruh layar.
 - Gambarnya hanya ada di memori proses COSMUS, dibaca oleh pengenal teks milik OS, dan dilepas sebelum tulisannya dipakai. Gambarnya tidak pernah ditulis ke disk, log, database, atau jaringan, dan tidak pernah dikirim ke model.
 - Tulisannya adalah data dari luar. Yang dipakai untuk menyusun rencana disimpan di database terenkripsi sebagai bahan tugas, tampil utuh di tugas itu, dan untuk model cloud tampil lagi di pratinjau pengiriman.
-- `screen.type` dan `screen.press` selalu berkelas `external_send`, sehingga setiap klik dan ketikan memerlukan persetujuan dan bukti kehadiran sendiri. Database menolak kelas lain.
+- `screen.type`, `screen.press`, dan `screen.tour` selalu berkelas `external_send`, sehingga setiap klik dan ketikan memerlukan persetujuan sendiri. Database menolak kelas lain.
+- `screen.scroll` berkelas `ui_write` dan hanya menggeser. Sebelum tiap geseran, penghentian diperiksa, jendelanya harus sama dan teratas, dan titiknya bukan kontrol yang nilainya bisa bergeser. `screen.tour` hanya mengklik nama percakapan yang tertulis di langkahnya, dan pertanyaannya menyebut bahwa pengirim bisa melihat pesannya sudah dibaca.
+- Teks yang dibaca bisa menjadi bahan laporan seorang agen. Laporannya hanya mulai sendiri di model perangkat ini. Ke model cloud tetap lewat pratinjau dan persetujuan per run.
 - Gerbang 10 memerlukan izin Perekaman Layar, tepat satu tulisan yang cocok, dan tempat klik yang kosong dari tulisan lain. Bila aksesibilitas masih bisa menyebutkan yang ada di titik itu, kolom rahasia dan tombol terlarang ditolak dari namanya yang sebenarnya.
 - Tepat sebelum klik, layarnya dibaca lagi, umur bacaannya diperiksa, letaknya dibandingkan dengan yang disetujui, dan OS harus membenarkan jendela teratas di titik itu.
 - Kolom isian dikenali dari label di layar, lalu dibuktikan oleh aksesibilitas aplikasi itu sendiri: harus ada satu kolom yang bisa diisi di dekat labelnya. Sebelum mengetik dan sebelum setiap potongan ketikan, fokus harus benar-benar berada di kolom itu. Aplikasi yang tidak menyebutkan kolomnya, termasuk isi web milik proses lain, ditahan dengan `field_unproven`.
@@ -240,14 +252,37 @@ File model berasal dari luar dan parser-nya ditulis dalam C++, jadi runtime dipe
 - **Hentikan otomasi** tidak menghentikan Inbox, karena menerima notifikasi dan membuat draf tidak menimbulkan efek di luar COSMUS. Yang ditahan adalah pengajuan usulan. Untuk berhenti menerima, matikan sumbernya.
 - Pairing dimulai di desktop dengan bukti kehadiran, kode acak sekali pakai yang berlaku tiga menit, dan lima percobaan. Desktop menampilkan identitas kandidat sebelum owner mengonfirmasi. Kode yang lewat waktunya hilang dari layar. Ikat bot, `chat_id`, `from.id`, akun, dan workspace. Satu bot hanya melayani satu workspace di perangkat, dan memasangkan chat baru mencabut yang lama beserta izinnya.
 - Terima hanya command terdaftar dari chat privat yang terpasang, dengan usia paling lama 2 menit. Update yang menumpuk saat offline dibuang, bukan dijalankan. Yang bukan dari chat itu tidak pernah dijawab.
-- Bot hanya dibaca selama orang yang dipasangkan sedang masuk dan masih owner atau admin. Saat aplikasi terkunci, `/status`, `/tasks`, dan `/help` tetap dijawab tanpa judul, sedangkan perintah lain ditolak.
+- Bot hanya dibaca selama orang yang dipasangkan sedang masuk dan masih owner atau admin. Saat aplikasi terkunci, `/status`, `/tasks`, `/approvals`, dan `/help` tetap dijawab, hanya dengan jumlah. Perintah lain ditolak, kecuali peninjauan hasil di chat yang mengelola tim.
 - Isi pesan yang keluar hanya jenis yang terdaftar: jumlah, status, kode run, sumber, dan kategori. Judul hanya disebut bila pemilik menyalakannya, dan pertanyaan persetujuan selalu menyebut judul workflow dan nama aplikasinya. Judul disamarkan seperti judul notifikasi, dan tautan serta tanda yang bisa ditekan dibuang.
 - Laporan otomatis mati secara bawaan. Aturan Inbox hanya bisa memakai akibat **Kabari lewat Telegram** selama laporan itu menyala, dan isinya hanya sumber dan kategori.
-- Persetujuan lewat Telegram membutuhkan desktop yang menyala, tidak terkunci, dan sesi segar. Mengizinkan chat menjawab memerlukan bukti kehadiran tersendiri. Setelah batas kunci lewat, keputusan menunggu pengguna kembali ke desktop. Mengunci aplikasi juga mengakhiri run yang menunggu, sehingga tombolnya ikut mati. Keterbatasan ini disengaja.
-- `/run` hanya membuat run `pending_approval`. Tombol persetujuan hanya ada untuk `read_only`, mati secara bawaan, sekali pakai, dan tidak mengirim hasil pembacaan ke Telegram. Akun Telegram yang dicuri karena itu tidak dapat menulis, mengirim, atau membaca data lewat COSMUS.
+- Persetujuan lewat Telegram membutuhkan desktop yang menyala, tidak terkunci, dan sesi segar. Mengizinkan chat menjawab memerlukan bukti kehadiran tersendiri. Setelah batas kunci lewat, keputusan menunggu pengguna kembali ke desktop. Mengunci aplikasi mencabut pertanyaan yang terbuka, sehingga tombolnya ikut mati. Run-nya tetap menunggu di desktop. Keterbatasan ini disengaja.
+- `/run` hanya membuat run `pending_approval`. Tanpa izin mengelola tim, tombol persetujuan hanya ada untuk `read_only`, mati secara bawaan, sekali pakai, dan tidak mengirim hasil pembacaan ke Telegram. Akun Telegram yang dicuri karena itu tidak dapat menulis, mengirim, atau membaca data lewat COSMUS.
 - Error 409 dari `getUpdates` berarti token bot dipakai di tempat lain. Yang pertama ditunggu 30 detik, karena bisa berasal dari pembacaan COSMUS sendiri yang belum ditutup Telegram. Yang kedua dalam 10 menit menghentikan integrasi. Layar memberi tahu dan menyarankan token baru. Token yang ditolak Telegram langsung menghentikan integrasi.
+- Pemberitahuan OS, lencana Dock, dan layar terkunci hanya memuat jumlah, karena siapa pun di depan perangkat bisa membacanya. Tidak ada judul, nama aplikasi, nama ruang kerja, atau tombol. Menekan pemberitahuan hanya memilih halaman, tidak pernah membuka kunci, meminta bukti kehadiran, atau menjawab persetujuan. Pengguna dapat mematikan ketiganya sekaligus.
 - COSMUS yang tetap menyala tanpa jendela hanya terjadi bila pengguna memilihnya. Kunci otomatis tetap berlaku.
 - Integrasi berhenti segera ketika sesi tidak segar. [Telegram Bot API](https://core.telegram.org/bots/api)
+
+### Mengelola tim dari Telegram
+
+Pemilik memutuskan pada 27 Desember 2026 bahwa satu chat boleh mengelola tim. Izinnya mati secara bawaan, dinyalakan per chat di desktop dengan bukti kehadirannya sendiri, dan dicabut tanpa bukti. Risikonya diterima dengan sadar: siapa pun yang memegang akun Telegram itu bisa menugaskan agen dan menyetujui langkah selama COSMUS menyala, tidak terkunci, dan otomasinya diizinkan. Hasil tugas biasa bisa dibacanya selama COSMUS menyala. Chat bot Telegram tidak dienkripsi ujung ke ujung.
+
+**Yang berubah untuk chat itu**
+
+- Agen, tugas, dan catatannya dicari dengan pencocokan nama dan kode. Teks sesudah `/task` dan `/revise` hanya menjadi isi tugas atau catatan revisi, dan tidak pernah ditafsirkan sebagai perintah.
+- Kabar tugas dan run dikirim tanpa diminta, atas nama agennya. Hasil tugas dikirim utuh. Hasil yang bahannya berasal dari aplikasi lain, juga lewat tugas sebelumnya, hanya diumumkan tanpa judul. Isinya dikirim setelah **Kirim isi** ditekan.
+- Semua kelas risiko boleh dijawab dari sana, satu pertanyaan untuk satu rencana atau satu langkah. Pertanyaannya memuat aplikasi, kontrol, nama percakapan, dan nilai persis sebagai teks biasa. Bila tidak muat dalam satu pesan, jawabannya hanya di desktop.
+- Pengiriman ke model cloud ditanyakan dengan provider, model, alamat, jenis bahan, dan ukurannya. Isinya disusun ulang saat tombolnya ditekan, dan ditolak bila digest-nya berbeda.
+- Tugas yang menyebut aplikasi sebagai sumbernya membuat COSMUS melihat jendela itu satu kali. Dari sana hanya nama percakapan yang dipakai, untuk ditanyakan. Belum ada yang diklik, dan agennya belum bekerja. Bila aplikasinya belum diizinkan atau tidak terbaca, orangnya diberi tahu dan tidak ada yang berjalan.
+- Hasil boleh mengusulkan paling banyak tiga tugas untuk agen lain dengan baris `TUGASKAN @Nama: isinya`. Usulan baru menjadi tugas setelah orang menyetujuinya.
+
+**Yang tetap sama**
+
+- Dua belas gerbang diperiksa di perangkat tepat sebelum efek. Pembayaran, transfer, penghapusan, login, dan perubahan pengamanan ditolak dari kanal mana pun.
+- Tombolnya acak 128 bit, sekali pakai, dan terikat pada chat, pesan, dan digest-nya. Tombol persetujuan langkah dan pengiriman ke cloud berlaku paling lama lima menit. Tombol di bawah hasil tugas, yaitu **Kirim isi**, **Setujui**, dan **Setujui dan tugaskan**, berlaku 24 jam, karena hasilnya sering baru dibaca berjam-jam kemudian. Ketiganya tidak menyentuh aplikasi lain, dan mati begitu hasilnya berubah.
+- Persetujuan langkah juga terikat pada bukti yang menyalakan izin itu. Mencabut izinnya menghentikan langkah yang sudah disetujui dan belum berjalan. Menyalakannya lagi tidak menghidupkannya kembali.
+- Selama terkunci tidak ada persetujuan langkah, pengiriman ke cloud, aplikasi yang dilihat, atau isi aplikasi lain yang dikirim. **Kirim isi** yang ditekan saat terkunci ditolak, dan bisa ditekan lagi sesudah kuncinya dibuka. Hasil tugas biasa tetap dikirim dan bisa ditinjau, karena pekerjaan lokalnya juga tetap berjalan. Orangnya diberi tahu satu kali bahwa ada yang menunggu. Mengunci juga menghentikan otomasi, sehingga sesudah dibuka orangnya menekan **Izinkan berjalan** di desktop.
+- Izin aplikasi, izin cloud, pairing, membership, cadangan, dan membuka kunci hanya di desktop.
+- Isi pesan tidak masuk log atau audit. Yang disimpan di antrean hanya ID, dan teksnya disusun tepat sebelum dikirim.
 
 ## Audit
 
@@ -257,7 +292,7 @@ File model berasal dari luar dan parser-nya ditulis dalam C++, jadi runtime dipe
 
 ### Catatan kerja
 
-Folder `log` berisi catatan untuk diagnosa: waktu, nama peristiwa, kode, ID run, dan berhasil atau tidaknya. Nama peristiwa dan kodenya hanya bisa berasal dari daftar di kode sumber, dan ID yang bukan UUID dibuang, sehingga teks dari pekerjaan tidak punya jalan masuk. Setiap tes layanan memeriksa catatannya sendiri di akhir. Filenya paling besar 512 KB, paling banyak empat, dan dihapus setelah 14 hari. Build rilis tidak mencetak pesan kesalahan program, hanya tempatnya di kode. Catatan ini tidak dikirim ke mana pun. Pengguna bisa menyalinnya dari Pengaturan.
+Folder `log` berisi catatan untuk diagnosa: waktu, nama peristiwa, kode, ID run, dan berhasil atau tidaknya. Nama peristiwa dan kodenya hanya bisa berasal dari daftar di kode sumber, dan ID yang bukan UUID dibuang, sehingga teks dari pekerjaan tidak punya jalan masuk. Setiap tes layanan memeriksa catatannya sendiri di akhir. Filenya paling besar 512 KB, paling banyak empat, dan dihapus setelah 14 hari. Build rilis tidak mencetak pesan kesalahan program, hanya tempatnya di kode. Catatan ini tidak dikirim ke mana pun. Pengguna bisa menyimpannya sebagai laporan dari Pengaturan.
 
 ## Profil uji coba
 

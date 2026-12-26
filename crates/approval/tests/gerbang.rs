@@ -304,6 +304,41 @@ fn reading_needs_the_plan_but_no_approval_or_proof_of_its_own() {
     assert_eq!(world.authorize().unwrap_err(), Denied::ApprovalRequired);
 }
 
+fn answered_in_chat(action: Action) -> World {
+    let mut world = World::of(action);
+    for approval in [world.case.plan_approval.as_mut(), world.case.step_approval.as_mut()] {
+        let decided = approval.unwrap().decided.as_mut().unwrap();
+        (decided.channel, decided.is_chat_in_charge, decided.proof) = (Channel::Telegram, true, None);
+    }
+    world
+}
+
+/// Izin mengelola tim menggantikan tempat menjawab dan bukti kehadirannya, bukan gerbang yang lain.
+#[test]
+fn a_chat_in_charge_replaces_the_desk_and_nothing_else() {
+    for action in [write("x"), send()] {
+        assert!(answered_in_chat(action.clone()).authorize().is_ok());
+
+        let mut released = answered_in_chat(action.clone());
+        released.step_approval().decided.as_mut().unwrap().is_chat_in_charge = false;
+        assert_eq!(released.authorize().unwrap_err(), Denied::ApprovalRequired);
+
+        let mut stale = answered_in_chat(action.clone());
+        let step = stale.step_approval();
+        step.decided.as_mut().unwrap().at_ms = step.expires_at_ms;
+        assert_eq!(stale.authorize().unwrap_err(), Denied::PresenceRequired);
+
+        let mut at_desk = answered_in_chat(action);
+        at_desk.step_approval().decided.as_mut().unwrap().channel = Channel::Desktop;
+        assert_eq!(at_desk.authorize().unwrap_err(), Denied::PresenceRequired);
+    }
+    for (gate, name, spoil, denied) in SPOILERS.iter().filter(|spoiler| !matches!(spoiler.0, 7 | 8)) {
+        let mut world = answered_in_chat(write("x"));
+        spoil(&mut world);
+        assert_eq!(world.authorize().unwrap_err(), *denied, "gerbang {gate}: {name}");
+    }
+}
+
 #[test]
 fn a_send_needs_proof_made_for_that_step_alone() {
     let mut world = World::of(send());

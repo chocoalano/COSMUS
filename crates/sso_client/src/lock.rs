@@ -15,6 +15,8 @@ const PIN_ATTEMPTS: u8 = 5;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockReason {
     Started,
+    /// Browser masih masuk ke SSO-AUTH dari sebelumnya, jadi belum terbukti siapa yang ada di depan perangkat.
+    SilentSignIn,
     Idle,
     OsLocked,
     Slept,
@@ -69,6 +71,11 @@ impl AppLock {
 
     pub fn input(&mut self) {
         self.last_input_ms = self.last_seen.monotonic_ms;
+    }
+
+    /// Input terakhir di aplikasi mana pun, `idle_ms` sebelum `at`. Tidak pernah memundurkan yang sudah diketahui.
+    pub fn used(&mut self, at: Moment, idle_ms: i64) {
+        self.last_input_ms = self.last_input_ms.max(at.monotonic_ms.saturating_sub(idle_ms));
     }
 
     pub fn open(&mut self) {

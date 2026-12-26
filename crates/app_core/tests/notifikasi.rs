@@ -117,7 +117,7 @@ impl Room {
         };
         let value = if ask.is_some() { String::new() } else { "tetap".into() };
         let action = Action::SetText { control: control(ControlKind::TextField, "Judul"), value };
-        let steps = vec![StepDraft { target_id, action, ask: ask.map(Into::into), wait_s: None }];
+        let steps = vec![StepDraft { ask: ask.map(Into::into), ..StepDraft::new(target_id, action) }];
         let project = self.desk.board().projects[0].id.clone();
         let id = app.create_workflow(&project, "Isi laporan", &new_id()).unwrap();
         let version = app.save_workflow(&id, 1, &Definition::new(steps)).unwrap();
@@ -220,19 +220,33 @@ async fn an_event_is_stored_once_and_a_secret_is_dropped_and_counted_once() {
     assert_eq!(room.desk.board().inbox.discarded.sensitive, 1);
 }
 
+/// Agenda milik OS tidak dibaca selama terkunci. Kejadian di ruang kerja sendiri tetap diterima, supaya aturannya
+/// bekerja selama orangnya pergi.
 #[tokio::test]
-async fn a_locked_app_reads_nothing_and_catches_up_later() {
+async fn a_locked_app_reads_no_agenda_but_keeps_its_own_events() {
     let room = Room::with(&[SourceKey::Reminders, SourceKey::Cosmus]).await;
     room.poll().await;
     let device = &room.desk.device;
+    let task = room.desk.task(Template::Checklist, "Satu", &[]);
     device.app.lock();
     let reads = room.agenda.book().reads.len();
     room.agenda.add(AgendaKind::Reminders, "a", "Bayar listrik", room.now());
     pass(device, 2 * POLL);
     tokio::time::sleep(Duration::from_millis(1_200)).await;
     assert_eq!(room.agenda.book().reads.len(), reads);
+    let sql = "INSERT INTO event_journal (subject_type, subject_id, event_type, payload_json, created_at_ms) \
+               VALUES ('task', ?1, 'task.status_changed', '{\"status\":\"review\"}', ?2)";
+    room.desk.storage().connection().execute(sql, (&task, room.now())).unwrap();
+    for _ in 0..400 {
+        if room.count("inbox_notifications") == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!((room.count("inbox_notifications"), room.agenda.book().reads.len()), (1, reads));
     device.unlock();
-    assert_eq!(room.until(1).await[0].category, Category::ReminderDue);
+    let found = room.until(2).await;
+    assert!(found.iter().any(|found| found.category == Category::ReminderDue), "{found:?}");
 }
 
 /// Terkunci atau berpindah ruang kerja di tengah pembacaan membuang hasilnya.

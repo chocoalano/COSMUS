@@ -45,9 +45,19 @@ pub const DUTIES: &[&str] = &[
     "continuity",
     "copy",
     "monitor",
+    "reader",
 ];
 
 type Changed = Arc<dyn Fn() + Send + Sync>;
+
+/// Keadaan perangkat yang menentukan kunci otomatis.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DeviceState {
+    pub is_locked: bool,
+    /// Lama sejak input terakhir di aplikasi mana pun. `None` bila tidak diketahui, sehingga hanya input di jendela
+    /// COSMUS yang dihitung.
+    pub idle: Option<Duration>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Duty {
@@ -67,10 +77,11 @@ enum Duty {
     Keep,
     Copy,
     Measure,
+    Read,
 }
 
 impl Duty {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::Verify,
         Self::Local,
         Self::Cloud,
@@ -86,6 +97,7 @@ impl Duty {
         Self::Keep,
         Self::Copy,
         Self::Measure,
+        Self::Read,
     ];
 
     /// Nama di catatan kerja dan di Pengaturan.
@@ -105,6 +117,7 @@ impl Duty {
             Self::Keep => "continuity",
             Self::Copy => "copy",
             Self::Measure => "monitor",
+            Self::Read => "reader",
         }
     }
 
@@ -157,7 +170,7 @@ impl AppService {
     /// Menjalankan semua pekerjaan latar sampai future ini dilepas.
     pub async fn watch(
         self: Arc<Self>,
-        is_os_locked: impl Fn() -> bool + Send + 'static,
+        device: impl Fn() -> DeviceState + Send + 'static,
         on_change: impl Fn() + Send + Sync + 'static,
     ) {
         let app = self.clone();
@@ -167,7 +180,7 @@ impl AppService {
                 app.journal.crash(app.now_ms(), "screen");
             }
         });
-        let _heart = self.clone().start_locking(is_os_locked, on_change.clone());
+        let _heart = self.clone().start_locking(device, on_change.clone());
         let mut duties = JoinSet::new();
         for duty in Duty::ALL {
             duties.spawn(self.clone().serve(duty, on_change.clone()));
@@ -178,7 +191,7 @@ impl AppService {
     /// Kunci otomatis berjalan di thread OS sendiri. Pekerjaan lain yang memblokir tidak pernah menundanya.
     fn start_locking(
         self: Arc<Self>,
-        is_os_locked: impl Fn() -> bool + Send + 'static,
+        device: impl Fn() -> DeviceState + Send + 'static,
         on_change: Changed,
     ) -> Heart {
         let stop = Arc::new(AtomicBool::new(false));
@@ -186,8 +199,15 @@ impl AppService {
         let locking = move || {
             while !stop.load(Ordering::Acquire) {
                 // Pertanyaan ke OS yang gagal dianggap terkunci.
-                let is_locked = catch_unwind(AssertUnwindSafe(&is_os_locked)).unwrap_or(true);
-                let beat = if catch_unwind(AssertUnwindSafe(|| self.tick(is_locked))).is_err() {
+                let state = catch_unwind(AssertUnwindSafe(&device))
+                    .unwrap_or(DeviceState { is_locked: true, idle: None });
+                let look = || {
+                    if let Some(idle) = state.idle {
+                        self.sessions.used_elsewhere(idle);
+                    }
+                    self.tick(state.is_locked);
+                };
+                let beat = if catch_unwind(AssertUnwindSafe(look)).is_err() {
                     self.journal.crash(self.now_ms(), "lock");
                     Beat::Restarting
                 } else {
@@ -282,6 +302,10 @@ impl AppService {
                 }
                 false
             }
+            Duty::Read => {
+                self.tend_reader(on_change).await;
+                false
+            }
             Duty::Measure => {
                 if self.monitor.sample(self.now_ms()) {
                     on_change();
@@ -301,9 +325,13 @@ impl AppService {
             Duty::Listen => Some(&self.wake_bot),
             Duty::Relay => Some(&self.wake_outbox),
             Duty::Copy => Some(&self.wake_copy),
-            Duty::Verify | Duty::Schedule | Duty::Capture | Duty::Release | Duty::Keep | Duty::Measure => {
-                None
-            }
+            Duty::Verify
+            | Duty::Schedule
+            | Duty::Capture
+            | Duty::Release
+            | Duty::Keep
+            | Duty::Measure
+            | Duty::Read => None,
         };
         let most = duty.longest_rest();
         match wake {

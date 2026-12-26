@@ -87,11 +87,9 @@ fn workflow(window: &mut Window, actions: &[Action]) {
     let (app, board) = (window.back.app.clone(), board(window));
     let target_id = &board.targets[0].id;
     let step = |action: &Action| StepDraft {
-        target_id: target_id.clone(),
-        wait_s: None,
-        action: action.clone(),
         ask: matches!(action, Action::SetText { value, .. } if value.is_empty())
             .then(|| "Judul laporannya apa?".into()),
+        ..StepDraft::new(target_id.clone(), action.clone())
     };
     let definition = Definition::new(actions.iter().map(step).collect());
     let id = app.create_workflow(&board.projects[0].id, "Isi laporan", &new_id()).unwrap();
@@ -172,6 +170,48 @@ fn the_stop_is_always_in_reach_and_only_a_present_person_releases_it(cx: &mut Te
     window.press(if cfg!(target_os = "macos") { "cmd-." } else { "ctrl-." });
     window.wait_for("Otomasi berhenti");
     assert!(window.back.app.automation_stop().is_engaged);
+}
+
+/// Kunci menghentikan sementara. Orang yang menghentikan tidak disamakan dengan itu.
+#[gpui::test]
+fn a_lock_is_not_called_a_stop_by_the_person(cx: &mut TestAppContext) {
+    let mut window = workflows(cx);
+    window.wait_for("Otomasi berhenti sementara, karena COSMUS baru dibuka atau baru terkunci.");
+    window.click("lepas-otomasi");
+    window.wait_for("Otomasi siap");
+    window.click("hentikan-otomasi");
+    window.wait_for("Otomasi dihentikan. Selama berhenti,");
+    window.assert_hidden("berhenti sementara");
+}
+
+/// "Otomasi siap" hanya tampil setelah semua izin ada dan pembaca layarnya terbukti bekerja.
+#[gpui::test]
+fn ready_means_the_reader_was_proven(cx: &mut TestAppContext) {
+    let mut window = workflows(cx);
+    window.click("lepas-otomasi");
+    window.wait_for("Otomasi siap");
+    let screen = window.back.screen.clone();
+    assert!(screen.screen().reader_checks > 0);
+
+    screen.screen().screen_permission = Permission::Missing;
+    window.wait_for("Siap tanpa layar");
+    screen.screen().is_unreadable = true;
+    screen.screen().screen_permission = Permission::Granted;
+    window.wait_for("Pembaca layar gagal");
+    window.wait_for("tidak lolos pemeriksaan");
+    window.assert_hidden("Otomasi siap");
+
+    screen.screen().is_unreadable = false;
+    window.click("periksa-pembaca");
+    window.wait_for("Otomasi siap");
+    window.assert_hidden("tidak lolos pemeriksaan");
+
+    screen.screen().input_permission = Permission::Missing;
+    window.wait_for("Izin otomasi kurang");
+    window.wait_for("belum mengizinkan COSMUS mengirim klik dan ketikan");
+    screen.screen().permission = Permission::Missing;
+    window.wait_for("belum mendapat izin Aksesibilitas");
+    window.wait_for("Izin otomasi kurang");
 }
 
 /// Tombolnya tetap berpengaruh walaupun tidak ada yang bisa ditulis, dan layarnya mengatakan apa adanya.
@@ -649,8 +689,7 @@ fn text_that_was_removed_is_said_to_be_removed(cx: &mut TestAppContext) {
 fn a_longer_wait_is_shown_to_who_approves(cx: &mut TestAppContext) {
     let mut window = permitted(cx);
     let (app, board) = (window.back.app.clone(), board(&window));
-    let step =
-        StepDraft { target_id: board.targets[0].id.clone(), action: read(), ask: None, wait_s: Some(90) };
+    let step = StepDraft { wait_s: Some(90), ..StepDraft::new(board.targets[0].id.clone(), read()) };
     let id = app.create_workflow(&board.projects[0].id, "Tunggu lama", &new_id()).unwrap();
     let version = app.save_workflow(&id, 1, &Definition::new(vec![step])).unwrap();
     app.activate_workflow(&id, 2, &version).unwrap();

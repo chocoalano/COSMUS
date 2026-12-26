@@ -10,6 +10,7 @@ macro_rules! shortcut {
 #[cfg(all(feature = "pilot", not(target_os = "macos")))]
 compile_error!("profil uji coba hanya untuk macOS");
 
+mod attention;
 mod builder;
 mod connections;
 mod consent;

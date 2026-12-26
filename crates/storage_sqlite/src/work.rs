@@ -15,17 +15,20 @@ use cosmus_domain::{
     },
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    AppSight, Call, CloudModel, CrewError, NewProof, Outcome, StoreError, Workspace,
+    AppSight, Call, CloudModel, CrewError, NewProof, Outcome, Reading, ReportOf, StoreError, Workspace,
     audit::Entry,
     automation::write_proof,
     documents::version_text,
     hex, hex_digest,
     ledger::{CALL_COLUMNS, call_at},
-    plans, word,
+    plans,
+    reports::report_of,
+    word,
 };
 
 /// Satu persetujuan memberi XP satu kali untuk tiap tugas.
@@ -35,6 +38,10 @@ const REQUESTS_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const CHANGES_MS: i64 = 180 * 24 * 60 * 60 * 1000;
 const APPROVAL_RULE: &str = "approval";
 const RUNS_SHOWN: usize = 20;
+/// Rekan yang disebutkan kepada seorang agen.
+const COLLEAGUES: usize = 20;
+/// Catatan revisi terdahulu yang ikut dibacakan.
+const EARLIER_NOTES: usize = 5;
 /// Persetujuan pengiriman ke cloud berlaku 30 menit.
 const APPROVED_FOR_MS: i64 = 30 * 60 * 1000;
 
@@ -197,6 +204,12 @@ pub struct JobRole {
     pub instructions: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Colleague {
+    pub name: String,
+    pub role: String,
+}
+
 /// Pekerjaan yang sudah diklaim, lengkap dengan salinan isinya saat run dibuat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
@@ -209,6 +222,8 @@ pub struct Job {
     pub agent_name: String,
     /// `None` untuk run yang diminta sebelum peran punya instruksi.
     pub role: Option<JobRole>,
+    /// Agen aktif lain yang boleh diusulkan untuk melanjutkan pekerjaannya. Hanya untuk tugas umum.
+    pub colleagues: Vec<Colleague>,
     pub inputs: Vec<Input>,
     /// Hanya untuk model, dan hanya bila tugasnya diminta revisi.
     pub revision: Option<Revision>,
@@ -225,6 +240,8 @@ pub struct Revision {
     pub note: String,
     /// Hasil yang ditinjau saat itu.
     pub result: String,
+    /// Catatan dari revisi sebelumnya, yang terlama lebih dulu.
+    pub earlier: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,6 +259,12 @@ pub enum InputKind {
     Excerpt,
     /// Daftar yang terlihat di aplikasi lain saat usulan langkahnya diminta.
     Sight,
+    /// Teks yang dibaca sebuah run dari aplikasi lain, untuk dilaporkan.
+    Reading {
+        is_cut: bool,
+        /// Yang terbaru ada di akhir, jadi yang dipotong adalah awalnya.
+        ends_newest: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -284,6 +307,8 @@ pub struct TaskDetail {
     pub runs: Vec<Run>,
     /// Aplikasi yang langkahnya disusun tugas ini.
     pub sight: Option<AppSight>,
+    /// Run yang dilaporkan tugas ini, dan yang dibacanya.
+    pub report: Option<ReportOf>,
     pub history: Vec<Change>,
 }
 
@@ -689,10 +714,12 @@ impl Workspace {
         } else {
             None
         };
+        let colleagues =
+            if task.template == Template::General { colleagues_of(tx, agent_id)? } else { Vec::new() };
         let snapshot = json!({
             "template": task.template.as_str(), "title": task.title, "instructions": task.instructions,
             "agent_name": agent["name"], "agent_version": agent["version"], "role": agent["role"],
-            "inputs": inputs, "revises": revises,
+            "colleagues": colleagues, "inputs": inputs, "revises": revises,
         });
         let id = if let How::Cloud { run_id, .. } = request.how { run_id.to_owned() } else { new_id() };
         let model = model.as_ref();
@@ -723,20 +750,7 @@ impl Workspace {
         )?;
         if let (Some(digest), Some(proof)) = (model.and_then(|model| model.digest), proof) {
             let proof_id = write_proof(tx, by, proof, Purpose::ExternalSend, &id)?;
-            tx.execute(
-                "INSERT INTO egress_approvals (id, run_id, principal_id, session_id, egress_digest, approved_at_ms, \
-                 expires_at_ms, proof_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    new_id(),
-                    id,
-                    by.principal_id,
-                    by.session_id,
-                    digest,
-                    by.now_ms,
-                    by.now_ms + APPROVED_FOR_MS,
-                    proof_id
-                ],
-            )?;
+            approve_egress(tx, by, &id, digest, Some(&proof_id))?;
         }
         for (ordinal, source) in (1..).zip(request.sources) {
             tx.execute(
@@ -936,18 +950,29 @@ impl Workspace {
 
     /// Keputusan, status tugas, dan XP dalam satu transaksi. Mengembalikan XP yang diberikan.
     pub fn review(&self, by: &Actor<'_>, new: &NewReview<'_>) -> Result<i64, StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let xp = self.review_in(&tx, by, new)?;
+        tx.commit()?;
+        Ok(xp)
+    }
+
+    pub(crate) fn review_in(
+        &self,
+        tx: &Connection,
+        by: &Actor<'_>,
+        new: &NewReview<'_>,
+    ) -> Result<i64, StoreError> {
         let is_revision = new.decision == Decision::RevisionRequested;
         if !is_note(new.note, NOTE_CHARS) || (is_revision && new.note.trim().is_empty()) {
             return Err(StoreError::InvalidText);
         }
-        let tx = self.conn.unchecked_transaction()?;
         let (task_id, agent_id, status): (String, String, RunStatus) = tx
             .query_row("SELECT task_id, agent_id, status FROM task_runs WHERE id = ?1", [new.run_id], |row| {
                 Ok((row.get(0)?, row.get(1)?, word(row, 2, RunStatus::parse)?))
             })
             .optional()?
             .ok_or(StoreError::Missing)?;
-        let task = stored_task(&tx, &task_id, Some(new.expected_version))?;
+        let task = stored_task(tx, &task_id, Some(new.expected_version))?;
         let latest: String = tx.query_row(
             "SELECT id FROM task_runs WHERE task_id = ?1 ORDER BY queued_at_ms DESC, id DESC LIMIT 1",
             [&task_id],
@@ -983,10 +1008,9 @@ impl Workspace {
         } else {
             (TaskStatus::Approved, "review.approved")
         };
-        move_task(&tx, &task_id, TaskStatus::Review, next, reason, by.now_ms)?;
+        move_task(tx, &task_id, TaskStatus::Review, next, reason, by.now_ms)?;
         let details = json!({ "run_id": new.run_id, "decision": new.decision.as_str(), "xp": xp });
-        self.allowed(&tx, by, "task.review", ("task", &task_id), details)?;
-        tx.commit()?;
+        self.allowed(tx, by, "task.review", ("task", &task_id), details)?;
         Ok(xp)
     }
 
@@ -1043,7 +1067,8 @@ impl Workspace {
             Ok(Change { to: word(row, 0, TaskStatus::parse)?, reason: row.get(1)?, at_ms: row.get(2)? })
         })?;
         let sight = plans::seen_by_model(&self.conn, task_id)?;
-        Ok(TaskDetail { runs, sight, history: history.collect::<Result<_, _>>()? })
+        let report = report_of(&self.conn, task_id)?;
+        Ok(TaskDetail { runs, sight, report, history: history.collect::<Result<_, _>>()? })
     }
 
     /// Menghapus catatan pemakaian ulang permintaan dan jurnal perubahan yang sudah lama. Isinya hanya ID, digest, dan
@@ -1129,6 +1154,32 @@ impl Workspace {
         )?;
         Ok(id)
     }
+}
+
+/// Persetujuan untuk mengirim isi sebuah run. Tanpa `proof_id`, database hanya menerimanya dari tombol di chat yang
+/// mengelola tim.
+pub(crate) fn approve_egress(
+    tx: &Connection,
+    by: &Actor<'_>,
+    run_id: &str,
+    digest: &str,
+    proof_id: Option<&str>,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO egress_approvals (id, run_id, principal_id, session_id, egress_digest, approved_at_ms, \
+         expires_at_ms, proof_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            new_id(),
+            run_id,
+            by.principal_id,
+            by.session_id,
+            digest,
+            by.now_ms,
+            by.now_ms + APPROVED_FOR_MS,
+            proof_id
+        ],
+    )?;
+    Ok(())
 }
 
 pub(crate) struct StoredTask {
@@ -1243,6 +1294,18 @@ pub(crate) fn title(text: &str) -> Result<&str, StoreError> {
 }
 
 /// Menulis satu tugas baru. Auditnya ditulis pemanggil, karena hanya pemanggil yang tahu siapa pembuatnya.
+fn colleagues_of(tx: &Connection, agent_id: &str) -> Result<Vec<Colleague>, StoreError> {
+    let mut statement = tx.prepare_cached(
+        "SELECT a.display_name, coalesce(r.display_name, a.role_key) FROM agents a \
+         LEFT JOIN agent_roles r ON r.role_key = a.role_key \
+         WHERE a.active = 1 AND a.archived_at_ms IS NULL AND a.id <> ?1 ORDER BY a.rowid LIMIT ?2",
+    )?;
+    let rows = statement.query_map(params![agent_id, COLLEAGUES], |row| {
+        Ok(Colleague { name: row.get(0)?, role: row.get(1)? })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 pub(crate) fn insert_task(
     tx: &Connection,
     project_id: &str,
@@ -1453,14 +1516,36 @@ pub(crate) fn read_job(tx: &Connection, run_id: &str) -> Result<Job, StoreError>
     if let Some(AppSight { app: label, material: text }) = plans::seen_by_model(tx, &task_id)? {
         inputs.push(Input { label, text: text.ok_or(StoreError::TextGone)?, kind: InputKind::Sight });
     }
+    for Reading { label, text, is_cut, ends_newest } in
+        report_of(tx, &task_id)?.into_iter().flat_map(|report| report.readings)
+    {
+        let kind = InputKind::Reading { is_cut, ends_newest };
+        inputs.push(Input { label, text: text.ok_or(StoreError::TextGone)?, kind });
+    }
     let revision = match snapshot["revises"].as_str() {
-        Some(run) => Some(tx.query_row(
-            "SELECT v.note, t.result_text FROM task_reviews v JOIN task_results t ON t.run_id = v.run_id \
-             WHERE v.run_id = ?1",
-            [run],
-            |row| Ok(Revision { note: row.get(0)?, result: row.get(1)? }),
-        )?),
+        Some(run) => {
+            let (note, result, at_ms): (String, String, i64) = tx.query_row(
+                "SELECT v.note, t.result_text, v.decided_at_ms FROM task_reviews v \
+                 JOIN task_results t ON t.run_id = v.run_id WHERE v.run_id = ?1",
+                [run],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            let mut earlier: Vec<String> = tx
+                .prepare_cached(
+                    "SELECT note FROM task_reviews WHERE task_id = ?1 AND run_id <> ?2 AND decided_at_ms <= ?3 \
+                     AND note <> '' AND decision = 'revision_requested' ORDER BY decided_at_ms DESC, rowid DESC LIMIT ?4",
+                )?
+                .query_map(params![task_id, run, at_ms, EARLIER_NOTES], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            earlier.reverse();
+            Some(Revision { note, result, earlier })
+        }
         None => None,
+    };
+    // Run yang diminta sebelum ada penugasan antaragen tidak menyimpannya.
+    let colleagues = match &snapshot["colleagues"] {
+        Value::Null => Vec::new(),
+        stored => Vec::deserialize(stored).map_err(|_| StoreError::DamagedRow)?,
     };
     Ok(Job {
         run_id: run_id.to_owned(),
@@ -1474,6 +1559,7 @@ pub(crate) fn read_job(tx: &Connection, run_id: &str) -> Result<Job, StoreError>
             name: name.to_owned(),
             instructions: snapshot["role"]["instructions"].as_str().unwrap_or_default().to_owned(),
         }),
+        colleagues,
         inputs,
         revision,
         model_ref,

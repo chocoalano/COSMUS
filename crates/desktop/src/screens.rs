@@ -399,7 +399,19 @@ impl Shell {
                                 "Otomasi",
                                 widgets::text("otomasi-nilai", automation),
                             ))
-                        }),
+                        })
+                        // Orang yang mematikan pemberitahuan juga tidak ingin jumlahnya terbaca di sini.
+                        .children(
+                            text::waiting(snapshot.attention.waiting)
+                                .filter(|_| snapshot.settings.notifies)
+                                .map(|waiting| {
+                                    fact(
+                                        "menunggu",
+                                        "Menunggu Anda",
+                                        widgets::text("menunggu-nilai", waiting),
+                                    )
+                                }),
+                        ),
                 )
                 .children(self.notice.as_ref().map(|message| notice("pesan", message)))
                 .child(ways.when(!cfg!(feature = "pilot"), |ways| {
@@ -567,13 +579,9 @@ impl Shell {
         let is_tight = self.width < TIGHT;
         let is_stopped = snapshot.automation.is_stopped;
         let has_automation = self.offers(Part::Apps);
-        // Selama berjalan, tombol berhenti yang hidup sudah mengatakannya.
-        let automation = match (is_stopped, is_tight) {
-            _ if !has_automation => None,
-            (true, _) => Some("Otomasi berhenti"),
-            (false, false) => Some("Otomasi siap"),
-            (false, true) => None,
-        };
+        // Di jendela sempit, tombol berhenti yang hidup sudah mengatakan bahwa otomasinya tidak dihentikan.
+        let automation = (has_automation && (is_stopped || !is_tight))
+            .then(|| text::automation(is_stopped, snapshot.automation.readiness));
         let stop = if is_tight { "Hentikan" } else { "Hentikan otomasi" };
         let full = format!("{name} · {}", status.text);
         let account = if is_tight {

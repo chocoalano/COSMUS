@@ -22,7 +22,7 @@ use alat::{
 };
 use cosmus_ai_gateway::Simulator;
 use cosmus_app_core::{
-    AppService, Board, Confirmation, NewModel, Part, SourceKey, TaskDraft, Terms, View, new_id,
+    AppService, Board, Confirmation, DeviceState, NewModel, Part, SourceKey, TaskDraft, Terms, View, new_id,
     pilot::{Consented, Legal, PilotConfig, Stage},
     whole_workspace,
 };
@@ -206,7 +206,7 @@ async fn work_that_stays_on_the_device_is_not_held() {
     let task = trial.task();
     trial.app.look(View { task_id: Some(task.clone()), ..View::default() }).unwrap();
     trial.app.start_task(&task, 1, None, &[], &new_id()).unwrap();
-    let watch = tokio::spawn(trial.app.clone().watch(|| false, || {}));
+    let watch = tokio::spawn(trial.app.clone().watch(DeviceState::default, || {}));
     for _ in 0..1_000 {
         let board = trial.board();
         if board.detail.as_ref().is_some_and(|detail| detail.runs[0].status == RunStatus::Succeeded) {
@@ -238,7 +238,7 @@ async fn closing_a_part_silences_what_was_prepared_while_it_was_open() {
 
     trial.reopen(&[]);
     trial.telegram.say(OWNER, "/status", trial.app.now_ms());
-    let watch = tokio::spawn(trial.app.clone().watch(|| false, || {}));
+    let watch = tokio::spawn(trial.app.clone().watch(DeviceState::default, || {}));
     tokio::time::sleep(Duration::from_millis(600)).await;
     watch.abort();
     trial.untouched();

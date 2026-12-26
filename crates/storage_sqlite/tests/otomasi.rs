@@ -100,8 +100,12 @@ impl Room {
     }
 
     fn plan(&self, actions: &[Action]) -> Plan {
-        let step =
-            |action: &Action| Step { target: self.target.clone(), action: action.clone(), wait_s: None };
+        let step = |action: &Action| Step {
+            target: self.target.clone(),
+            action: action.clone(),
+            wait_s: None,
+            taken: None,
+        };
         let steps = actions.iter().map(step).collect();
         let digest = cosmus_approval::Digest::of_text(DEFINITION).to_string();
         Plan { version_id: self.version.clone(), definition_digest: digest, steps, part: None }
@@ -771,7 +775,7 @@ fn a_refused_step_ends_the_run_at_once() {
 fn a_run_goes_on_from_its_next_step_with_new_approvals() {
     let room = Room::new();
     let run = room.request(&[read(), write(), write(), read()]);
-    let resume = |run: &str| room.ws().resume_flow(&room.me(), run, EPOCH, &new_id());
+    let resume = |run: &str| room.ws().resume_flow(&room.me(), run, None, EPOCH, &new_id());
     assert!(matches!(resume(&run), Err(StoreError::InvalidState)), "yang belum selesai tidak dilanjutkan");
     room.approve(&run);
     room.run_step(Some("isi"));
@@ -832,7 +836,7 @@ fn a_crash_at_any_point_neither_repeats_nor_skips_a_step() {
         room.ws().recover_flows(EPOCH, room.now()).unwrap();
         let flow = room.flow(&run);
         assert_eq!((flow.status, flow.next.clone()), (FlowStatus::NeedsConfirmation, None));
-        let resume = || room.ws().resume_flow(&room.me(), &run, EPOCH, &new_id());
+        let resume = || room.ws().resume_flow(&room.me(), &run, None, EPOCH, &new_id());
         assert!(matches!(resume(), Err(StoreError::InvalidState)), "jawab dulu akibatnya");
         room.ws().resolve_step(&room.me(), &run, happened).unwrap();
         assert_eq!(room.flow(&resume().unwrap()).plan.number(1), from, "terjadi: {happened}");
@@ -912,18 +916,18 @@ fn what_changed_meanwhile_is_not_proposed_again_by_itself() {
     room.ws().halt_flows(EPOCH + 1, 1, room.now()).unwrap();
     let flow = room.flow(&run);
     assert_eq!((flow.status, flow.next), (FlowStatus::Blocked, None));
-    let resumed = room.ws().resume_flow(&room.me(), &run, EPOCH + 1, &new_id());
+    let resumed = room.ws().resume_flow(&room.me(), &run, None, EPOCH + 1, &new_id());
     assert_eq!(denied(resumed), Denied::TargetDisabled);
 
     // Izin yang diberikan lagi berlaku untuk lanjutannya, dan persetujuan barunya mengikat versi izin itu.
     room.ws().enable_target(&room.me(), &room.target.id, 3, ActionKey::PLANNABLE, &HERE).unwrap();
-    let next = room.ws().resume_flow(&room.me(), &run, EPOCH + 1, &new_id()).unwrap();
+    let next = room.ws().resume_flow(&room.me(), &run, None, EPOCH + 1, &new_id()).unwrap();
     assert_eq!(room.flow(&next).plan.steps[0].target.grant_version, 4);
 
     let me = room.me();
     let second = room.ws().save_workflow_version(&me, &room.workflow, 3, r#"{"schema":2}"#).unwrap();
     room.ws().activate_workflow(&me, &room.workflow, 4, &second).unwrap();
-    let resumed = room.ws().resume_flow(&room.me(), &next, EPOCH + 1, &new_id());
+    let resumed = room.ws().resume_flow(&room.me(), &next, None, EPOCH + 1, &new_id());
     assert_eq!(denied(resumed), Denied::PlanChanged, "versi lain bukan lanjutan dari run ini");
 }
 

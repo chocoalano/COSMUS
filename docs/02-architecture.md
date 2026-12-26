@@ -175,7 +175,7 @@ COSMUS menolak berjalan sebagai root atau Administrator, sebelum membaca konfigu
 
 ## Eksekusi kerja dan pemakaian
 
-`ai_gateway` punya dua jalur. Jalur cloud ada di semua build dan hanya berjalan bila pemilik atau admin mengizinkan cloud dan menghubungkan kuncinya. Jalur lokal menunggu M5: build pengembangan memakai `Simulator`, yang menjawab dengan contoh tetap dan angka token contoh. Setiap hasil dan baris pemakaiannya berlabel **Simulasi**. Build rilis memakai `NoModel`, sehingga tanpa koneksi cloud hanya tugas checklist yang bisa dijalankan. Pilihannya ditentukan saat kompilasi, bukan oleh konfigurasi.
+`ai_gateway` punya dua jalur. Jalur cloud ada di semua build dan hanya berjalan bila pemilik atau admin mengizinkan cloud dan menghubungkan kuncinya. Jalur lokal menjalankan model GGUF yang terpasang. Tanpa model terpasang dan tanpa koneksi cloud, hanya tugas checklist yang bisa dijalankan, karena tempat model diisi `NoModel`. Build pengembangan bisa memakai `Simulator` di tempat itu bila `COSMUS_DEV_SIMULATOR=true`. Simulator menjawab dengan contoh tetap dan angka token contoh. Setiap hasil dan baris pemakaiannya berlabel **Simulasi**. Build rilis mengabaikan variabel itu.
 
 1. Command `StartRun` mengambil otoritas dari `VerifiedSession`, memvalidasi prasyarat, dan menyimpan snapshot route, konfigurasi model, batas token, batas panggilan, dan sumber konteks dalam satu transaksi antrean. Untuk rute cloud, persetujuan pengiriman dan digest isinya disimpan dalam transaksi yang sama. Kunci idempotensi melekat pada request.
 2. Worker mengklaim run dengan pembaruan bersyarat. Batas awal proses adalah satu run GGUF lokal dan dua run cloud. Pekerjaan aturan menggunakan executor lokal. Pekerjaan model memperoleh izin membuat `model_call_id` untuk satu dispatch yang spesifik.
@@ -183,6 +183,23 @@ COSMUS menolak berjalan sebagai root atau Administrator, sebelum membaca konfigu
 4. Gabungkan stream dan metadata pemakaian dari provider atau penghitung lokal. Simpan usage receipt secara idempoten per `model_call_id`. Error bisa tetap memiliki pemakaian bila dilaporkan. Pembatalan memutus koneksi saat itu juga, jadi pemakaiannya `unknown`. Laporan yang tidak cocok dengan jumlahnya sendiri, atau ID jawaban yang sudah pernah dipakai, juga menjadi `unknown`. Tidak ada run yang diulang otomatis.
 5. Simpan hasil final di database workspace. Status `review` membuka keputusan manusia. Persetujuan dan XP dicatat atomik. Hasil yang diminta revisi memiliki riwayat run sendiri. Run berikutnya menyimpan ID run yang direvisi di snapshot, lalu worker menyertakan catatan peninjau dan hasil lamanya.
 6. Pada startup, pemulihan antrean berjalan setelah sesi SSO diperiksa dan workspace terbuka. Run yang berhenti setelah dispatch menjadi `interrupted`. Run yang masih antre dapat dilanjutkan setelah validasi identitas, egress, dan profil. Run cloud hanya dilanjutkan selama orang yang menyetujuinya sedang masuk. Aksi yang mempunyai efek eksternal memakai kebijakan manual dan berada di luar runner awal.
+
+Jawaban yang harus terstruktur, seperti usulan langkah, dikirim bersama skemanya bila adapternya mendukung. Semua jawaban tetap diperiksa oleh parser yang sama. Yang tidak lolos tidak menjadi workflow: tugasnya menampilkan bagian yang salah, dan **Minta diperbaiki** mengembalikannya sebagai catatan revisi, tanpa memanggil model sampai tugasnya dijalankan lagi. Setiap permintaan membawa petunjuk peran agennya, batas tugasnya, dan pernyataan bahwa model tidak punya alat.
+
+### Jadwal dan kelanjutan
+
+Pekerjaan `schedule` di `duties.rs` berjalan tiap detik selama workspace terbuka dan sesinya berlaku, juga di balik layar yang terkunci. Aturan waktunya ada di `domain/src/schedule.rs` dan ditulis dengan jam dinding di zonanya sendiri.
+
+| Yang tiba | Yang dibuat |
+| --- | --- |
+| Jadwal workflow | Satu run `pending_approval`. Dilewati bila usulan sebelumnya belum diputuskan atau orang menghentikan otomasi |
+| Jadwal tugas | Satu tugas yang langsung dikerjakan dengan aturan atau model lokal. Tanpa model lokal, tugasnya disiapkan dan menunggu orang |
+| Prasyarat terakhir disetujui | Tugas yang ditandai **Mulai sendiri** masuk antrean lokal |
+
+- Catatan bahwa satu saat sudah dipakai ditulis dalam transaksi yang sama dengan yang dibuatnya. Restart, tidur, dan jam yang mundur karena itu tidak menggandakan apa pun.
+- Beberapa saat yang terlewat digabung menjadi satu. Yang terlambat lebih dari 24 jam tidak dikerjakan. Untuk jadwal tanpa **Susul bila terlewat**, batasnya lima menit.
+- Jadwal bertindak atas nama pembuatnya, selama akun itu yang masuk dan role-nya masih mengizinkan.
+- Tidak ada jalur dari sini ke model cloud, persetujuan, atau aplikasi lain. Trigger database menolaknya juga.
 
 Event UI bersifat informatif. Command gateway dan jurnal transaksi merupakan otoritas perubahan status. Status akhir dan snapshot terbaru dapat dimuat ulang jika stream terputus.
 
@@ -258,6 +275,7 @@ Build rilis tidak membaca file `.env` dan hanya mengenali variabel bertanda **ri
 | `COSMUS_DEV_SSO_ISSUER`, `COSMUS_DEV_SSO_CLIENT_ID` | Pengembangan | Alamat ESAS dan client publik. `http` hanya untuk loopback dan IP privat. |
 | `COSMUS_DEV_DATA_DIR`, `COSMUS_DEV_MODEL_CACHE_DIR` | Pengembangan | Direktori absolut yang dapat ditulis. Tolak path di dalam workspace lain atau symlink yang keluar dari lokasi. Tanpa isian, model disimpan di folder `cache` di dalam folder data. |
 | `COSMUS_DEV_RUNTIME_DIR` | Pengembangan | Folder runtime llama.cpp. Tanpa isian dipakai `runtime/macos-arm64`, yang diisi `scripts/runtime.sh`. Isinya tetap harus sama dengan manifest. Build rilis hanya memakai runtime di dalam paketnya, di `Contents/Resources/runtime` pada macOS dan folder `runtime` di samping executable pada Windows dan Linux. |
+| `COSMUS_DEV_SIMULATOR` | Pengembangan | `true` menambahkan simulator ke pilihan model. Nilai lain berarti mati. Bawaannya mati, supaya jawaban contoh tidak mengisi tugas sungguhan. |
 | `COSMUS_LOG_LEVEL` | Rilis | `error`, `warn`, `info`. `debug` dan `trace` hanya di build pengembangan. Redaksi berlaku pada semua level. |
 | `COSMUS_FORCE_OFFLINE` | Rilis | Boolean. `true` menutup seluruh egress eksternal termasuk ESAS. Tidak memperpanjang masa tenggang. |
 | `COSMUS_MAX_LOCAL_RUNS`, `COSMUS_MAX_CLOUD_RUNS`, `COSMUS_MAX_DOWNLOADS` | Rilis | Default 1, 2, 1. Batas rilis awal 1 run lokal, 1–4 run cloud, dan 1–2 unduhan. Belum dibaca: jumlahnya masih tetap di nilai default. |
@@ -275,6 +293,7 @@ flowchart TB
     Notice["Notifikasi"] --> Rules["Aturan triase lokal"]
     Rules --> Offer["Tanda, draf tugas, atau usulan"]
     Offer -->|diajukan orang| Run
+    Clock["Jadwal"] -->|usulan| Run
     Run --> Gate["Persetujuan terikat rencana"]
     Gate --> Worker["Executor langkah"]
     Worker --> Bridge["Connector atau UI OS"]
@@ -283,7 +302,7 @@ flowchart TB
     Model --> Check
 ```
 
-- Notifikasi paling jauh menjadi draf tugas atau usulan lewat aturan. Usulan baru menjadi run setelah seseorang mengajukannya. Persetujuan untuk menjalankan workflow datang dari desktop. Telegram hanya dapat menyetujui kelas `read_only` bila pemilik mengaktifkannya. Pemicu autentik, plan, dan idempotensi disimpan sebelum mengeksekusi.
+- Jadwal mengajukan run atas nama pembuatnya, dan run itu menunggu persetujuan seperti yang lain. Notifikasi paling jauh menjadi draf tugas atau usulan lewat aturan. Usulan baru menjadi run setelah seseorang mengajukannya. Persetujuan untuk menjalankan workflow datang dari desktop. Telegram dapat menyetujui kelas `read_only` bila pemilik mengaktifkannya, dan semua kelas bila chat-nya diizinkan mengelola tim. Pemicu autentik, plan, dan idempotensi disimpan sebelum mengeksekusi.
 - Workflow version menyimpan langkah terstruktur. Run menyimpan snapshot tindakan, permission grant, versi policy, stable app ID, target selector, kelas tindakan, dan digest parameter. Preview resolve target dan menampilkan postcondition tanpa mutasi.
 - Worker perangkat memegang satu lease otomasi UI per desktop session. Resolusi ulang aplikasi, penanda tangan binari, PID sesuai sesi, jendela, dan elemen dilakukan sebelum efek. Kemampuan yang berubah mengembalikan status yang dapat diperiksa pengguna. Model boleh menyarankan rencana, dan executor hanya menerima langkah allowlist yang sah.
 - Senyapkan aktivitas UI latar saat sesi terkunci, fokus hilang tanpa rencana, atau pengguna menghentikan kerja. Simpan efek yang belum dapat dikonfirmasi sebagai `needs_confirmation`. Pemeriksaan postcondition membedakan hasil terverifikasi dari aksi yang baru dicoba.
@@ -339,18 +358,21 @@ Satu ruang kerja memakai satu bot, dan satu bot melayani satu chat privat. Bagia
 
 Pesan ditandai sedang dikirim sebelum keluar. Yang pasti belum diterima dicoba lagi, paling banyak lima kali. Yang hasilnya tidak pasti menunggu orang. Pesan yang belum terkirim setelah 15 menit dibatalkan.
 
+Untuk chat yang mengelola tim, `storage_sqlite` mengubah `event_journal` menjadi kabar yang hanya memuat ID. Teks dan tombolnya disusun tepat sebelum dikirim, sehingga yang sudah dihapus atau berubah tidak ikut keluar. `app_core` menanyakan run dan pengiriman cloud yang menunggu di putaran yang sama. Tugas yang menyebut sebuah aplikasi dilihat jendelanya sesudah semua update dijawab, di luar kunci database, lalu menjadi workflow biasa dengan laporan.
+
 Hanya update `message` dan `callback_query` yang diminta. Pilihan **Tetap menyala** disimpan di registry perangkat dan mati secara bawaan. Bila menyala, menutup jendela hanya menyembunyikannya. Di macOS COSMUS tetap terlihat di Dock dan menu bar, sedangkan di Windows dan Linux jendelanya diperkecil ke bilah tugas. [Telegram Bot API](https://core.telegram.org/bots/api) · [Telegram getUpdates dan webhook](https://core.telegram.org/bots/faq#how-do-i-get-updates)
 
 Notifikasi diproses di perangkat ini, tanpa model dan tanpa jaringan:
 
 | Sumber | Yang diambil | Berjalan di |
 | --- | --- | --- |
-| Ruang kerja ini | Hasil siap ditinjau, tugas gagal, run yang menunggu persetujuan, run yang perlu verifikasi, dan run yang berhenti | Semua OS, tanpa izin perangkat |
+| Ruang kerja ini | Hasil siap ditinjau, tugas gagal, run yang menunggu persetujuan, run yang perlu verifikasi, run yang selesai, dan run yang gagal atau terhenti | Semua OS, tanpa izin perangkat |
 | Kalender | Acara berjam yang dimulai dalam 10 menit | macOS |
 | Pengingat | Pengingat yang jatuh tempo dalam 24 jam terakhir | macOS |
 | Aplikasi lain | — | Belum didukung di OS mana pun |
 
 - `platform_bridge` membaca Kalender dan Pengingat, dan hanya mengambil ID, judul, serta waktunya. `notifications` membuang yang sensitif dan menyamarkan yang pribadi. `storage_sqlite` menyimpan hasilnya dan menilai aturannya dalam satu transaksi. `app_core` mengatur waktu bacanya.
-- Kejadian ruang kerja dibaca tiap detik dari jurnal, dan letak bacanya disimpan bersama notifikasinya. Agenda dibaca tiap 30 detik. Tidak ada pembacaan selama aplikasi terkunci, sesinya berakhir, atau ruang kerjanya ditutup.
+- Kejadian ruang kerja dibaca tiap detik dari jurnal, dan letak bacanya disimpan bersama notifikasinya. Agenda dibaca tiap 30 detik. Selama aplikasi terkunci, hanya kejadian ruang kerja itu sendiri yang dibaca, dan agenda menunggu kuncinya dibuka. Tidak ada pembacaan setelah sesinya berakhir atau ruang kerjanya ditutup.
+- `app_core/src/attention.rs` menghitung yang menunggu dan yang baru terjadi dari jurnal yang sama, terlepas dari sumber Inbox yang dinyalakan. `desktop/src/attention.rs` menjadikannya pemberitahuan OS dan angka di ikon Dock. Keduanya hanya menerima jumlah.
 - Notifikasi yang sama hanya disimpan satu kali. Satu sumber menyimpan paling banyak 50 notifikasi per pembacaan dan 200 per hari. Satu aturan membuat paling banyak 20 draf dan usulan per hari.
 - macOS memberikan izin kepada aplikasi yang bertanggung jawab atas prosesnya. Karena itu `scripts/jalankan.sh` merakit `target/debug/COSMUS.app` dan membukanya lewat `open`. Alasan izinnya ada di `crates/desktop/macos/Info.plist`. Tanpa bundel itu, COSMUS tidak pernah menampilkan dialog izin Kalender dan Pengingat.

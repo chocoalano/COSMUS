@@ -6,6 +6,8 @@ mod keyed;
 pub mod address;
 pub mod automation;
 mod checklist;
+pub mod crew;
+pub mod errand;
 pub mod inbox;
 mod letters;
 pub mod model;

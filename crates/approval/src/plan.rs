@@ -4,8 +4,8 @@ use std::fmt;
 
 use cosmus_domain::{
     automation::{
-        ActionKey, LABEL_CHARS, LONGEST_APPEAR_SECONDS, Platform, Risk, STEPS_PER_RUN, TYPED_CHARS,
-        VALUE_CHARS,
+        ActionKey, LABEL_CHARS, LONGEST_APPEAR_SECONDS, Platform, READ_CHARS, Risk, SCROLL_PAGES,
+        STEPS_PER_RUN, TOUR_NAMES, TOUR_PAGES, TYPED_CHARS, VALUE_CHARS,
     },
     is_readable,
 };
@@ -15,7 +15,7 @@ use thiserror::Error;
 
 use crate::{
     Digest, Standing, canonical, is_prohibited,
-    risk::{stays_local, words},
+    risk::{looks_same, stays_local, words},
     standing,
 };
 
@@ -198,6 +198,24 @@ pub enum Place {
     Below,
 }
 
+/// Bagian jendela yang digulir, menurut lebarnya. Daftar dan isinya sering bergulir sendiri-sendiri.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pane {
+    Left,
+    Middle,
+    Right,
+}
+
+/// Letak yang belum terlihat terhadap layar pertamanya.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Way {
+    /// Yang lebih lama di sebuah percakapan.
+    Up,
+    Down,
+}
+
 /// Daftar tertutup. Tidak ada perintah bebas, argumen, alamat, atau file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "key", deny_unknown_fields)]
@@ -235,6 +253,26 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expect: Option<String>,
     },
+    /// Membaca paling banyak `pages` layar dari satu jendela, dengan menggulir di antaranya.
+    #[serde(rename = "screen.scroll")]
+    ScreenScroll {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<String>,
+        pane: Pane,
+        way: Way,
+        pages: u8,
+    },
+    /// Mengklik tiap nama di daftar sebelah kiri, lalu membaca isinya di sebelah kanan. Hanya nama yang tertulis di sini
+    /// yang pernah diklik.
+    #[serde(rename = "screen.tour")]
+    ScreenTour {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<String>,
+        names: Vec<String>,
+        way: Way,
+        /// Layar yang dibaca dari tiap percakapan.
+        pages: u8,
+    },
 }
 
 impl Action {
@@ -248,6 +286,8 @@ impl Action {
             Self::ScreenRead { .. } => ActionKey::ScreenRead,
             Self::ScreenType { .. } => ActionKey::ScreenType,
             Self::ScreenPress { .. } => ActionKey::ScreenPress,
+            Self::ScreenScroll { .. } => ActionKey::ScreenScroll,
+            Self::ScreenTour { .. } => ActionKey::ScreenTour,
         }
     }
 
@@ -275,7 +315,38 @@ impl Action {
 
     /// Dilakukan dengan melihat layar, bukan lewat aksesibilitas.
     pub const fn is_on_screen(&self) -> bool {
-        matches!(self, Self::ScreenRead { .. } | Self::ScreenType { .. } | Self::ScreenPress { .. })
+        matches!(
+            self,
+            Self::ScreenRead { .. }
+                | Self::ScreenType { .. }
+                | Self::ScreenPress { .. }
+                | Self::ScreenScroll { .. }
+                | Self::ScreenTour { .. }
+        )
+    }
+
+    /// Hasilnya teks dari aplikasinya.
+    pub const fn is_reading(&self) -> bool {
+        matches!(
+            self,
+            Self::Read { .. } | Self::ScreenRead { .. } | Self::ScreenScroll { .. } | Self::ScreenTour { .. }
+        )
+    }
+
+    /// Teks terpanjang yang disimpan dari aksi ini.
+    pub fn read_chars(&self) -> usize {
+        if let Self::ScreenTour { names, .. } = self { READ_CHARS * names.len().max(1) } else { READ_CHARS }
+    }
+
+    /// Bekerja di satu titik jendelanya, jadi jendela itu harus tetap sama sejak ditanyakan.
+    pub const fn has_spot(&self) -> bool {
+        matches!(
+            self,
+            Self::ScreenType { .. }
+                | Self::ScreenPress { .. }
+                | Self::ScreenScroll { .. }
+                | Self::ScreenTour { .. }
+        )
     }
 
     /// Menekan sesuatu, sehingga dampaknya ditentukan aplikasinya.
@@ -307,12 +378,17 @@ impl Action {
     pub fn risk(&self) -> Risk {
         match self {
             Self::Read { .. } | Self::ScreenRead { .. } => Risk::ReadOnly,
-            Self::Launch | Self::Focus { .. } | Self::SetText { .. } => Risk::UiWrite,
+            Self::Launch | Self::Focus { .. } | Self::SetText { .. } | Self::ScreenScroll { .. } => {
+                Risk::UiWrite
+            }
             Self::Invoke { control, .. } if control.label.as_deref().is_some_and(stays_local) => {
                 Risk::UiWrite
             }
             // Arti sebuah tombol di gambar tidak bisa diketahui, jadi klik lewat layar selalu dianggap mengirim.
-            Self::Invoke { .. } | Self::ScreenType { .. } | Self::ScreenPress { .. } => Risk::ExternalSend,
+            Self::Invoke { .. }
+            | Self::ScreenType { .. }
+            | Self::ScreenPress { .. }
+            | Self::ScreenTour { .. } => Risk::ExternalSend,
         }
     }
 
@@ -323,7 +399,23 @@ impl Action {
     pub fn check(&self) -> Result<(), PlanError> {
         let is_right_kind = match self {
             Self::Launch => true,
-            Self::Focus { window } | Self::ScreenRead { window } => {
+            Self::ScreenScroll { pages, .. } if !SCROLL_PAGES.contains(pages) => {
+                return Err(PlanError::BadPages);
+            }
+            Self::ScreenTour { names, pages, .. } if !TOUR_PAGES.contains(pages) || !are_distinct(names) => {
+                return Err(if TOUR_PAGES.contains(pages) {
+                    PlanError::BadNames
+                } else {
+                    PlanError::BadPages
+                });
+            }
+            Self::ScreenTour { names, .. } if names.iter().any(|name| is_prohibited(name)) => {
+                return Err(PlanError::Prohibited);
+            }
+            Self::ScreenTour { window, .. }
+            | Self::Focus { window }
+            | Self::ScreenRead { window }
+            | Self::ScreenScroll { window, .. } => {
                 return if is_clear_window(window) { Ok(()) } else { Err(PlanError::VagueControl) };
             }
             Self::ScreenType { mark, .. } | Self::ScreenPress { mark, .. } if !mark.is_clear() => {
@@ -356,6 +448,14 @@ impl Action {
             _ => Ok(()),
         }
     }
+}
+
+/// Nama yang sama bentuknya menunjuk baris yang sama, dan nama tanpa huruf atau angka cocok dengan apa saja.
+fn are_distinct(names: &[String]) -> bool {
+    let is_clear = |name: &String| !words(name).is_empty() && is_readable(name, LABEL_CHARS);
+    (1..=TOUR_NAMES).contains(&names.len())
+        && names.iter().all(is_clear)
+        && names.iter().enumerate().all(|(at, name)| !names[..at].iter().any(|other| looks_same(name, other)))
 }
 
 impl Expect {
@@ -392,6 +492,18 @@ pub struct Step {
     /// Berapa detik kontrolnya ditunggu. Kosong berarti [`APPEAR_SECONDS`](cosmus_domain::automation::APPEAR_SECONDS).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_s: Option<u16>,
+    /// Kosong bila nilainya ditulis orang.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken: Option<Taken>,
+}
+
+/// Asal nilai yang dibaca COSMUS dari sebuah aplikasi, supaya orang yang menyetujuinya tahu bukan ia yang menulisnya.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Taken {
+    pub name: String,
+    /// Nomor langkah yang membacanya di workflow.
+    pub number: usize,
 }
 
 /// Letak sebuah rencana di workflow yang lebih panjang: sisa run yang berhenti, atau tahap yang nilainya baru diketahui
@@ -406,6 +518,9 @@ pub struct Part {
     pub skipped: Vec<usize>,
     /// Jumlah langkah workflow-nya.
     pub total: usize,
+    /// Semua jawaban pengaju, karena sebagian baru dipakai di tahap berikutnya.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<String>,
 }
 
 impl Part {
@@ -422,7 +537,14 @@ impl Part {
             && self.skipped.iter().all(is_in_range)
             && is_sorted
             && self.numbers().count() >= steps;
-        if is_sound { Ok(()) } else { Err(PlanError::StepCount) }
+        let is_short = |answer: &String| answer.chars().count() <= VALUE_CHARS;
+        if !is_sound {
+            Err(PlanError::StepCount)
+        } else if self.answers.len() > STEPS_PER_RUN || !self.answers.iter().all(is_short) {
+            Err(PlanError::BadValue)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -458,6 +580,10 @@ pub enum PlanError {
     Blocked,
     #[error("waktu menunggunya harus 1 sampai 120 detik")]
     BadWait,
+    #[error("jumlah layar yang dibaca di luar batasnya")]
+    BadPages,
+    #[error("sebutkan 1 sampai 10 nama percakapan yang berbeda")]
+    BadNames,
 }
 
 impl Plan {
@@ -479,9 +605,16 @@ impl Plan {
         if let Some(part) = &self.part {
             part.check(self.steps.len())?;
         }
-        self.steps.iter().try_for_each(|Step { target, action, wait_s }| {
+        self.steps.iter().enumerate().try_for_each(|(index, Step { target, action, wait_s, taken })| {
             if !App::is_valid_id(&target.app.id) {
                 return Err(PlanError::BadApp);
+            }
+            // Nilainya hanya bisa berasal dari langkah sebelumnya.
+            let is_from_before = |taken: &Taken| {
+                (1..self.number(index + 1)).contains(&taken.number) && is_readable(&taken.name, LABEL_CHARS)
+            };
+            if taken.as_ref().is_some_and(|taken| action.value().is_none() || !is_from_before(taken)) {
+                return Err(PlanError::BadValue);
             }
             if wait_s.is_some_and(|seconds| !(1..=LONGEST_APPEAR_SECONDS).contains(&seconds)) {
                 return Err(PlanError::BadWait);
@@ -519,7 +652,7 @@ impl Plan {
 
     /// Masih ada langkah sesudah rencana ini, yang belum bisa disusun.
     pub fn has_later(&self) -> bool {
-        self.number(self.steps.len()) < self.total()
+        self.part.as_ref().is_some_and(|part| part.numbers().count() > self.steps.len())
     }
 
     /// Rencana tanpa `done` langkah pertamanya. Kosong bila tidak ada yang tersisa.
@@ -527,8 +660,12 @@ impl Plan {
         let steps = self.steps.get(done..).filter(|steps| !steps.is_empty())?.to_vec();
         let from = self.number(done + 1);
         let skipped = self.part.iter().flat_map(|part| part.skipped.iter().copied());
-        let part =
-            Part { from, skipped: skipped.filter(|number| *number > from).collect(), total: self.total() };
+        let part = Part {
+            from,
+            skipped: skipped.filter(|number| *number > from).collect(),
+            total: self.total(),
+            answers: self.part.as_ref().map(|part| part.answers.clone()).unwrap_or_default(),
+        };
         Some(Self { steps, part: Some(part), ..self.clone() })
     }
 
@@ -561,6 +698,18 @@ impl Plan {
                     json!(expect.as_ref().map(|expect| Digest::of(&to_value(expect)).to_string()));
             }
             Action::ScreenRead { window } => scope["window"] = json!(window),
+            Action::ScreenScroll { window, pane, way, pages } => {
+                scope["window"] = json!(window);
+                scope["pane"] = to_value(pane);
+                scope["way"] = to_value(way);
+                scope["pages"] = json!(pages);
+            }
+            Action::ScreenTour { window, names, way, pages } => {
+                scope["window"] = json!(window);
+                scope["names"] = json!(names);
+                scope["way"] = to_value(way);
+                scope["pages"] = json!(pages);
+            }
             Action::ScreenType { mark, place, value } => {
                 scope["mark"] = to_value(mark);
                 scope["place"] = to_value(place);

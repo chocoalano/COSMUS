@@ -85,7 +85,7 @@ Skenario awal memakai Raka sebagai Planner, Nara sebagai Coder, Sari sebagai QA,
 | AC-07 | Koneksi, satu run yang berhasil, error terstruktur, dan kondisi pemakaian yang tidak dilaporkan dibuktikan untuk setiap provider cloud, termasuk layanan kompatibel OpenAI dengan alamat dasar sendiri. Workspace lokal-only dan mode paksa offline menolak eksekusi cloud. |
 | AC-08 | Katalog menggunakan profil RAM tersedia, jenis GPU/memori, disk, backend, quantisasi, dan konteks. Kartu menunjukkan alasan kecocokan dan menolak load jika runtime menyatakan tidak kompatibel. |
 | AC-09 | Pengguna dapat mengimpor GGUF atau mengunduh entri yang diizinkan dari revisi yang dipilih. Progres, batal, lanjut bila server mendukung, verifikasi, dan uji load menampilkan state yang dapat dipahami. |
-| AC-10 | Persetujuan hasil mencatat keputusan dan XP sekali. Revisi menyimpan catatan, memberi 0 XP, dan kembali ke antrean hanya setelah pengguna memulai run baru. |
+| AC-10 | Persetujuan hasil mencatat keputusan dan XP sekali. Revisi menyimpan catatan dan memberi 0 XP. Memintanya langsung mengantrekan run baru di perangkat ini dengan bahan yang sama, catatan itu, dan catatan sebelumnya. Revisi atas hasil cloud menunggu persetujuan kirim yang baru. |
 | AC-11 | Batal, crash saat dispatch, laporan penggunaan terlambat, dan restart tidak membuat run atau pemakaian ganda. Permintaan upstream yang belum pasti terlihat sebagai `unknown`. |
 | AC-12 | ID dari workspace, organisasi, dan akun lain, serta role tanpa izin, ditolak pada query, command, job, dan pembacaan file. Kredensial tersimpan di vault OS dan tidak muncul di payload baca, log, atau ekspor. |
 | AC-13 | Seluruh aksi utama dapat dicapai dari keyboard. Denah punya daftar yang setara, fokus terlihat, status diberi teks, dan animasi bergerak dapat dikurangi. |
@@ -126,19 +126,23 @@ Pengambilan notifikasi dan aturan dasar memakai 0 token. Jika pengguna memilih a
 
 Pengguna memasangkan chat privat dengan workspace dari aplikasi. Bot menyediakan `/status`, `/tasks`, `/approvals`, `/run <workflow>`, dan `/cancel <run>` untuk perintah yang telah ditentukan. `/run` hanya mengajukan run yang menunggu persetujuan, dan workflow yang meminta isian dijalankan dari komputer. Tombol persetujuan Telegram tersedia untuk workflow baca-saja jika pemilik pernah mengaktifkan izin tersebut. Pekerjaan tulis dan pengiriman eksternal dikonfirmasi pada aplikasi desktop.
 
-Laporan dapat mencakup status pekerjaan, antrian persetujuan, ringkasan pemakaian, dan pemberitahuan yang diizinkan. Ringkasan notifikasi memakai metadata minimum. Hasil pembacaan aplikasi tidak pernah dikirim ke Telegram. Bot bekerja selama COSMUS menyala, ruang kerjanya terbuka, dan sesi SSO segar. Pengguna bisa memilih agar COSMUS tetap menyala saat jendelanya ditutup.
+Pemilik dapat mengizinkan chat itu **mengelola tim**. Sejak itu chat-nya bekerja seperti grup kerja: `/agents` menampilkan agen dan yang sedang dikerjakannya, `/task` memberi tugas, dan tiap agen mengabari sendiri saat menerima, mulai, dan selesai. Hasil tugas datang utuh, dan `/revise` atau `/accept` meninjaunya. Hasil boleh mengusulkan tugas untuk agen lain, yang baru berjalan setelah disetujui. Semua persetujuan bisa dijawab dari sana selagi COSMUS menyala dan tidak terkunci. Isi yang berasal dari aplikasi lain baru dikirim setelah **Kirim isi** ditekan selagi COSMUS tidak terkunci.
+
+Tugas yang menyebut aplikasi terdaftar sebagai sumbernya, misalnya "rangkum semua chat grup WhatsApp", dibacakan dulu. COSMUS melihat daftar percakapannya, menanyakan yang akan dibuka, membaca dan menggulirnya setelah disetujui, lalu memberikan teksnya kepada agen. Bila aplikasinya belum diizinkan atau tidak terbaca, orangnya diberi tahu apa yang kurang, dan agennya tidak menulis laporan tanpa bahan.
+
+Laporan dapat mencakup status pekerjaan, antrian persetujuan, ringkasan pemakaian, dan pemberitahuan yang diizinkan. Ringkasan notifikasi memakai metadata minimum. Hasil pembacaan aplikasi hanya dikirim ke chat yang mengelola tim, dan hanya bila diminta. Selama aplikasi terkunci, jawaban untuk chat lain hanya jumlah. Bot bekerja selama COSMUS menyala, ruang kerjanya terbuka, dan sesi SSO segar. Pengguna bisa memilih agar COSMUS tetap menyala saat jendelanya ditutup.
 
 ## Acceptance criteria tambahan
 
 | ID | Bukti yang wajib diperoleh |
 | --- | --- |
 | AC-17 | Satu workflow aplikasi yang telah disetujui berhasil dari start hingga postcondition pada aplikasi uji untuk setiap OS target. Revoke izin, target berubah, atau kontrol tidak tersedia menghentikan aksi dan menghasilkan status yang tepat. |
-| AC-18 | Simulasi rencana menunjukkan aksi tanpa efek. Persetujuan memuat versi, target, parameter, kanal, masa berlaku, dan ruang lingkup. Aksi tulis/eksternal hanya berjalan setelah persetujuan lokal yang valid dan dapat dipakai sekali. |
+| AC-18 | Simulasi rencana menunjukkan aksi tanpa efek. Persetujuan memuat versi, target, parameter, kanal, masa berlaku, dan ruang lingkup. Aksi tulis/eksternal hanya berjalan setelah persetujuan yang valid dan dapat dipakai sekali, dari desktop atau dari chat yang diizinkan mengelola tim. |
 | AC-19 | Notifikasi yang didukung dibuat menjadi item inbox dengan deduplikasi. Aturan lokal menghasilkan draf/alert dengan 0 token. Body notifikasi yang memuat instruksi tidak dapat menjalankan program, mengirim pesan, atau mengubah izin. |
-| AC-20 | Pengguna dapat memasangkan bot ke chat privat, menerima laporan, meminta pekerjaan, dan memeriksa persetujuan. Chat asing, pairing kedaluwarsa, update duplikat, callback dipakai ulang, dan approval remote yang melebihi izin ditolak. |
+| AC-20 | Pengguna dapat memasangkan bot ke chat privat, menerima laporan, meminta pekerjaan, dan memeriksa persetujuan. Chat asing, pairing kedaluwarsa, update duplikat, callback dipakai ulang, dan approval remote yang melebihi izin ditolak. Chat yang diizinkan mengelola tim dapat memberi tugas, menerima hasil utuh, meminta revisi, dan menjawab semua persetujuan. Isi dari aplikasi lain tidak keluar sebelum diminta. |
 | AC-21 | Hentikan otomasi atau sesi OS terkunci mencegah langkah baru. Crash di antara aksi UI dan konfirmasi menghasilkan status `needs_confirmation`. Efek yang belum pasti tidak diputar ulang otomatis. |
 | AC-22 | Matriks platform menampilkan akses notifikasi dan automation adapter yang terbukti di OS tersebut. Connector aplikasi tetap berfungsi pada platform yang tidak menyediakan stream notifikasi lintas aplikasi. |
-| AC-23 | Aktivitas kantor, notifikasi, Telegram, dan otomasi berbasis aturan berjalan dengan 0 panggilan model. Langkah model dalam workflow memakai run kerja yang eksplisit dan masuk buku pemakaian yang sama. |
+| AC-23 | Aktivitas kantor, notifikasi, Telegram, dan otomasi berbasis aturan berjalan dengan 0 panggilan model. Langkah model dalam workflow memakai run kerja yang eksplisit dan masuk buku pemakaian yang sama. Di chat yang mengelola tim, model hanya bekerja untuk tugas yang diberikan orangnya dengan `/task`, `/revise`, `/work`, atau tombolnya. |
 
 ## Acceptance criteria akun dan keamanan
 

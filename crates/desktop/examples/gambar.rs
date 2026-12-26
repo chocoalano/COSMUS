@@ -416,10 +416,8 @@ fn flows(camera: &mut Camera) {
     let grant = proof(Act::on(Purpose::GrantTarget, &target));
     back.runtime.block_on(app.enable_target(&target, 1, ActionKey::PLANNABLE, grant)).unwrap();
     let step = |action, ask: Option<&str>| StepDraft {
-        target_id: target.clone(),
-        action,
         ask: ask.map(Into::into),
-        wait_s: None,
+        ..StepDraft::new(target.clone(), action)
     };
     let field = |label| control(ControlKind::TextField, label);
     let read = step(Action::Read { control: control(ControlKind::TextArea, "Isi") }, None);
@@ -624,9 +622,7 @@ fn on_screen(camera: &mut Camera) {
     let typed =
         Action::ScreenType { mark: mark("Judul"), place: Place::Right, value: "Laporan minggu ke-52".into() };
     let pressed = Action::ScreenPress { mark: mark("Kirim"), expect: Some("Terkirim".into()) };
-    let steps = [typed, pressed]
-        .map(|action| StepDraft { target_id: target.clone(), action, ask: None, wait_s: None })
-        .to_vec();
+    let steps = [typed, pressed].map(|action| StepDraft::new(target.clone(), action)).to_vec();
     let project = board().projects[0].id.clone();
     let flow = app.create_workflow(&project, "Isi laporan di aplikasi lama", &new_id()).unwrap();
     let version = app.save_workflow(&flow, 1, &Definition::new(steps)).unwrap();
@@ -760,7 +756,7 @@ fn inbox(camera: &mut Camera) {
     back.runtime.block_on(app.enable_target(&target, 1, ActionKey::PLANNABLE, grant)).unwrap();
     let read = Action::Read { control: control(ControlKind::TextArea, "Isi") };
     let flow = app.create_workflow(&project_id, "Baca catatan rapat", &new_id()).unwrap();
-    let steps = vec![StepDraft { target_id: target, action: read, ask: None, wait_s: None }];
+    let steps = vec![StepDraft::new(target, read)];
     let version_id = app.save_workflow(&flow, 1, &Definition::new(steps)).unwrap();
     app.activate_workflow(&flow, 2, &version_id).unwrap();
     rule(SourceKey::Calendar, "Baca catatan sebelum rapat", &RuleAction::Propose { version_id }, 3_600_000);

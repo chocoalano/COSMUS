@@ -153,6 +153,13 @@ impl Workspace {
         Ok(mode.as_deref() == Some("cloud_allowed"))
     }
 
+    /// Koneksi yang dipakai run cloud terakhir.
+    pub fn last_cloud_profile(&self) -> Result<Option<String>, StoreError> {
+        let last = "SELECT model_profile_id FROM task_runs WHERE route = 'cloud' \
+                    ORDER BY queued_at_ms DESC, id DESC LIMIT 1";
+        Ok(self.conn.query_row(last, [], |row| row.get(0)).optional()?)
+    }
+
     pub fn allow_cloud(&self, by: &Actor<'_>, proof: &NewProof<'_>) -> Result<(), StoreError> {
         let tx = self.conn.unchecked_transaction()?;
         let proof_id = write_proof(&tx, by, proof, Purpose::EnableCloud, WHOLE_WORKSPACE)?;
@@ -225,7 +232,10 @@ impl Workspace {
             .query_row(
                 "SELECT r.egress_digest, w.egress_mode = 'cloud_allowed', m.active, m.role, \
                  p.active = 1 AND p.version = r.profile_version, \
-                 e.revoked_at_ms IS NULL AND e.principal_id = ?2 AND e.proof_id IS NOT NULL, \
+                 e.revoked_at_ms IS NULL AND e.principal_id = ?2 AND (e.proof_id IS NOT NULL OR EXISTS ( \
+                   SELECT 1 FROM chat_buttons b JOIN chat_managers g ON g.pairing_id = b.pairing_id \
+                   WHERE b.act = 'send_cloud' AND b.subject_id = r.id AND b.subject_digest = e.egress_digest \
+                   AND b.used_at_ms = e.approved_at_ms)), \
                  ?3 BETWEEN e.approved_at_ms AND e.expires_at_ms, \
                  (SELECT count(*) FROM model_calls WHERE run_id = r.id) < r.max_model_calls \
                  FROM task_runs r JOIN workspace_members m ON m.principal_id = r.requested_by \

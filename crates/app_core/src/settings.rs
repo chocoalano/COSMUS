@@ -43,6 +43,8 @@ pub struct Settings {
     pub vault_service: &'static str,
     pub force_offline: bool,
     pub is_development: bool,
+    /// Tugas boleh dijawab dengan contoh tetap. Hanya di build pengembangan, dan hanya bila diminta.
+    pub is_simulated: bool,
     /// Bobot model dan unduhan yang belum selesai.
     pub model_cache: PathBuf,
     /// Runtime GGUF sesuai manifest.
@@ -119,6 +121,7 @@ impl Settings {
             data_dir,
             vault_service: if is_development { "COSMUS Pengembangan" } else { "COSMUS" },
             force_offline: env.get("COSMUS_FORCE_OFFLINE").is_some_and(|value| value == "true"),
+            is_simulated: is_development && given("COSMUS_DEV_SIMULATOR").is_ok_and(|value| value == "true"),
             is_development,
             #[cfg(feature = "pilot")]
             pilot: None,

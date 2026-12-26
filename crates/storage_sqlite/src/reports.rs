@@ -1,0 +1,198 @@
+//! Laporan dari run yang sudah membaca aplikasi lain: tugas yang bahannya teks yang dibaca run itu. Teksnya tidak
+//! disalin, jadi ikut hilang saat masa simpannya habis.
+
+use cosmus_approval::{Action, Plan, Way};
+use cosmus_domain::{
+    automation::SEEN_TEXT_MS,
+    work::{TITLE_CHARS, Template},
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::json;
+
+use crate::{
+    Actor, How, NOTHING_LEFT, StoreError, TaskDraft, Terms, Workspace, automation::texts_of,
+    inbox::HAS_LATER, work::insert_task,
+};
+
+/// Run yang seluruh workflow-nya selesai dan laporannya belum dibuat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DueReport {
+    pub run_id: String,
+    /// Isi versi workflow yang disetujui.
+    pub definition: String,
+    title: String,
+    project_id: String,
+    principal_id: String,
+}
+
+/// Satu bacaan dari aplikasi lain. Bukan perintah, dan tidak dipercaya.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reading {
+    /// Nama aplikasinya, dan percakapannya bila langkahnya membuka beberapa.
+    pub label: String,
+    /// Kosong bila masa simpannya sudah lewat.
+    pub text: Option<String>,
+    pub is_cut: bool,
+    /// Yang terbaru ada di akhir, seperti di percakapan.
+    pub ends_newest: bool,
+}
+
+/// Run yang dilaporkan sebuah tugas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportOf {
+    pub run_id: String,
+    pub workflow: String,
+    pub readings: Vec<Reading>,
+}
+
+impl Workspace {
+    /// Yang teksnya sudah melewati masa simpan tidak ikut, karena tidak ada lagi yang bisa dilaporkan.
+    pub fn due_reports(&self, now_ms: i64) -> Result<Vec<DueReport>, StoreError> {
+        let mut statement = self.conn.prepare_cached(&format!(
+            "SELECT r.id, v.definition_json, w.title, w.project_id, r.requested_by FROM workflow_runs r \
+             JOIN workflow_versions v ON v.id = r.workflow_version_id \
+             JOIN automation_workflows w ON w.id = v.workflow_id \
+             JOIN projects p ON p.id = w.project_id AND p.status = 'active' \
+             WHERE r.status = 'succeeded' AND r.requested_by IS NOT NULL AND r.finished_at_ms >= ?1 \
+             AND json_type(v.definition_json, '$.report') IS NOT NULL \
+             AND (NOT {HAS_LATER} OR r.follow_code = '{NOTHING_LEFT}') \
+             AND NOT EXISTS (SELECT 1 FROM flow_reports f WHERE f.run_id = r.id) ORDER BY r.finished_at_ms, r.id"
+        ))?;
+        let rows = statement.query_map([now_ms - SEEN_TEXT_MS], |row| {
+            Ok(DueReport {
+                run_id: row.get(0)?,
+                definition: row.get(1)?,
+                title: row.get(2)?,
+                project_id: row.get(3)?,
+                principal_id: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Membuat tugas laporannya, dan memulainya bila `how` ada. Yang memulai sendiri tidak pernah lewat cloud. Agen yang
+    /// sudah tidak bekerja tidak ikut, dan tugasnya menunggu orang memilih penggantinya.
+    pub fn create_report(
+        &self,
+        due: &DueReport,
+        (instructions, agent_id): (&str, &str),
+        how: Option<&How<'_>>,
+        now_ms: i64,
+    ) -> Result<String, StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let by = Actor { principal_id: &due.principal_id, session_id: "", now_ms };
+        let is_working: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM agents WHERE id = ?1 AND active = 1 AND archived_at_ms IS NULL)",
+            [agent_id],
+            |row| row.get(0),
+        )?;
+        let title: String = format!("Laporan: {}", due.title).chars().take(TITLE_CHARS).collect();
+        let draft = TaskDraft {
+            title: &title,
+            instructions,
+            agent_id: is_working.then_some(agent_id),
+            template: Template::General,
+            waits_for: &[],
+            terms: Terms::default(),
+        };
+        let id = insert_task(&tx, &due.project_id, &draft, "task.created", &by)?;
+        tx.execute(
+            "INSERT INTO flow_reports (run_id, task_id, created_at_ms) VALUES (?1, ?2, ?3)",
+            params![due.run_id, id, now_ms],
+        )?;
+        self.note(&tx, None, now_ms, "task.report", ("task", &id), json!({ "run_id": due.run_id }))?;
+        if let Some(how) = how.filter(|_| is_working) {
+            self.start_by_itself(&tx, &by, (&id, 1), *how, &[])?;
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+}
+
+/// Kosong bila tugas ini bukan laporan.
+pub(crate) fn report_of(conn: &Connection, task_id: &str) -> Result<Option<ReportOf>, StoreError> {
+    let found: Option<(String, String)> = conn
+        .query_row(
+            "SELECT f.run_id, w.title FROM flow_reports f JOIN workflow_runs r ON r.id = f.run_id \
+             JOIN workflow_versions v ON v.id = r.workflow_version_id \
+             JOIN automation_workflows w ON w.id = v.workflow_id WHERE f.task_id = ?1",
+            [task_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((run_id, workflow)) = found else { return Ok(None) };
+    let readings = readings(conn, &run_id)?;
+    Ok(Some(ReportOf { run_id, workflow, readings }))
+}
+
+fn readings(conn: &Connection, run_id: &str) -> Result<Vec<Reading>, StoreError> {
+    let mut readings = Vec::new();
+    for (run, ordinal, text) in texts_of(conn, run_id)? {
+        let plan: String =
+            conn.query_row("SELECT plan_json FROM workflow_runs WHERE id = ?1", [&run], |row| row.get(0))?;
+        let plan = Plan::read(&plan).map_err(|_| StoreError::DamagedRow)?;
+        let step = plan.step(ordinal).ok_or(StoreError::DamagedRow)?;
+        let app = &step.target.name;
+        let ends_newest = matches!(
+            step.action,
+            Action::ScreenScroll { way: Way::Up, .. } | Action::ScreenTour { way: Way::Up, .. }
+        );
+        match (&step.action, text.text) {
+            (Action::ScreenTour { names, .. }, Some(all)) if !talks(names, &all).is_empty() => {
+                for (name, part) in talks(names, &all) {
+                    let label = format!("{app} › {name}");
+                    readings.push(Reading {
+                        label,
+                        text: Some(part.to_owned()),
+                        is_cut: text.is_cut,
+                        ends_newest,
+                    });
+                }
+            }
+            (_, all) => {
+                readings.push(Reading { label: app.clone(), text: all, is_cut: text.is_cut, ends_newest })
+            }
+        }
+    }
+    Ok(readings)
+}
+
+/// Memisahkan hasil kunjungan ke beberapa percakapan menurut judul yang ditulis COSMUS. Baris isi tidak pernah diawali
+/// tanda judul, lihat `platform_bridge`.
+fn talks<'a>(names: &'a [String], text: &'a str) -> Vec<(&'a str, &'a str)> {
+    let mut found: Vec<(&str, usize, usize)> = Vec::new();
+    let mut from = 0;
+    for name in names {
+        let mark = format!("## {name}\n");
+        let at = if from == 0 && text.starts_with(&mark) {
+            Some(0)
+        } else {
+            text[from..].find(&format!("\n\n{mark}")).map(|at| from + at + 2)
+        };
+        let Some(at) = at else { continue };
+        found.push((name, at, at + mark.len()));
+        from = at + mark.len();
+    }
+    let ends = found.iter().skip(1).map(|(_, at, _)| at - 2).chain([text.len()]);
+    found
+        .iter()
+        .zip(ends)
+        .map(|((name, _, start), end)| (*name, text[*start..end.max(*start)].trim()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::talks;
+
+    #[test]
+    fn each_conversation_keeps_its_own_words() {
+        let names = ["Tim Gudang", "Tim Toko", "Tim Kurir"].map(String::from);
+        let text = "## Tim Gudang\nStok 40\n\nbesok kirim\n\n## Tim Toko\n[Tidak dibuka]\n\n## Tim Kurir\n";
+        assert_eq!(
+            talks(&names, text),
+            [("Tim Gudang", "Stok 40\n\nbesok kirim"), ("Tim Toko", "[Tidak dibuka]"), ("Tim Kurir", "")]
+        );
+        assert_eq!(talks(&names, "teks lama tanpa judul"), []);
+    }
+}
