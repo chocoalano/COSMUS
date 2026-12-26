@@ -39,6 +39,8 @@ const FRESH: Duration = Duration::from_secs(2);
 const TRIES: usize = 3;
 /// Kolom yang baru diklik butuh waktu sebelum menerima ketikan.
 const SETTLE: Duration = Duration::from_millis(150);
+/// Di layar yang bukan Retina, pengenal macOS kadang menambahkan huruf yang tidak ada. Gambarnya diperbesar dulu.
+const SHARPEST: f64 = 2.;
 /// Waktu tunggu sampai jendela atau kolomnya aktif.
 const FOCUS: Duration = Duration::from_secs(1);
 const WINDOWS: usize = 8;
@@ -372,11 +374,12 @@ fn shoot(window: &Window) -> Result<Shot, BridgeError> {
         let filter =
             SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &window.seen);
         let settings = SCStreamConfiguration::new();
-        let scale = f64::from(filter.pointPixelScale());
+        let scale = f64::from(filter.pointPixelScale()).max(SHARPEST);
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "ukuran jendela")]
         let pixels = |points: f64| (points * scale) as usize;
         settings.setWidth(pixels(window.area.width));
         settings.setHeight(pixels(window.area.height));
+        settings.setScalesToFit(true);
         settings.setShowsCursor(false);
         settings.setIgnoreShadowsSingleWindow(true);
         SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
