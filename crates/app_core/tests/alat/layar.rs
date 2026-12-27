@@ -11,7 +11,7 @@ use cosmus_approval::{
     Action, App, ApprovedStep, Around, Control, ControlKind, Frame, Mark, SeenApp, SeenElement, Signer, Spot,
 };
 use cosmus_domain::automation::Platform;
-use cosmus_platform_bridge::{BridgeError, Desktop, FoundApp, OsSession, Outcome, Permission};
+use cosmus_platform_bridge::{BridgeError, Clarity, Desktop, FoundApp, OsSession, Outcome, Permission};
 
 pub struct Screen {
     pub permission: Permission,
@@ -50,6 +50,8 @@ pub struct Screen {
     pub around: Around,
     /// Pengenal tulisan milik OS sedang tidak bekerja.
     pub is_unreadable: bool,
+    /// Hanya pengenal cadangannya yang bekerja.
+    pub is_rough: bool,
     /// Berapa kali target sebuah langkah dicari.
     pub searches: usize,
     /// Berapa kali jendelanya dilihat untuk menyusun langkah.
@@ -110,6 +112,7 @@ impl Default for Screen {
             spot: Spot { window: 1, size: (800, 600), at: (120, 80) },
             around: Around { frame: Frame::Window, texts: vec!["Laporan".into()] },
             is_unreadable: false,
+            is_rough: false,
             searches: 0,
             looks: 0,
             has_controls: true,
@@ -156,10 +159,14 @@ impl Desktop for FakeDesktop {
         self.screen().input_permission
     }
 
-    fn check_reader(&self) -> Result<(), BridgeError> {
+    fn check_reader(&self) -> Result<Clarity, BridgeError> {
         let mut screen = self.screen();
         screen.reader_checks += 1;
-        if screen.is_unreadable { Err(BridgeError::Unreadable) } else { Ok(()) }
+        match (screen.is_unreadable, screen.is_rough) {
+            (true, _) => Err(BridgeError::Unreadable),
+            (_, true) => Ok(Clarity::ReadingOnly),
+            _ => Ok(Clarity::Full),
+        }
     }
 
     fn session(&self) -> OsSession {

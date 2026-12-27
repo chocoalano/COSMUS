@@ -185,7 +185,7 @@ fn a_result_without_material_says_what_comes_next() {
     );
     // Yang tidak bisa berlanjut sendiri mengatakan cara mencobanya lagi.
     let failed = team::task(&facts(), TaskEvent::Unread, Some("failed"));
-    assert!(failed.contains("belum ada.") && failed.contains("/work 1a2b3c4d"), "{failed}");
+    assert!(failed.contains("mencobanya lagi sendiri") && failed.contains("/work 1a2b3c4d"), "{failed}");
 }
 
 /// Yang tidak bisa diselesaikan tidak disebut hasil, dan tidak ada yang bisa disetujui darinya.

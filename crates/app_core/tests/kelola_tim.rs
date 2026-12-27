@@ -664,6 +664,40 @@ async fn an_app_that_was_just_updated_is_not_called_forbidden() {
     room.told(REPORT).await;
 }
 
+/// 27 Desember 2026, di Mac pengguna: pengenal tulisan macOS berhenti bekerja, dan yang sampai ke chat hanya "gagal
+/// dijalankan". Sebabnya disebut, dan perintahnya berlanjut sendiri begitu layarnya terbaca lagi.
+#[tokio::test]
+async fn an_order_says_that_the_screen_reader_is_broken_and_goes_on_later() {
+    let room = Room::with_talks().await;
+    room.let_read().await;
+    room.desk.device.screen.screen().is_unreadable = true;
+    room.say(ORDER);
+    let held = room.told("pembaca layar milik sistem").await;
+    assert!(held.contains("mencobanya lagi sendiri") && !held.contains("gagal dijalankan"), "{held}");
+    // Yang diketahui sebabnya tidak memenuhi catatan kerja.
+    assert!(!room.app().diagnosis().contains("order.failed"));
+    room.desk.device.screen.screen().is_unreadable = false;
+    room.desk.device.verify_after(60_000).await;
+    room.told(REPORT).await;
+}
+
+/// Kegagalan yang tidak punya kalimat sendiri tetap bisa dicari sebabnya, dan tidak menghentikan perintahnya.
+#[tokio::test]
+async fn an_unnamed_failure_is_written_down_and_tried_again() {
+    let room = Room::with_talks().await;
+    room.let_read().await;
+    room.run(
+        "CREATE TRIGGER penuh BEFORE INSERT ON workflow_versions BEGIN SELECT RAISE(ABORT, 'penuh'); END",
+    );
+    room.say(ORDER);
+    let held = room.told("belum bisa disiapkan").await;
+    assert!(held.contains("mencobanya lagi sendiri") && held.contains("Catatan kerja"), "{held}");
+    assert!(room.app().diagnosis().contains("order.failed"), "{}", room.app().diagnosis());
+    room.run("DROP TRIGGER penuh");
+    room.desk.device.verify_after(60_000).await;
+    room.told(REPORT).await;
+}
+
 /// Agen tidak pernah bekerja tanpa bahannya. Orangnya tahu apa yang kurang, satu kali untuk tiap sebab, dan perintah
 /// yang sama berlanjut begitu yang kurang itu ada.
 #[tokio::test]

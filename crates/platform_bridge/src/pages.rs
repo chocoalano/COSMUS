@@ -401,7 +401,7 @@ mod tests {
             let sights = &mut runs.last_mut().unwrap().1;
             match parts.get(5) {
                 Some(text) => sights.last_mut().unwrap().lines.push(Line { text: (*text).into(), area }),
-                None => sights.push(Sight { area, lines: Vec::new() }),
+                None => sights.push(Sight::new(area, Vec::new())),
             }
         }
         runs

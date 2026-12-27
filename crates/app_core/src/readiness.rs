@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cosmus_platform_bridge::{BridgeError, Permission};
+use cosmus_platform_bridge::{BridgeError, Clarity, Permission};
 use tokio::task::spawn_blocking;
 
 use crate::{AppService, Part};
@@ -21,6 +21,8 @@ pub enum Reader {
     Unchecked,
     Checking,
     Works,
+    /// Hanya pengenal cadangannya yang bekerja, dan itu hanya dipakai untuk membaca.
+    ReadsOnly,
     Broken,
 }
 
@@ -47,13 +49,10 @@ impl ReaderCheck {
         self.reader != Reader::Works && self.not_before.is_none_or(|at| Instant::now() >= at)
     }
 
-    fn failed(&mut self) {
+    /// Diperiksa lagi nanti, dengan jeda yang makin panjang.
+    fn fell_to(&mut self, reader: Reader) {
         let wait = RETRY.saturating_mul(1 << self.failures.min(5)).min(LONGEST_RETRY);
-        *self = Self {
-            reader: Reader::Broken,
-            failures: self.failures + 1,
-            not_before: Some(Instant::now() + wait),
-        };
+        *self = Self { reader, failures: self.failures + 1, not_before: Some(Instant::now() + wait) };
     }
 }
 
@@ -71,7 +70,7 @@ impl AppService {
     /// Memeriksa pengenalnya lagi sekarang, tanpa menunggu jeda percobaan berikutnya.
     pub fn check_reader_again(&self) {
         self.with_reader(|check| {
-            if check.reader == Reader::Broken {
+            if matches!(check.reader, Reader::Broken | Reader::ReadsOnly) {
                 *check = ReaderCheck::default();
             }
         });
@@ -87,24 +86,34 @@ impl AppService {
         if !self.with_reader(|check| check.is_due()) {
             return;
         }
-        self.with_reader(|check| check.reader = Reader::Checking);
+        // Selama membaca masih bisa, pemeriksaan ulangnya tidak perlu terlihat.
+        self.with_reader(|check| {
+            if check.reader != Reader::ReadsOnly {
+                check.reader = Reader::Checking;
+            }
+        });
         on_change();
         let desktop = self.desktop.clone();
-        let works = matches!(spawn_blocking(move || desktop.check_reader()).await, Ok(Ok(())));
-        self.with_reader(|check| {
-            if works {
+        let found = spawn_blocking(move || desktop.check_reader()).await;
+        self.with_reader(|check| match found {
+            Ok(Ok(Clarity::Full)) => {
                 *check = ReaderCheck { reader: Reader::Works, ..ReaderCheck::default() };
-            } else {
-                check.failed();
             }
+            Ok(Ok(Clarity::ReadingOnly)) => check.fell_to(Reader::ReadsOnly),
+            _ => check.fell_to(Reader::Broken),
         });
         on_change();
     }
 
     /// Kegagalan pada layar yang sebenarnya mengalahkan hasil pemeriksaan sebelumnya.
     pub(crate) fn note_unreadable(&self, error: BridgeError) {
+        // Yang sudah diketahui rusak tidak menunda pemeriksaan berikutnya.
         if error == BridgeError::Unreadable {
-            self.with_reader(ReaderCheck::failed);
+            self.with_reader(|check| {
+                if !matches!(check.reader, Reader::Broken | Reader::ReadsOnly) {
+                    check.fell_to(Reader::Broken);
+                }
+            });
         }
     }
 

@@ -84,6 +84,8 @@ cosmus_domain::keyed! {
         NeedsControls = "needs_controls",
         NeedsScreen = "needs_screen",
         NoTalks = "no_talks",
+        /// Pengenal tulisan milik OS-nya sendiri tidak bekerja.
+        NoReader = "no_reader",
         /// Komputernya sendiri terkunci atau tidur. COSMUS yang terkunci adalah [`Why::Locked`].
         Asleep = "asleep",
         NoResult = "no_result",
@@ -506,5 +508,6 @@ pub(crate) const fn refusal(why: Why) -> &'static str {
              pengirimannya ke cloud dengan /work."
         }
         Why::NoTalks => "Daftar percakapannya tidak terbaca.",
+        Why::NoReader => "Pembaca layar di komputer sedang tidak bekerja.",
     }
 }

@@ -6,8 +6,8 @@ use std::ops::Range;
 use cosmus_approval::{Action, App, ApprovedStep, Control, Mark, SeenApp, SeenElement};
 
 use crate::{
-    Agenda, AgendaAccess, AgendaItem, AgendaKind, BridgeError, Desktop, FoundApp, OsSession, Outcome,
-    Permission,
+    Agenda, AgendaAccess, AgendaItem, AgendaKind, BridgeError, Clarity, Desktop, FoundApp, OsSession,
+    Outcome, Permission,
 };
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -30,7 +30,7 @@ impl Desktop for Nothing {
         Permission::Missing
     }
 
-    fn check_reader(&self) -> Result<(), BridgeError> {
+    fn check_reader(&self) -> Result<Clarity, BridgeError> {
         Err(BridgeError::Unsupported)
     }
 

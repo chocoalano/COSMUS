@@ -205,7 +205,15 @@ fn ready_means_the_reader_was_proven(cx: &mut TestAppContext) {
     window.wait_for("tidak lolos pemeriksaan");
     window.assert_hidden("Otomasi siap");
 
+    // Dengan pengenal cadangan, membaca tetap bisa. Itu tidak disebut siap sepenuhnya.
     screen.screen().is_unreadable = false;
+    screen.screen().is_rough = true;
+    window.click("periksa-pembaca");
+    window.wait_for("Siap membaca saja");
+    window.wait_for("Kosongkan ruangnya, lalu buka ulang COSMUS.");
+    window.assert_hidden("Otomasi siap");
+
+    screen.screen().is_rough = false;
     window.click("periksa-pembaca");
     window.wait_for("Otomasi siap");
     window.assert_hidden("tidak lolos pemeriksaan");

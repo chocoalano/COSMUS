@@ -15,7 +15,8 @@ fn the_system_reads_a_clear_sample() {
         last = NativeDesktop::default().check_reader();
     }
     println!("pengenal tulisan: {last:?} sesudah {} ms", started.elapsed().as_millis());
-    assert_eq!(last, Ok(()));
+    // Pengenal yang teliti bisa gagal disiapkan di disk yang penuh. Membaca harus tetap bisa.
+    assert!(last.is_ok(), "{last:?}");
     let started = Instant::now();
     NativeDesktop::default().check_reader().unwrap();
     println!("pembacaan berikutnya: {} ms", started.elapsed().as_millis());

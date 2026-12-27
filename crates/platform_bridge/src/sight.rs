@@ -18,7 +18,8 @@ const ABOVE: f64 = 260.;
 const UNDER: f64 = 60.;
 const ASIDE: f64 = 280.;
 
-/// Daftar percakapan mulai di sepertiga kiri jendelanya, dan isinya sesudah itu.
+/// Daftar percakapan mulai di sepertiga kiri jendelanya. Ujung kanannya mengikuti kolom waktunya, atau sepertiga ini bila
+/// kolom itu tidak terlihat.
 const LIST: f64 = 1. / 3.;
 /// Judul percakapan yang terbuka paling jauh dari tepi atas jendelanya.
 const HEADING: f64 = 76.;
@@ -106,6 +107,8 @@ pub struct Line {
 pub struct Sight {
     pub area: Area,
     pub lines: Vec<Line>,
+    /// Ujung kanan daftar di sebelah kiri. Yang mulai sesudah ini adalah isi yang sedang terbuka.
+    list_end: f64,
 }
 
 /// Dari atas ke bawah. Yang sebaris diurutkan dari kiri.
@@ -123,7 +126,12 @@ pub fn in_reading_order(lines: &mut [Line]) {
 impl Sight {
     pub fn new(area: Area, mut lines: Vec<Line>) -> Self {
         in_reading_order(&mut lines);
-        Self { area, lines }
+        let list_end = area.x + area.width * LIST;
+        let mut sight = Self { area, lines, list_end };
+        if let Some((_, edge)) = sight.timed() {
+            sight.list_end = edge + EDGE;
+        }
+        sight
     }
 
     pub fn text(&self) -> String {
@@ -173,14 +181,27 @@ impl Sight {
     /// Hanya yang ada di bawah dan di sebelah kanan judul itu, tanpa daftarnya.
     pub fn under_heading(&self, name: &str) -> Option<Self> {
         let heading = self.heading(name)?.area;
-        let is_under = |line: &&Line| line.area.x >= heading.x - PICTURE && line.area.y > heading.bottom();
-        Some(Self { area: self.area, lines: self.lines.iter().filter(is_under).cloned().collect() })
+        let from = (heading.x - PICTURE).max(self.list_end);
+        let is_under = |line: &&Line| line.area.x >= from && line.area.y > heading.bottom();
+        Some(Self { lines: self.lines.iter().filter(is_under).cloned().collect(), ..*self })
     }
 
-    /// Baris daftar yang di ujung kanannya ada waktu. Cuplikan pesan di bawah nama tidak punya waktu sendiri, dan waktu
-    /// di sebelah kanan daftarnya milik pesan yang sedang terbuka.
+    /// Nama di daftarnya. Cuplikan pesan di bawah nama tidak punya waktu sendiri, dan waktu di sebelah kanan daftarnya
+    /// milik pesan yang sedang terbuka.
     fn talks(&self) -> Vec<&Line> {
-        let timed = |line: &Line| {
+        let is_name = |line: &&Line| {
+            is_readable(&line.text, LABEL_CHARS)
+                && !plain(&line.text).is_empty()
+                && !is_prohibited(&line.text)
+                && self.listed(&line.text).len() == 1
+        };
+        self.timed().map(|(rows, _)| rows.into_iter().filter(is_name).collect()).unwrap_or_default()
+    }
+
+    /// Baris daftar yang di ujung kanannya ada waktu, dan ujung kanan kolom waktu itu. Kosong bila tidak cukup banyak
+    /// untuk disebut daftar.
+    fn timed(&self) -> Option<(Vec<&Line>, f64)> {
+        let time_of = |line: &Line| {
             let right = |other: &&Line| other.area.is_beside(line.area) && other.area.x >= line.area.right();
             let next =
                 self.lines.iter().filter(right).min_by(|one, other| one.area.x.total_cmp(&other.area.x));
@@ -189,25 +210,16 @@ impl Sight {
         let rows: Vec<_> = self
             .list()
             .filter(|line| !is_moment(&line.text))
-            .filter_map(|line| Some((line, timed(line)?)))
+            .filter_map(|line| Some((line, time_of(line)?)))
             .collect();
-        let Some(edge) = rows.iter().map(|(_, edge)| *edge).min_by(f64::total_cmp) else { return Vec::new() };
-        let is_name = |line: &Line| {
-            is_readable(&line.text, LABEL_CHARS)
-                && !plain(&line.text).is_empty()
-                && !is_prohibited(&line.text)
-                && self.listed(&line.text).len() == 1
-        };
-        let names: Vec<_> =
+        let edge = rows.iter().map(|(_, edge)| *edge).min_by(f64::total_cmp)?;
+        let rows: Vec<_> =
             rows.into_iter().filter(|(_, at)| at - edge <= EDGE).map(|(line, _)| line).collect();
-        if names.len() < LEAST_TALKS {
-            return Vec::new();
-        }
-        names.into_iter().filter(|line| is_name(line)).collect()
+        (rows.len() >= LEAST_TALKS).then_some((rows, edge))
     }
 
     fn is_in_list(&self, line: &Line) -> bool {
-        line.area.x < self.area.x + self.area.width * LIST
+        line.area.x < self.list_end
     }
 
     /// Berapa kali tanda ini terlihat. Tandanya harus menjadi satu baris utuh.
@@ -361,6 +373,14 @@ fn is_moment(text: &str) -> bool {
     if DAYS.contains(&text.as_str()) {
         return true;
     }
+    // Pengenal cepat membaca "24/12/26" sebagai "24112126".
+    let is_slashed = |digits: &[u8]| {
+        let [d, _, b'1', m, n, b'1', _, _] = digits else { return false };
+        digits.iter().all(u8::is_ascii_digit) && *d <= b'3' && (*m == b'0' || *m == b'1' && *n <= b'2')
+    };
+    if is_slashed(text.as_bytes()) {
+        return true;
+    }
     let time = text.trim_end_matches("am").trim_end_matches("pm").trim();
     let parts: Vec<_> = time.split(['.', ':', '/', '-']).collect();
     (2..=3).contains(&parts.len())
@@ -477,10 +497,22 @@ mod tests {
 
     #[test]
     fn only_whole_times_and_days_mark_a_talk() {
-        for text in ["10.32", "9:05 PM", "24/12/2026", "24.12.26", "Kemarin", "SENIN"] {
+        for text in ["10.32", "9:05 PM", "24/12/2026", "24.12.26", "Kemarin", "SENIN", "24112126"] {
             assert!(is_moment(text), "{text}");
         }
-        for text in ["3", "10.32 siap", "Rp 10.000", "besok", "", ".", "12:", "10000.2"] {
+        for text in [
+            "3",
+            "10.32 siap",
+            "Rp 10.000",
+            "besok",
+            "",
+            ".",
+            "12:",
+            "10000.2",
+            "24192126",
+            "99112126",
+            "2411212",
+        ] {
             assert!(!is_moment(text), "{text}");
         }
     }
@@ -497,6 +529,44 @@ mod tests {
         assert_eq!(sight.find("Simpan").len(), 1);
         assert_eq!(sight.find("Kirim").len(), 2);
         assert_eq!(sight.find("Kirim n").len(), 0);
+    }
+
+    /// Lebar daftar WhatsApp bisa digeser orangnya, jadi sepertiga jendela bukan batas yang bisa dipercaya.
+    #[test]
+    fn the_list_ends_where_its_times_end() {
+        for width in [290., 400., 520.] {
+            let area = Area { x: 0., y: 34., width: 1_200., height: 800. };
+            let at = |text: &str, x: f64, y: f64, width: f64| Line {
+                text: text.into(),
+                area: Area { x, y: 34. + y, width, height: 14. },
+            };
+            let row = |name: &str, time: &str, y: f64| {
+                [
+                    at(name, 140., y, 90.),
+                    at(time, width - 14. - 32., y, 32.),
+                    at("Budi: siap", 140., y + 18., 70.),
+                ]
+            };
+            let rows =
+                [("Tim Gudang", "10.32", 90.), ("Tim Toko", "09.15", 160.), ("Warga RT 05", "Kemarin", 230.)];
+            let list = rows.into_iter().flat_map(|(name, time, y)| row(name, time, y));
+            let open = [
+                at("Tim Toko", width + 40., 30., 60.),
+                at("Barang sudah datang", width + 30., 160., 120.),
+                at("10.30", width + 160., 161., 26.),
+                at("Siap diantar", width + 30., 232., 80.),
+                at("10.31", width + 160., 233., 26.),
+            ];
+            let sight = Sight::new(area, list.chain(open).collect());
+            let names: Vec<_> = sight.talks().iter().map(|line| line.text.clone()).collect();
+            assert_eq!(names, ["Tim Gudang", "Tim Toko", "Warga RT 05"], "{width}");
+            assert!(sight.heading("Tim Toko").is_some(), "{width}: judulnya bukan bagian dari daftarnya");
+            assert_eq!(
+                sight.under_heading("Tim Toko").unwrap().text(),
+                "Barang sudah datang\n10.30\nSiap diantar\n10.31",
+                "{width}: waktu di daftarnya bukan isi percakapan"
+            );
+        }
     }
 
     /// Nama yang sama di daftar, di judul, dan di dalam pesan adalah tiga hal yang berbeda.

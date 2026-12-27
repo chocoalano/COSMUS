@@ -768,13 +768,21 @@ impl Shell {
 
     /// Langkah lewat layar baru bisa diandalkan setelah pengenal tulisannya lolos pemeriksaan.
     fn reader_panel(&self, reader: Reader, cx: &mut Context<Self>) -> Div {
-        let is_broken = reader == Reader::Broken;
-        let text = if is_broken {
-            "Pembaca layar milik macOS tidak lolos pemeriksaan, jadi langkah lewat layar belum bisa dipakai. COSMUS \
-             mencobanya lagi sendiri. Bila tetap begini, mulai ulang Mac ini."
-        } else {
-            "COSMUS sedang memeriksa pembaca layar milik macOS. Yang pertama bisa memakan waktu beberapa menit. Langkah \
-             yang tidak lewat layar sudah bisa dipakai."
+        let is_broken = matches!(reader, Reader::Broken | Reader::ReadsOnly);
+        let text = match reader {
+            Reader::ReadsOnly => {
+                "Agen tetap bisa membaca aplikasi, dengan pembaca layar cadangan yang kurang teliti. Menekan dan \
+                 mengetik lewat layar menunggu pembaca utama milik macOS. Biasanya ini terjadi karena ruang disk hampir \
+                 penuh. Kosongkan ruangnya, lalu buka ulang COSMUS."
+            }
+            Reader::Broken => {
+                "Pembaca layar milik macOS tidak lolos pemeriksaan, jadi langkah lewat layar belum bisa dipakai. COSMUS \
+                 mencobanya lagi sendiri. Bila tetap begini, kosongkan ruang disk, lalu buka ulang COSMUS."
+            }
+            _ => {
+                "COSMUS sedang memeriksa pembaca layar milik macOS. Yang pertama bisa memakan waktu beberapa menit. \
+                 Langkah yang tidak lewat layar sudah bisa dipakai."
+            }
         };
         let again = button(
             "periksa-pembaca",

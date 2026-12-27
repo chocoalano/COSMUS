@@ -8,7 +8,7 @@ use cosmus_approval::{
 use objc2::rc::autoreleasepool;
 
 use crate::{
-    BridgeError, Desktop, FoundApp, OsSession, Outcome, Permission, macos, macos_apps as apps,
+    BridgeError, Clarity, Desktop, FoundApp, OsSession, Outcome, Permission, macos, macos_apps as apps,
     macos_ax::{self, Screen},
     macos_screen::{self, Eye, Reach},
 };
@@ -121,7 +121,7 @@ impl Desktop for NativeDesktop {
         if self.own.is_some() { Permission::Granted } else { crate::macos_hand::permission() }
     }
 
-    fn check_reader(&self) -> Result<(), BridgeError> {
+    fn check_reader(&self) -> Result<Clarity, BridgeError> {
         autoreleasepool(|_| macos_screen::check_reader())
     }
 

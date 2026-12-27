@@ -416,6 +416,10 @@ const fn missing(why: Why) -> Option<(&'static str, &'static str)> {
         Why::NoTalks => {
             ("daftar percakapannya tidak terbaca", "Tampilkan daftar percakapannya di jendela aplikasinya.")
         }
+        Why::NoReader => (
+            "pembaca layar milik sistem di komputer sedang tidak bekerja",
+            "COSMUS mencobanya lagi sendiri. Bila dalam sepuluh menit belum ada kabar, kosongkan ruang disk komputernya, lalu buka ulang COSMUS.",
+        ),
         Why::Locked => (
             "COSMUS di komputer terkunci",
             "Buka kuncinya. Supaya lain kali tetap dikerjakan selagi terkunci, nyalakan Langsung baca di izin aplikasinya.",
@@ -467,6 +471,10 @@ pub fn task(facts: &TaskFacts, event: TaskEvent, code: Option<&str>) -> String {
                 Some((cause, remedy)) => format!(
                     "Menyimpan {name}, karena {cause}.\n\n{remedy} Sesudah itu saya lanjutkan sendiri, jadi tidak \
                      perlu dikirim ulang."
+                ),
+                None if why == Why::Failed => format!(
+                    "Bahan untuk {name} belum bisa disiapkan. COSMUS mencobanya lagi sendiri. Sebabnya dicatat di \
+                     komputer: Pengaturan, bagian Catatan kerja.\n\nKirim /work {reference} untuk mencobanya sekarang."
                 ),
                 None => format!(
                     "Bahan untuk {name} belum ada. {}\n\nKirim /work {reference} untuk mencoba lagi.",

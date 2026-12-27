@@ -60,6 +60,7 @@ pub const EVENTS: &[&str] = &[
     "part.crashed",
     "run.started",
     "run.ended",
+    "order.failed",
     "run.unsaved",
     "step.unsaved",
     "copy.made",

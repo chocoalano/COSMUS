@@ -99,6 +99,14 @@ pub enum BridgeError {
     Withdrawn,
 }
 
+/// Yang bisa dilakukan dengan pengenal tulisan yang sekarang bekerja.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clarity {
+    Full,
+    /// Hanya pengenal cadangannya yang bekerja. Cukup untuk membaca, tidak cukup teliti untuk menentukan yang ditekan.
+    ReadingOnly,
+}
+
 /// Aplikasi yang sedang berjalan dan identitasnya bisa diverifikasi.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoundApp {
@@ -142,7 +150,7 @@ pub trait Desktop: Send + Sync {
 
     /// Membaca satu gambar bawaan untuk membuktikan bahwa pengenal tulisan milik OS bekerja. Tidak melihat layar, jadi
     /// tidak perlu izin. Pembacaan pertama setelah COSMUS dipasang bisa memakan waktu beberapa menit.
-    fn check_reader(&self) -> Result<(), BridgeError>;
+    fn check_reader(&self) -> Result<Clarity, BridgeError>;
 
     fn session(&self) -> OsSession;
 

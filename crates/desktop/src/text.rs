@@ -987,6 +987,7 @@ pub const fn automation(is_stopped: bool, readiness: Readiness) -> &'static str 
         Readiness { controls: false, .. } | Readiness { input: false, .. } => "Izin otomasi kurang",
         Readiness { screen: false, .. } => "Siap tanpa layar",
         Readiness { reader: Reader::Works, .. } => "Otomasi siap",
+        Readiness { reader: Reader::ReadsOnly, .. } => "Siap membaca saja",
         Readiness { reader: Reader::Broken, .. } => "Pembaca layar gagal",
         Readiness { reader: Reader::Unchecked | Reader::Checking, .. } => "Menyiapkan otomasi",
     }
@@ -1021,6 +1022,7 @@ pub fn event_name(name: &str) -> &str {
         "part.crashed" => "Bagian yang gagal dan dimulai lagi",
         "run.started" => "Pengerjaan dimulai",
         "run.ended" => "Pengerjaan berakhir",
+        "order.failed" => "Perintah dari Telegram belum bisa disiapkan",
         "run.unsaved" => "Jawaban belum bisa disimpan",
         "step.unsaved" => "Hasil sebuah langkah belum bisa dicatat",
         "copy.made" => "Membuat salinan harian",

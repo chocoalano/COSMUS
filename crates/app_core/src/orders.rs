@@ -77,7 +77,7 @@ impl Held {
         let wait = match why {
             Why::Locked | Why::Stopped | Why::Asleep | Why::NeedsControls | Why::NeedsScreen => CHEAP_WAIT_MS,
             Why::AppNotReady if order.lack.is_some() => CHEAP_WAIT_MS,
-            Why::AppNotOpen | Why::AppChanged | Why::NoTalks => grown.min(OPENED_WAIT_MS),
+            Why::AppNotOpen | Why::AppChanged | Why::NoTalks | Why::NoReader => grown.min(OPENED_WAIT_MS),
             _ => grown.min(LONGEST_WAIT_MS),
         };
         Self { why, tries, again_at_ms: now_ms + wait, unmet: Unmet::of(order, why) }
@@ -137,9 +137,11 @@ impl AppService {
         let Some(order) = order else { return has_gone };
         let prepared = self.prepare(&order).await;
         self.for_team(|served, open| {
-            let settled = served.settle(&open.workspace, &order, prepared);
-            // Yang gagal ditulis dicoba lagi tanpa kabar.
-            if let Some(why) = settled.unwrap_or(Some(Why::Failed)) {
+            let settled = served.settle(&open.workspace, &order, prepared).unwrap_or_else(|error| {
+                // Kabarnya sendiri belum tentu bisa ditulis, jadi sebabnya hanya masuk catatan kerja.
+                Some(self.unread(&error.into()))
+            });
+            if let Some(why) = settled {
                 let held = Held::after(open.line.held.get(&order.task_id), &order, why, served.by.now_ms);
                 open.line.held.insert(order.task_id.clone(), held);
             } else {
@@ -171,7 +173,7 @@ impl AppService {
             .change_with(Need::Away, Ability::Automate, "target.inspect", |workspace, _| {
                 grant_of(workspace, &target_id)
             })
-            .map_err(|error| why_unread(&error))?;
+            .map_err(|error| self.unread(&error))?;
         // Izinnya disebut lebih dulu, karena tanpa itu membuka kunci atau mengizinkan otomasi tidak ada gunanya.
         if !grant.is_enabled {
             return Err(Why::AppNotReady);
@@ -198,7 +200,16 @@ impl AppService {
         self.reading_workflow(&errand, &key, need)
             .await
             .map(Prepared::Workflow)
-            .map_err(|error| why_unread(&error))
+            .map_err(|error| self.unread(&error))
+    }
+
+    /// Sebabnya untuk orangnya. Yang tidak punya kalimat sendiri dicatat dengan kodenya, supaya tetap bisa dicari.
+    fn unread(&self, error: &AppError) -> Why {
+        let why = why_unread(error);
+        if why == Why::Failed {
+            self.journal.failure(self.now_ms(), "order.failed", error.code());
+        }
+        why
     }
 
     /// Menjalankan pembacaan yang diperintahkan dari chat, untuk aplikasi yang boleh langsung dibaca. `true` bila ada
@@ -274,6 +285,8 @@ fn why_unread(error: &AppError) -> Why {
             Denied::TargetMissing | Denied::TargetAmbiguous => Why::AppNotOpen,
             Denied::TargetChanged => Why::AppChanged,
             Denied::TargetDisabled => Why::AppNotReady,
+            Denied::ScreenUnreadable => Why::NoReader,
+            Denied::Stopped => Why::Stopped,
             // Mengizinkannya lagi tidak menolong, jadi orangnya tidak disuruh melakukan itu.
             _ => Why::Failed,
         },

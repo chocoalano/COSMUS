@@ -4,7 +4,10 @@
 
 use std::{
     ptr::NonNull,
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -30,7 +33,7 @@ use objc2_screen_capture_kit::{
 use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRequestTextRecognitionLevel};
 
 use crate::{
-    BridgeError, Outcome, Permission, macos,
+    BridgeError, Clarity, Outcome, Permission, macos,
     macos_ax::{Field, Screen, Under, comes_true, comes_true_within},
     macos_hand::{self as hand, Hand},
     pages::Pages,
@@ -66,7 +69,35 @@ const WINDOWS: usize = 8;
 /// Yang lebih kecil dari ini hanya hiasan, bukan jendela isi.
 const SMALLEST: f64 = 40.;
 
-/// Jangkauan adapter ini.
+/// Pengenal tulisan macOS. Yang teliti memakai model yang disiapkan macOS di folder cache. Bila disknya hampir penuh,
+/// macOS membuang isi folder itu, dan sejak itu pengenalnya gagal di setiap layar sampai aplikasinya ditutup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reader {
+    Careful,
+    /// Tidak memakai model itu, jadi selalu siap. Tanda dan emoji lebih sering salah terbaca.
+    Quick,
+}
+
+const READERS: [Reader; 2] = [Reader::Careful, Reader::Quick];
+/// Yang terakhir berhasil, supaya yang gagal tidak dicoba lagi di setiap layar.
+static WORKING: AtomicUsize = AtomicUsize::new(0);
+
+/// Untuk apa sebuah layar dibaca. Titik yang ditekan atau diketik hanya ditentukan oleh pengenal yang teliti.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Use {
+    Reading,
+    Acting,
+}
+
+impl Use {
+    fn read<T>(self, read: impl Fn(Reader) -> Result<T, BridgeError>) -> Result<T, BridgeError> {
+        match self {
+            Self::Reading => with_reader(&WORKING, read),
+            Self::Acting => read(Reader::Careful),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reach {
     Apps,
@@ -84,15 +115,20 @@ pub fn request_permission() {
 }
 
 /// Membuktikan pengenalnya dengan gambar bawaan. Layar tidak dilihat.
-pub fn check_reader() -> Result<(), BridgeError> {
-    let sample = macos::sample_text().ok_or(BridgeError::Unreadable)?;
+pub fn check_reader() -> Result<Clarity, BridgeError> {
+    let sample = Shot(macos::sample_text().ok_or(BridgeError::Unreadable)?);
     let whole = Area { x: 0., y: 0., width: 1., height: 1. };
-    let lines = read(Shot(sample), whole)?;
-    if lines.iter().any(|line| line.text.contains(macos::SAMPLE)) {
-        Ok(())
-    } else {
-        Err(BridgeError::Unreadable)
-    }
+    // Yang teliti selalu ditanya lebih dulu, supaya dipakai lagi begitu pulih.
+    let working = AtomicUsize::new(0);
+    let clarity = with_reader(&working, |reader| {
+        let lines = recognise(&sample, whole, reader)?;
+        if !lines.iter().any(|line| line.text.contains(macos::SAMPLE)) {
+            return Err(BridgeError::Unreadable);
+        }
+        Ok(if reader == Reader::Careful { Clarity::Full } else { Clarity::ReadingOnly })
+    })?;
+    WORKING.store(working.into_inner(), Ordering::Relaxed);
+    Ok(clarity)
 }
 
 /// Gambar satu jendela. Tidak bisa disalin atau dicetak, dan habis saat dibaca.
@@ -153,17 +189,17 @@ impl Eye {
         if windows.is_empty() { Ok(window) } else { Err(BridgeError::Ambiguous) }
     }
 
-    fn look(&self, window: &Window) -> Result<Sight, BridgeError> {
+    fn look(&self, window: &Window, usage: Use) -> Result<Sight, BridgeError> {
         // Objek sementara milik OS ikut dilepas di sini, jadi gambarnya sudah tidak ada saat tulisannya dipakai.
-        autoreleasepool(|_| Ok(Sight::new(window.area, read(shoot(window)?, window.area)?)))
+        autoreleasepool(|_| Ok(Sight::new(window.area, read(shoot(window)?, window.area, usage)?)))
     }
 
     /// Layar yang baru saja dibaca, dan kapan pembacaannya dimulai. Belum ada efek apa pun, jadi gambar yang sesekali
     /// tidak diberikan OS boleh diminta lagi.
-    fn look_now(&self, title: Option<&str>) -> Result<(Window, Sight, Instant), BridgeError> {
+    fn look_now(&self, title: Option<&str>, usage: Use) -> Result<(Window, Sight, Instant), BridgeError> {
         for _ in 0..TRIES {
             let since = Instant::now();
-            let look = self.only(title).and_then(|window| Ok((self.look(&window)?, window)));
+            let look = self.only(title).and_then(|window| Ok((self.look(&window, usage)?, window)));
             match look {
                 Ok((sight, window)) if since.elapsed() < FRESH => return Ok((window, sight, since)),
                 Ok(_) | Err(BridgeError::TargetUnavailable) => {}
@@ -176,7 +212,11 @@ impl Eye {
     /// Berapa kali `sign` terlihat di tiap jendelanya.
     fn signs(&self, sign: &str) -> Result<Vec<(u32, usize)>, BridgeError> {
         let windows = self.windows(None)?;
-        windows.iter().take(WINDOWS).map(|window| Ok((window.id, self.look(window)?.signs(sign)))).collect()
+        windows
+            .iter()
+            .take(WINDOWS)
+            .map(|window| Ok((window.id, self.look(window, Use::Acting)?.signs(sign))))
+            .collect()
     }
 
     /// Tandanya baru muncul sesudah klik di jendela `clicked`. Yang sudah ada sebelumnya tidak membuktikan apa pun, dan
@@ -200,7 +240,7 @@ impl Eye {
 
     fn sights(&self) -> Result<Vec<(String, Sight)>, BridgeError> {
         let windows = self.windows(None)?.into_iter().take(WINDOWS);
-        windows.map(|window| Ok((window.title.clone(), self.look(&window)?))).collect()
+        windows.map(|window| Ok((window.title.clone(), self.look(&window, Use::Reading)?))).collect()
     }
 
     pub fn see(&self, action: &Action) -> Result<SeenElement, BridgeError> {
@@ -234,7 +274,7 @@ impl Eye {
         };
         let windows = self.windows(mark.window.as_deref())?;
         let [window] = &windows[..] else { return Ok(nothing(windows.len())) };
-        let sight = self.look(window)?;
+        let sight = self.look(window, Use::Acting)?;
         let found = sight.find(&mark.text);
         let Some(line) = found.first() else { return Ok(nothing(0)) };
         let spot = Some(spot_of(window, &sight, line));
@@ -277,7 +317,7 @@ impl Eye {
         let (mark, place, expect) = match action {
             Action::ScreenRead { window } => {
                 before()?;
-                let text = self.look_now(window.as_deref())?.1.text();
+                let text = self.look_now(window.as_deref(), Use::Reading)?.1.text();
                 // Satu karakter lebih, supaya penyimpan tahu teksnya terpotong.
                 return Ok(Outcome::Read(text.chars().take(READ_CHARS + 1).collect()));
             }
@@ -300,7 +340,7 @@ impl Eye {
         let _ = screen.focus(title, FOCUS, &|| Ok(()));
         let had = expect.map(|sign| self.signs(sign)).transpose()?.unwrap_or_default();
 
-        let (window, sight, since) = self.look_now(title)?;
+        let (window, sight, since) = self.look_now(title, Use::Acting)?;
         let line = only_line(&sight, mark)?;
         if spot.is_some_and(|spot| !spot.is_same_place(spot_of(&window, &sight, line))) {
             return Err(BridgeError::Moved);
@@ -406,7 +446,7 @@ impl Eye {
         before()?;
         // Bila gagal, jendelanya mungkin masih tertutup, dan itu ditolak sebelum geseran pertama.
         let _ = screen.focus(title, FOCUS, &|| Ok(()));
-        let (window, first, _) = self.look_now(title)?;
+        let (window, first, _) = self.look_now(title, Use::Reading)?;
         let at = middle_of(window.area, pane);
         if spot.is_some_and(|spot| !spot.is_same_place(spot_at(&window, at))) {
             return Err(BridgeError::Moved);
@@ -417,7 +457,7 @@ impl Eye {
 
 impl Visit<'_> {
     fn look(&self) -> Result<(Sight, Instant), BridgeError> {
-        let (now, sight, since) = self.eye.look_now(self.title)?;
+        let (now, sight, since) = self.eye.look_now(self.title, Use::Reading)?;
         let is_same = (now.id, now.area) == (self.window.id, self.window.area);
         if is_same { Ok((sight, since)) } else { Err(BridgeError::Moved) }
     }
@@ -724,14 +764,45 @@ fn shoot(window: &Window) -> Result<Shot, BridgeError> {
     answer.recv_timeout(REPLY).ok().flatten().ok_or(BridgeError::TargetUnavailable)
 }
 
+/// Mencoba tiap pengenal, mulai dari yang terakhir berhasil. Bila tidak ada yang berhasil, semuanya dicoba lagi nanti.
+fn with_reader<T>(
+    working: &AtomicUsize,
+    read: impl Fn(Reader) -> Result<T, BridgeError>,
+) -> Result<T, BridgeError> {
+    let from = working.load(Ordering::Relaxed);
+    for step in 0..READERS.len() {
+        let at = (from + step) % READERS.len();
+        if let Ok(found) = read(READERS[at]) {
+            working.store(at, Ordering::Relaxed);
+            return Ok(found);
+        }
+    }
+    Err(BridgeError::Unreadable)
+}
+
 /// Membaca dan menghabiskan gambarnya. Pengenalnya bagian dari macOS dan bekerja tanpa jaringan.
-fn read(shot: Shot, window: Area) -> Result<Vec<Line>, BridgeError> {
+fn read(shot: Shot, window: Area, usage: Use) -> Result<Vec<Line>, BridgeError> {
+    let lines = usage.read(|reader| recognise(&shot, window, reader));
+    drop(shot);
+    lines
+}
+
+fn recognise(shot: &Shot, window: Area, reader: Reader) -> Result<Vec<Line>, BridgeError> {
     let request = VNRecognizeTextRequest::new();
-    request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
     // Yang dibaca harus yang tertulis, bukan kata terdekat di kamus.
     request.setUsesLanguageCorrection(false);
-    let languages = [ns_string!("id-ID"), ns_string!("en-US")];
-    request.setRecognitionLanguages(&NSArray::from_slice(&languages));
+    match reader {
+        Reader::Careful => {
+            request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
+            let languages = [ns_string!("id-ID"), ns_string!("en-US")];
+            request.setRecognitionLanguages(&NSArray::from_slice(&languages));
+        }
+        Reader::Quick => {
+            request.setRecognitionLevel(VNRequestTextRecognitionLevel::Fast);
+            // Belum mengenal bahasa Indonesia. Hurufnya sama.
+            request.setRecognitionLanguages(&NSArray::from_slice(&[ns_string!("en-US")]));
+        }
+    }
     // SAFETY: tanpa pilihan tambahan, jadi tidak ada isi kamus yang tipenya bisa salah.
     let handler = unsafe {
         VNImageRequestHandler::initWithCGImage_options(
@@ -761,7 +832,44 @@ fn read(shot: Shot, window: Area) -> Result<Vec<Line>, BridgeError> {
 
 #[cfg(test)]
 mod tests {
-    use super::unheaded;
+    use std::cell::RefCell;
+
+    use super::*;
+
+    /// 27 Desember 2026: pengenal yang teliti gagal di setiap layar WhatsApp, sedangkan yang cepat membaca semuanya.
+    #[test]
+    fn a_reader_that_fails_is_replaced_and_not_asked_again() {
+        let working = AtomicUsize::new(0);
+        let asked = RefCell::new(Vec::new());
+        let ask = |broken: &[Reader]| {
+            asked.take();
+            let found = with_reader(&working, |reader| {
+                asked.borrow_mut().push(reader);
+                if broken.contains(&reader) { Err(BridgeError::Unreadable) } else { Ok(reader) }
+            });
+            (found, asked.take())
+        };
+        let (careful, quick) = (Reader::Careful, Reader::Quick);
+        assert_eq!(ask(&[]), (Ok(careful), vec![careful]));
+        assert_eq!(ask(&[careful]), (Ok(quick), vec![careful, quick]));
+        assert_eq!(ask(&[careful]), (Ok(quick), vec![quick]), "yang gagal tidak diulang di setiap layar");
+        assert_eq!(ask(&[careful, quick]), (Err(BridgeError::Unreadable), vec![quick, careful]));
+        assert_eq!(ask(&[quick]), (Ok(careful), vec![quick, careful]));
+    }
+
+    /// Label tombol yang salah terbaca bisa menyembunyikan kata yang terlarang, jadi menekan tidak pernah memakai yang
+    /// cepat.
+    #[test]
+    fn only_the_careful_reader_decides_where_to_act() {
+        let broken = |reader| if reader == Reader::Careful { Err(BridgeError::Unreadable) } else { Ok(()) };
+        assert_eq!(Use::Acting.read(broken), Err(BridgeError::Unreadable));
+        assert_eq!(Use::Reading.read(broken), Ok(()));
+        assert_eq!(
+            Use::Acting.read(broken),
+            Err(BridgeError::Unreadable),
+            "juga sesudah yang cepat terbukti"
+        );
+    }
 
     #[test]
     fn a_message_cannot_pose_as_the_start_of_another_talk() {
