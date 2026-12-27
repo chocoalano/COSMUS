@@ -106,3 +106,16 @@ fn a_letter_that_poses_as_another_is_spelled_out() {
         assert_eq!(spelled(honest), honest);
     }
 }
+
+/// WhatsApp di macOS menamai dirinya dengan karakter tak terlihat di depan. Nama yang menyamar tetap ditolak.
+#[test]
+fn hidden_marks_around_a_name_are_dropped_and_those_inside_are_refused() {
+    use cosmus_domain::{is_readable, trimmed};
+
+    assert_eq!(trimmed("\u{200E}WhatsApp"), "WhatsApp");
+    assert_eq!(trimmed(" \u{200F}\u{FEFF}Buku besar\u{200E} "), "Buku besar");
+    assert_eq!(trimmed("\u{202E}\u{200B}"), "");
+    let disguised = trimmed("Editor\u{202E}palsu");
+    assert_eq!(disguised, "Editor\u{202E}palsu");
+    assert!(!is_readable(disguised, 40));
+}

@@ -214,6 +214,10 @@ impl Room {
         self.desk.device.screen.effects().len()
     }
 
+    fn run(&self, sql: &str) {
+        self.desk.storage().connection().execute_batch(sql).unwrap();
+    }
+
     fn text(&self, sql: &str) -> String {
         self.desk.storage().connection().query_row(sql, [], |row| row.get(0)).unwrap()
     }
@@ -572,6 +576,92 @@ async fn a_known_talk_app_is_named_while_its_permission_is_missing() {
     let id = room.app().register_named("Editor kerja").await.unwrap().expect("yang terbuka didaftarkan");
     let target = room.desk.board().targets.iter().find(|target| target.id == id).cloned().unwrap();
     assert!(!target.is_enabled && !target.reads_on_request, "mendaftarkan belum mengizinkan apa pun");
+}
+
+/// Nama WhatsApp di macOS yang sebenarnya, dengan karakter tak terlihat di depannya.
+const WHATSAPP: &str = "\u{200E}WhatsApp";
+const TO_WHATSAPP: &str = "/task Mira coba buka aplikasi whatsapp dan periksa semua chat pada semua group";
+
+/// Keluhan 27 Desember 2026: "sudah saya izinkan namun alertnya tidak pernah hilang".
+#[tokio::test]
+async fn whatsapp_is_recognised_by_the_name_macos_really_gives_it() {
+    let room = Room::with_talks().await;
+    room.desk.device.screen.screen().editor_name = WHATSAPP.into();
+    room.say(TO_WHATSAPP);
+    room.told("belum diizinkan").await;
+    room.desk.until(|board| !board.telegram.unmet.is_empty()).await;
+    let id = room.app().register_named("WhatsApp").await.unwrap().expect("sedang terbuka");
+    // Kartunya langsung menunjuk aplikasi yang baru didaftarkan itu.
+    let board = room.desk.until(|board| board.telegram.unmet.iter().any(|u| u.target_id.is_some())).await;
+    assert_eq!(board.telegram.unmet[0].target_id.as_ref(), Some(&id));
+    assert_eq!(board.targets.iter().find(|target| target.id == id).unwrap().name, "WhatsApp");
+    room.allow(&id, 1, true).await;
+    room.told(REPORT).await;
+    room.desk.until(|board| board.telegram.unmet.is_empty()).await;
+}
+
+/// Yang terlanjur tersimpan dengan ID-nya sebagai nama mendapat namanya sendiri, tanpa diizinkan ulang.
+#[tokio::test]
+async fn an_app_that_was_saved_under_its_id_goes_on_without_another_press() {
+    let room = Room::with_talks().await;
+    let id = room.let_read().await;
+    room.desk.device.screen.screen().editor_name = WHATSAPP.into();
+    room.run("UPDATE automation_targets SET display_name = app_identity");
+    room.say(TO_WHATSAPP);
+    room.told(REPORT).await;
+    let board = room.desk.until(|board| board.telegram.unmet.is_empty()).await;
+    let target = board.targets.iter().find(|target| target.id == id).unwrap();
+    assert_eq!((target.name.as_str(), target.is_enabled, target.reads_on_request), ("WhatsApp", true, true));
+}
+
+/// Aplikasi lain yang berganti nama menjadi WhatsApp tidak mewarisi izin apa pun.
+#[tokio::test]
+async fn only_the_same_app_gets_its_name_back() {
+    let room = Room::with_talks().await;
+    room.let_read().await;
+    let other = "'com.contoh.lain'";
+    room.run(&format!(
+        "UPDATE automation_targets SET display_name = {other}, app_identity = {other}, \
+                       grant_version = grant_version + 1"
+    ));
+    room.desk.device.screen.screen().editor_name = WHATSAPP.into();
+    room.say(TO_WHATSAPP);
+    room.told("belum diizinkan").await;
+    room.nothing_new().await;
+    assert_eq!((room.effects(), room.prompts().len()), (0, 0));
+    assert_eq!(room.desk.board().targets[0].name, "com.contoh.lain");
+}
+
+/// Kartunya hilang bersama tugasnya, atau begitu chatnya tidak lagi mengelola tim.
+#[tokio::test]
+async fn the_card_goes_away_with_what_it_was_waiting_for() {
+    let room = Room::with_talks().await;
+    room.say(ORDER);
+    room.desk.until(|board| !board.telegram.unmet.is_empty()).await;
+    let task = room.task("rangkum", TaskStatus::Ready).await;
+    room.app().delete_task(&task.id, task.version, &[]).unwrap();
+    room.desk.until(|board| board.telegram.unmet.is_empty()).await;
+
+    room.say(ORDER);
+    room.desk.until(|board| !board.telegram.unmet.is_empty()).await;
+    room.app().forbid_chat_team(&room.chat()).unwrap();
+    room.desk.until(|board| board.telegram.unmet.is_empty()).await;
+}
+
+/// Aplikasi yang berkasnya baru diganti sudah diizinkan, jadi orangnya tidak disuruh mengizinkannya lagi.
+#[tokio::test]
+async fn an_app_that_was_just_updated_is_not_called_forbidden() {
+    let room = Room::with_talks().await;
+    room.let_read().await;
+    let signer = room.desk.device.screen.screen().signer.take();
+    room.say(ORDER);
+    let held = room.told("baru diperbarui").await;
+    assert!(held.contains("buka lagi") && !held.contains("belum diizinkan"), "{held}");
+    assert!(room.desk.board().telegram.unmet.is_empty());
+    assert_eq!((room.effects(), room.prompts().len()), (0, 0));
+    room.desk.device.screen.screen().signer = signer;
+    room.desk.device.verify_after(60_000).await;
+    room.told(REPORT).await;
 }
 
 /// Agen tidak pernah bekerja tanpa bahannya. Orangnya tahu apa yang kurang, satu kali untuk tiap sebab, dan perintah

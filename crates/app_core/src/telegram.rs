@@ -200,7 +200,9 @@ impl Telegram {
         let messages = if bot.is_some() { workspace.messages(MESSAGES_SHOWN)? } else { Vec::new() };
         let pairing = line.challenge.as_ref().map(|challenge| challenge.shown.clone());
         let mut unmet: Vec<Unmet> = Vec::new();
-        for next in line.held.values().filter_map(|held| held.unmet.as_ref()) {
+        // Tanpa chat yang mengelola tim, tidak ada perintah yang dilanjutkan sesudah diizinkan.
+        let is_managed = bot.as_ref().and_then(|bot| bot.chat.as_ref()).is_some_and(|chat| chat.manages_team);
+        for next in line.held.values().filter(|_| is_managed).filter_map(|held| held.unmet.as_ref()) {
             if !unmet.iter().any(|known| (known.needed, &known.app) == (next.needed, &next.app)) {
                 unmet.push(next.clone());
             }

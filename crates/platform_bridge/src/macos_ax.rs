@@ -12,7 +12,7 @@ use cosmus_approval::{
 };
 use cosmus_domain::{
     automation::{LABEL_CHARS, READ_CHARS},
-    is_readable,
+    is_readable, trimmed,
 };
 use objc2_application_services::{
     AXCopyMultipleAttributeOptions, AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions, AXUIElement,
@@ -226,7 +226,7 @@ impl Screen {
         let windows = attribute(&self.app, "AXWindows")?.map(children).unwrap_or_default();
         let mut named = Vec::new();
         for window in windows {
-            let name = text(&window, "AXTitle")?.unwrap_or_default();
+            let name = text(&window, "AXTitle")?.map(|name| trimmed(&name).to_owned()).unwrap_or_default();
             if title.is_none_or(|title| title == name) {
                 named.push((name, window));
             }
@@ -579,7 +579,7 @@ impl Screen {
                 text(&main, "AXTitle").ok().flatten()
             };
             front.is_some_and(|front| front.downcast_ref::<CFBoolean>().is_some_and(CFBoolean::as_bool))
-                && title.is_none_or(|title| main().as_deref() == Some(title))
+                && title.is_none_or(|title| main().as_deref().map(trimmed) == Some(title))
         };
         Ok(if comes_true_within(patience, is_in_front) { Outcome::Verified } else { Outcome::Uncertain })
     }

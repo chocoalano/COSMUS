@@ -13,7 +13,10 @@ use block2::RcBlock;
 use cosmus_approval::{
     Action, Around, Frame, Mark, Pane, Place, SeenElement, Spot, Way, is_prohibited, judge_press,
 };
-use cosmus_domain::automation::{LABEL_CHARS, READ_CHARS};
+use cosmus_domain::{
+    automation::{LABEL_CHARS, READ_CHARS},
+    trimmed,
+};
 use objc2::{
     AnyThread,
     rc::{Retained, autoreleasepool},
@@ -679,7 +682,7 @@ fn windows_of(content: &SCShareableContent, pid: i32) -> Vec<Window> {
         let is_big = area.width >= SMALLEST && area.height >= SMALLEST;
         (is_theirs && is_content && is_big).then(|| Window {
             id: seen.windowID(),
-            title: seen.title().map(|title| title.to_string()).unwrap_or_default(),
+            title: seen.title().map(|title| trimmed(&title.to_string()).to_owned()).unwrap_or_default(),
             area,
             seen,
         })

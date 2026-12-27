@@ -138,7 +138,7 @@ Diperlukan untuk `ui_write`, `external_send`, mengaktifkan aplikasi target, meng
 
 COSMUS sendiri, terminal dan shell, IDE dengan terminal terpadu, pengelola password dan vault, pengaturan sistem dan dialog izin, installer dan toko aplikasi, layar login dan dialog autentikasi, klien desktop jarak jauh dan mesin virtual, pengelola file, serta aplikasi yang berjalan dengan hak lebih tinggi. Browser hanya boleh `ui.read` dan `screen.read` pada rilis awal. Daftar ini tertanam di aplikasi, ditandai `blocked`, dan tidak bisa dibuka lewat pengaturan. Field password ditolak untuk dibaca maupun diisi di aplikasi mana pun.
 
-Aplikasi dikenali dari penanda tangan binari, bukan nama atau judul jendela: Team ID dan bundle ID di macOS, penerbit Authenticode di Windows, dan path milik root beserta hash di Linux. Aplikasi tanpa identitas yang dapat diverifikasi tidak dapat diaktifkan. Pembaruan aplikasi target dengan penanda tangan yang sama tetap berlaku. Hash yang berubah di Linux meminta grant baru.
+Aplikasi dikenali dari penanda tangan binari, bukan nama atau judul jendela: Team ID dan bundle ID di macOS, penerbit Authenticode di Windows, dan path milik root beserta hash di Linux. Aplikasi tanpa identitas yang dapat diverifikasi tidak dapat diaktifkan. Pembaruan aplikasi target dengan penanda tangan yang sama tetap berlaku. Hash yang berubah di Linux meminta grant baru. Nama hanya dipakai untuk ditampilkan dan untuk mencocokkan kata di perintah orangnya. Karakter tak terlihat di kedua ujungnya dibuang, karena WhatsApp di macOS memakainya. Nama yang memuatnya di tengah tidak ditampilkan dan diganti ID aplikasinya.
 
 ### Bekerja lewat layar
 

@@ -402,6 +402,10 @@ const fn missing(why: Why) -> Option<(&'static str, &'static str)> {
         Why::AppNotOpen => {
             ("aplikasinya tidak terbuka atau jendelanya tidak terlihat", "Buka aplikasinya di komputer.")
         }
+        Why::AppChanged => (
+            "aplikasinya baru diperbarui atau diganti",
+            "Tutup aplikasinya di komputer, lalu buka lagi. Bila tetap begitu, izinkan lagi di halaman Workflow.",
+        ),
         Why::NeedsControls => {
             ("COSMUS belum mendapat izin Aksesibilitas", "Di komputer, buka Kantor dan tekan Minta izin.")
         }

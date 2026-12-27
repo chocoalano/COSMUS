@@ -55,6 +55,12 @@ pub fn is_readable(text: &str, max_chars: usize) -> bool {
     !text.trim().is_empty() && !text.contains(is_misleading) && text.chars().count() <= max_chars
 }
 
+/// Tanpa karakter tak terlihat di kedua ujungnya. WhatsApp di macOS menamai dirinya `U+200E` lalu "WhatsApp". Yang di
+/// tengah tetap ada, sehingga [`is_readable`] tetap menolaknya.
+pub fn trimmed(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() || is_misleading(c))
+}
+
 fn is_misleading(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')

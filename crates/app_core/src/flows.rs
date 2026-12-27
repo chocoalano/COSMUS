@@ -17,12 +17,13 @@ use cosmus_approval::{
 use cosmus_domain::{
     SessionState,
     automation::{APPEAR_SECONDS, ActionKey, LABEL_CHARS, Purpose, WorkflowState},
-    is_readable,
+    errand::mentions,
+    is_readable, trimmed,
     work::{Ability, ExecutionKind, Role},
 };
 use cosmus_platform_bridge::{BridgeError, Desktop, FoundApp, OsSession, Outcome, Permission};
 use cosmus_presence::Act;
-use cosmus_sso_client::Confirmation;
+use cosmus_sso_client::{Confirmation, Need};
 use cosmus_storage_sqlite::{
     Allowance, AppGrant, Ask, Flow, NOTHING_LEFT, NewProof, ReadText, Registry, StepEnd, StoreError, Verdict,
     Wanted, Workflow, Workspace,
@@ -79,10 +80,29 @@ impl AppService {
         if standing(&found.app, found.is_developer_tool) == Standing::Blocked {
             return Err(Denied::TargetBlocked.into());
         }
-        let name = if is_readable(&found.name, LABEL_CHARS) { &found.name } else { &found.app.id };
         self.change(Ability::Automate, "target.add", |workspace, by| {
-            workspace.add_target(by, &found.app, name)
+            workspace.add_target(by, &found.app, name_of(&found))
         })
+    }
+
+    /// Aplikasi yang sudah terdaftar tetapi namanya masih ID-nya, karena nama aslinya dulu ditolak. Namanya diperbaiki,
+    /// dan izinnya tidak berubah. Kosong bila tidak ada aplikasi seperti itu yang sedang berjalan dengan nama ini.
+    pub(crate) async fn renamed_app(&self, name: &str) -> Option<String> {
+        const ACTION: &str = "target.add";
+        let nameless = |workspace: &Workspace| -> Result<Vec<App>, StoreError> {
+            let targets = workspace.targets()?.into_iter();
+            Ok(targets.filter(|grant| grant.name == grant.app.id).map(|grant| grant.app).collect())
+        };
+        let known =
+            self.change_with(Need::Away, Ability::Automate, ACTION, |workspace, _| nameless(workspace));
+        let known = known.ok().filter(|known| !known.is_empty())?;
+        let running = self.on_desktop(|desktop| desktop.running()).await.ok()?;
+        let is_it = |found: &&FoundApp| known.contains(&found.app) && mentions(name_of(found), name);
+        let found = running.iter().find(is_it)?;
+        self.change_with(Need::Away, Ability::Automate, ACTION, |workspace, by| {
+            workspace.add_target(by, &found.app, name_of(found))
+        })
+        .ok()
     }
 
     /// Mengizinkan aksi pada satu aplikasi. Penanda tangannya diperiksa lagi di sini.
@@ -440,6 +460,12 @@ fn stage_after(workspace: &Workspace, flow: &Flow) -> Result<Result<Option<Plan>
     let answers = flow.plan.part.as_ref().map_or(&[][..], |part| &part.answers);
     let from = flow.plan.number(flow.plan.steps.len()) + 1;
     Ok(definition.stage(&version.id, &targets_of(workspace)?, answers, &seen, from))
+}
+
+/// Nama yang ditampilkan, atau ID-nya bila namanya bisa menyesatkan.
+fn name_of(found: &FoundApp) -> &str {
+    let name = trimmed(&found.name);
+    if is_readable(name, LABEL_CHARS) { name } else { &found.app.id }
 }
 
 // Penghentian

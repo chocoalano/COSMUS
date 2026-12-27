@@ -32,6 +32,7 @@ Bila agennya memakai model cloud, bot menanyakan pengirimannya dulu. Tekan **Kir
 | --- | --- |
 | **Menyimpan** tugasnya, karena aplikasi atau izinnya belum ada | Di komputer, buka Kantor. Di kartu **Menunggu izin Anda**, tekan **Izinkan**, lalu **Izinkan dan kerjakan**. Bila izin macOS belum ada, kartunya menampilkan **Minta izin**. Pekerjaannya dilanjutkan sendiri, jadi tidak perlu dikirim ulang. |
 | **Menyimpan** tugasnya, karena aplikasinya tidak terbuka atau daftarnya tidak terbaca | Buka aplikasinya dan tampilkan daftar percakapannya. Pekerjaannya dilanjutkan dalam sekitar satu menit. |
+| **Menyimpan** tugasnya, karena aplikasinya baru diperbarui atau diganti | Tutup aplikasinya di komputer, lalu buka lagi. Pekerjaannya dilanjutkan sendiri. Bila tetap begitu, izinkan lagi di halaman Workflow. |
 | **Setujui rencana** | **Langsung baca** belum menyala, atau tugasnya diberikan oleh agen lain. Tekan **Setujui**. |
 | **Bahan belum ada** | Tekan **Baca aplikasinya dan lanjutkan**. |
 | **Belum bisa mengerjakan** | Baca sebabnya, lalu balas dengan yang dibutuhkan: `/revise <kode> <keterangan>`. |

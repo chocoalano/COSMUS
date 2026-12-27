@@ -248,17 +248,28 @@ impl Workspace {
             return Err(Denied::TargetBlocked.into());
         }
         let tx = self.conn.unchecked_transaction()?;
-        let known: Option<(String, Option<String>)> = tx
+        let known: Option<(String, Option<String>, String)> = tx
             .query_row(
-                "SELECT id, signer_identity FROM automation_targets WHERE platform = ?1 AND app_identity = ?2",
+                "SELECT id, signer_identity, display_name FROM automation_targets \
+                 WHERE platform = ?1 AND app_identity = ?2",
                 [app.platform.as_str(), &app.id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
         let signer = app.signer.to_string();
         let id = match known {
-            Some((id, known)) if known.as_ref() == Some(&signer) => return Ok(id),
-            Some((id, _)) => {
+            // Aplikasi yang sama. Yang dulu disimpan dengan ID-nya sebagai nama mendapat namanya sekarang.
+            Some((id, known, shown)) if known.as_ref() == Some(&signer) => {
+                if shown != app.id || name == app.id {
+                    return Ok(id);
+                }
+                tx.execute(
+                    "UPDATE automation_targets SET display_name = ?2, updated_at_ms = ?3 WHERE id = ?1",
+                    params![id, name, by.now_ms],
+                )?;
+                id
+            }
+            Some((id, ..)) => {
                 tx.execute(
                     "UPDATE automation_targets SET signer_identity = ?2, display_name = ?3, enabled = 0, \
                      reads_on_request = 0, allowed_actions_json = '[]', grant_version = grant_version + 1, \

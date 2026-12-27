@@ -481,7 +481,7 @@ fn one_press_in_the_office_carries_out_what_the_chat_asked(cx: &mut TestAppConte
     window.click("beri-izin-0");
     window.wait_for("WhatsApp tidak ditemukan. Buka dulu aplikasinya");
     assert!(window.back.app.opened().unwrap().unwrap().board.targets.is_empty());
-    window.back.screen.screen().editor_name = "WhatsApp".into();
+    window.back.screen.screen().editor_name = "\u{200E}WhatsApp".into();
     window.click("beri-izin-0");
     // Identitas dan akibatnya tampil di kartu yang sama, dan belum ada yang diizinkan.
     window.wait_for("siapa pun yang memegang Telegram Anda bisa meminta isi aplikasi ini");

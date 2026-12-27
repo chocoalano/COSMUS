@@ -77,7 +77,7 @@ impl Held {
         let wait = match why {
             Why::Locked | Why::Stopped | Why::Asleep | Why::NeedsControls | Why::NeedsScreen => CHEAP_WAIT_MS,
             Why::AppNotReady if order.lack.is_some() => CHEAP_WAIT_MS,
-            Why::AppNotOpen | Why::NoTalks => grown.min(OPENED_WAIT_MS),
+            Why::AppNotOpen | Why::AppChanged | Why::NoTalks => grown.min(OPENED_WAIT_MS),
             _ => grown.min(LONGEST_WAIT_MS),
         };
         Self { why, tries, again_at_ms: now_ms + wait, unmet: Unmet::of(order, why) }
@@ -121,13 +121,20 @@ impl AppService {
         }
         let next = self.for_team(|served, open| {
             let orders = open.workspace.waiting_orders(&served.by).ok()?;
+            let held = open.line.held.len();
             open.line.held.retain(|id, _| orders.iter().any(|order| order.task_id == *id));
+            let has_gone = open.line.held.len() < held;
+            // Kartunya ikut hilang bersama perintahnya.
+            if has_gone {
+                self.refresh(open).ok()?;
+            }
             let is_due = |order: &Order| {
                 open.line.held.get(&order.task_id).is_none_or(|held| held.again_at_ms <= served.by.now_ms)
             };
-            orders.into_iter().find(is_due)
+            Some((has_gone, orders.into_iter().find(is_due)))
         });
-        let Some(order) = next else { return false };
+        let Some((has_gone, order)) = next else { return false };
+        let Some(order) = order else { return has_gone };
         let prepared = self.prepare(&order).await;
         self.for_team(|served, open| {
             let settled = served.settle(&open.workspace, &order, prepared);
@@ -150,7 +157,10 @@ impl AppService {
             let is_blind = self.has_unregistered_source(&order.text).await;
             return if is_blind { Err(Why::AppNotReady) } else { Ok(Prepared::NoApp) };
         };
-        let target_id = lack.target_id.clone().ok_or(Why::AppNotReady)?;
+        let target_id = match &lack.target_id {
+            Some(id) => id.clone(),
+            None => self.renamed_app(&lack.app).await.ok_or(Why::AppNotReady)?,
+        };
         if self.is_called_off() {
             return Err(Why::Stopped);
         }
@@ -262,8 +272,10 @@ fn why_unread(error: &AppError) -> Why {
             Denied::PermissionMissing => Why::NeedsControls,
             Denied::ScreenPermissionMissing => Why::NeedsScreen,
             Denied::TargetMissing | Denied::TargetAmbiguous => Why::AppNotOpen,
-            // Aplikasi yang diganti atau diperbarui harus diizinkan lagi.
-            _ => Why::AppNotReady,
+            Denied::TargetChanged => Why::AppChanged,
+            Denied::TargetDisabled => Why::AppNotReady,
+            // Mengizinkannya lagi tidak menolong, jadi orangnya tidak disuruh melakukan itu.
+            _ => Why::Failed,
         },
         _ => Why::Failed,
     }

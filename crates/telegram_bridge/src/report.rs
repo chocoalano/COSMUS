@@ -78,6 +78,8 @@ cosmus_domain::keyed! {
         AppNotReady = "app_not_ready",
         /// Sudah diizinkan, tetapi tidak terbuka atau jendelanya tidak ada.
         AppNotOpen = "app_not_open",
+        /// Berkasnya diganti selagi terbuka, atau penanda tangannya bukan lagi yang diizinkan.
+        AppChanged = "app_changed",
         /// Izin OS yang kurang.
         NeedsControls = "needs_controls",
         NeedsScreen = "needs_screen",
@@ -494,6 +496,7 @@ pub(crate) const fn refusal(why: Why) -> &'static str {
         Why::Changed => "Isinya berubah sejak ditanyakan, jadi tidak ada yang dikirim. Kirim /work lagi.",
         Why::AppNotReady => "Aplikasinya belum diizinkan di komputer.",
         Why::AppNotOpen => "Aplikasinya tidak terbuka atau jendelanya tidak terlihat.",
+        Why::AppChanged => "Aplikasinya baru diperbarui atau diganti.",
         Why::NeedsControls => "COSMUS belum mendapat izin Aksesibilitas di komputer.",
         Why::NeedsScreen => "COSMUS belum mendapat izin Perekaman Layar di komputer.",
         Why::Asleep => "Komputernya terkunci atau sedang tidur.",
