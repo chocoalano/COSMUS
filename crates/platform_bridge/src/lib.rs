@@ -85,6 +85,8 @@ pub enum BridgeError {
     SecretField,
     #[error("kontrol tidak bisa diisi atau ditekan")]
     NotWritable,
+    #[error("sekitarnya menyebut tindakan yang hanya boleh dilakukan orangnya")]
+    Refused,
     #[error("tempat itu tertutup jendela lain")]
     Covered,
     #[error("targetnya bergeser atau berubah setelah diizinkan")]

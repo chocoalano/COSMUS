@@ -82,6 +82,7 @@ fn lookalike_letters_do_not_hide_a_prohibited_button() {
         assert!(cosmus_approval::is_prohibited(label), "{label}");
     }
     assert!(cosmus_approval::is_prohibited("Ha\u{200B}pus"), "karakter tak terlihat");
+    assert!(cosmus_approval::is_prohibited("Hapus|"), "kursor di belakangnya");
     for label in ["Simpan", "Kirim", "Penghapus", "Lihat 10 pesan", "Olah"] {
         assert_eq!(plan(&[press(label)]).check(), Ok(()), "{label}");
     }

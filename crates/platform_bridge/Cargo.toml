@@ -12,6 +12,10 @@ name = "aksesibilitas_macos"
 harness = false
 
 [[test]]
+name = "aplikasi_lain_macos"
+harness = false
+
+[[test]]
 name = "gulir_macos"
 harness = false
 
@@ -23,9 +27,13 @@ harness = false
 name = "penghenti_macos"
 harness = false
 
+[[test]]
+name = "percakapan_macos"
+harness = false
+
 [features]
 # `NativeDesktop::for_own_window`, untuk menguji adapter pada jendela milik tes sendiri.
-test-support = []
+test-support = ["objc2-app-kit/NSClipView", "objc2-app-kit/NSScrollView"]
 
 [dependencies]
 cosmus-approval.workspace = true
@@ -84,17 +92,27 @@ tempfile.workspace = true
 objc2-app-kit = { workspace = true, features = [
   "NSAccessibilityProtocols",
   "NSApplication",
+  "NSBox",
   "NSButton",
+  "NSClickGestureRecognizer",
+  "NSColor",
   "NSControl",
+  "NSFont",
+  "NSGestureRecognizer",
   "NSGraphics",
   "NSClipView",
+  "NSParagraphStyle",
   "NSResponder",
+  "NSRunningApplication",
+  "NSScreen",
   "NSScrollView",
   "NSSecureTextField",
   "NSSlider",
+  "NSText",
   "NSTextField",
   "NSView",
   "NSWindow",
+  "NSWorkspace",
 ] }
 
 # Salinan lint workspace. `unsafe` hanya untuk memanggil API macOS dan Windows, dan tiap blok wajib menjelaskan alasannya.

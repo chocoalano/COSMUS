@@ -923,6 +923,7 @@ fn undone(error: BridgeError) -> &'static str {
         BridgeError::Covered => Denied::TargetCovered,
         BridgeError::Moved => Denied::TargetMoved,
         BridgeError::Unproven => Denied::FieldUnproven,
+        BridgeError::Refused => Denied::ProhibitedHere,
         BridgeError::AppChanged => Denied::TargetChanged,
         BridgeError::Forbidden => Denied::TargetBlocked,
         BridgeError::PermissionMissing => Denied::PermissionMissing,

@@ -1030,6 +1030,8 @@ pub fn event_name(name: &str) -> &str {
         "anchor.failed" => "Penanda keutuhan data gagal ditulis",
         "transfer.recovery_failed" => "Pemindahan model belum bisa dilanjutkan",
         "workspace.not_opened" => "Ruang kerja tidak dibuka",
+        "workspace.not_resumed" => "Ruang kerja tidak dibuka untuk melayani Telegram",
+        "workspace.resumed" => "Ruang kerja dibuka lagi untuk melayani Telegram",
         "workspace.frozen" => "Ruang kerja hanya bisa dibaca",
         "workspace.thawed" => "Ruang kerja bisa ditulis lagi",
         "workspace.restored" => "Memulihkan ruang kerja",

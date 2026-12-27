@@ -54,6 +54,10 @@ jobs:
         if: runner.os == 'Windows'
         run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
       - run: scripts/check.sh code
+        env:
+          # Mesin ini tidak dipakai orang, jadi aplikasi lain boleh sungguh diklik dan diketik.
+          COSMUS_UJI_KLIK: ${{ runner.os == 'macOS' && '1' || '' }}
+          COSMUS_UJI_JENDELA: ${{ runner.os == 'macOS' && format('{0}/target/debug/examples/obrolan', github.workspace) || '' }}
       - name: Profil uji coba
         if: runner.os == 'macOS'
         run: scripts/check.sh pilot

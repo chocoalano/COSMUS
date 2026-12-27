@@ -61,6 +61,8 @@ Semua di luar tabel ditolak. `owner` terakhir harus tetap aktif. Role tidak pern
 
 Kolom kiri membutuhkan sesi yang masih berlaku dan role yang masih mengizinkan, dan berhenti saat pengguna keluar. Layar yang terkunci tetap tidak menampilkan apa pun dari pekerjaannya.
 
+Sesudah COSMUS dibuka lagi, kolom kiri berlanjut di balik layar yang terkunci hanya untuk ruang kerja yang chat-nya mengelola tim. Pemilik memutuskannya pada 27 Desember 2026. COSMUS membuka ruang kerja itu sendiri satu kali, selama komputernya tidak terkunci, sesinya segar, dan kuncinya belum pernah dibuka sejak COSMUS dimulai. Bila ada beberapa ruang kerja seperti itu, atau orangnya sudah menutupnya, COSMUS menunggu orangnya. Risikonya diterima dengan sadar: siapa pun yang bisa membuka komputernya dapat membuat COSMUS mulai bekerja.
+
 ### Kelas risiko dan persetujuan
 
 | Kelas | Contoh | Persetujuan yang diperlukan |
@@ -74,6 +76,8 @@ Kolom kiri membutuhkan sesi yang masih berlaku dan role yang masih mengizinkan, 
 Kelas risiko dihitung dari registry aksi dan parameter aktual. Bila ragu, naikkan kelasnya. Pemanggil, workflow, dan model tidak dapat menurunkannya.
 
 Boleh tidaknya sebuah tombol ditekan dinilai dari namanya, jenis kontrolnya, jendelanya, dan tulisan di sekitarnya, tepat sebelum efek. Pembayaran, transfer, penghapusan, login, dan perubahan pengamanan ditolak di aplikasi mana pun, juga bila tombolnya hanya bertuliskan **OK** atau **Ya**. Yang boleh hanya keluar dari dialog itu. Nama dokumen seperti **Sales Order** dan **Barang Masuk** tidak ditolak karena katanya. Bila sekitarnya tidak bisa dibaca dan nama tombolnya tidak menyebut akibatnya, langkah ditahan.
+
+Satu pengecualian, diputuskan pemilik pada 27 Desember 2026: percakapan boleh dibuka **untuk dibaca** walaupun namanya, cuplikan pesannya, atau pesan di dekatnya menyebut kata seperti "bayar" atau "hapus". Pengecualian ini hanya berlaku untuk kunjungan ke percakapan, dan hanya untuk baris yang waktunya terlihat di kolom daftar itu. Baris di dalam dialog, baris yang seluruh namanya sebuah kata tombol seperti **Hapus** atau **OK**, dan tombol yang menurut aplikasinya melakukan sesuatu pada percakapannya tetap ditolak. Menekan, mengetik, dan mengirim tidak ikut. Risikonya diterima dengan sadar: aplikasi yang meniru daftar percakapan bisa membuat COSMUS mengklik baris yang salah.
 
 ### Isi sebuah persetujuan
 
@@ -300,7 +304,7 @@ Pemilik memutuskan pada 27 Desember 2026 bahwa perintah membaca dari chat yang m
 - Perintahnya berasal dari orangnya sendiri, lewat `/task`, `/revise`, `/work`, atau tombol **Baca aplikasinya dan lanjutkan**, di chat yang izin mengelola timnya masih sama. Tugas yang ditugaskan sebuah hasil agen tetap ditanyakan, karena isinya bisa berasal dari yang dibaca agen itu.
 - Satu perintah hanya untuk satu tugas dan satu run, dan berlaku 24 jam. Bila bacaannya gagal karena sebab yang bisa hilang sendiri, perintah yang sama dicoba paling banyak tiga kali.
 - Seluruh langkah run itu hanya membaca. Satu langkah yang menulis, menekan, atau membuka aplikasi membatalkan pengecualian ini untuk semuanya.
-- Orangnya tidak menghentikan otomasi, dan komputernya tidak terkunci atau tidur. COSMUS sendiri boleh terkunci, dan layarnya tetap tidak menampilkan apa pun.
+- Orangnya tidak menghentikan otomasi, dan komputernya tidak terkunci atau tidur. COSMUS sendiri boleh terkunci, juga bila baru dibuka lagi, dan layarnya tetap tidak menampilkan apa pun.
 
 Syarat itu diperiksa dua kali: oleh gerbang 1, 3, dan 7 dari rencana yang dihitung ulang, dan oleh view `ordered_reads` di database. Jurnalnya sama dengan persetujuan lewat tombol, ditambah `approval.by_order` di audit. Pengiriman ke model cloud tidak ikut: bila agennya memakai model cloud, bot tetap menanyakannya, dan jawabannya memerlukan COSMUS yang tidak terkunci.
 

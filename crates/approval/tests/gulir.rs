@@ -133,7 +133,8 @@ fn only_clear_and_distinct_names_can_be_opened() {
     for names in [&[][..], &many, &["Budi", "BUDI"], &["…"], &["Budi\u{200b}\u{200b}", "Budi"]] {
         assert_eq!(of(names, 5), Err(PlanError::BadNames), "{names:?}");
     }
-    assert_eq!(of(&["Budi", "Hapus akun"], 5), Err(PlanError::Prohibited));
+    // Boleh tidaknya sebuah baris diklik baru diputuskan di layarnya, lewat `judge_row`.
+    assert_eq!(of(&["Grup Order", "Transfer Gudang"], 5), Ok(()));
     for pages in [0, 6] {
         assert_eq!(of(&["Budi"], pages), Err(PlanError::BadPages), "{pages}");
     }

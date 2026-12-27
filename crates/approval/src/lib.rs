@@ -24,4 +24,4 @@ pub use plan::{
     Target, Way,
 };
 pub use relay::{RelayGates, RelayPermit, RelayScope, authorize_relay};
-pub use risk::{Around, Frame, is_prohibited, judge_press, looks_same, needs_window, plain};
+pub use risk::{Around, Frame, is_prohibited, judge_press, judge_row, looks_same, needs_window, plain};

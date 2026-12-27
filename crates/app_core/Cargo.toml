@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[test]]
+name = "rantai_macos"
+harness = false
+
 [features]
 # Uji coba tanpa SSO. Build produksi tidak memuatnya, lihat docs/12-pilot-macos.md.
 pilot = ["dep:cosmus-pilot", "dep:serde", "cosmus-sso-client/pilot", "cosmus-storage-sqlite/pilot"]
@@ -38,12 +42,17 @@ tokio.workspace = true
 [dev-dependencies]
 base64.workspace = true
 cosmus-egress = { workspace = true, features = ["test-support"] }
+cosmus-platform-bridge = { workspace = true, features = ["test-support"] }
 cosmus-presence = { workspace = true, features = ["test-support"] }
 openidconnect.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 url.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = ["NSApplication", "NSResponder", "NSRunningApplication"] }
 
 [lints]
 workspace = true

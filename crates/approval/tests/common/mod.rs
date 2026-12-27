@@ -180,8 +180,10 @@ impl World {
         (self.case.plan_digest, self.case.step_digest) = (plan, step);
         let approval = self.plan_approval();
         (approval.plan_digest, approval.scope_digest) = (plan, plan);
-        let approval = self.step_approval();
-        (approval.plan_digest, approval.scope_digest) = (plan, step);
+        // Langkah yang hanya membaca tidak punya persetujuan sendiri.
+        if let Some(approval) = self.case.step_approval.as_mut() {
+            (approval.plan_digest, approval.scope_digest) = (plan, step);
+        }
     }
 
     pub fn step_approval(&mut self) -> &mut Approval {

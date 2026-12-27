@@ -68,6 +68,8 @@ pub const EVENTS: &[&str] = &[
     "anchor.failed",
     "transfer.recovery_failed",
     "workspace.not_opened",
+    "workspace.not_resumed",
+    "workspace.resumed",
     "workspace.frozen",
     "workspace.thawed",
     "workspace.restored",

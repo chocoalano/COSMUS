@@ -35,7 +35,10 @@ mod worker;
 use std::{
     collections::{BTreeMap, HashMap},
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::AtomicU64},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicI64, AtomicU64},
+    },
     time::Duration,
 };
 
@@ -356,6 +359,8 @@ pub struct AppService {
     offered: Option<Offered>,
     errands: Mutex<Errands>,
     open: Mutex<Option<Open>>,
+    /// Kapan ruang kerja yang melayani chat boleh dicari lagi sesudah COSMUS dibuka.
+    resume_after_ms: AtomicI64,
     desktop: Arc<dyn Desktop>,
     agenda: Arc<dyn Agenda>,
     /// Dibangunkan saat ada run baru, supaya tidak menunggu detak berikutnya.
@@ -456,6 +461,7 @@ impl AppService {
             offered: None,
             errands: Mutex::default(),
             open: Mutex::new(None),
+            resume_after_ms: AtomicI64::new(i64::MIN),
             desktop: Arc::<NativeDesktop>::default(),
             agenda: Arc::new(NativeAgenda),
             wake: Notify::new(),
@@ -684,7 +690,16 @@ impl AppService {
 
     /// Membuka satu workspace dan menutup yang sebelumnya. Pembuatan yang terhenti dilanjutkan di sini.
     pub fn open_workspace(&self, workspace_id: &str) -> Result<OpenedWorkspace, AppError> {
-        let session = self.sessions.authorize(Need::Local)?;
+        self.open_for(&self.sessions.authorize(Need::Local)?, workspace_id, true)
+    }
+
+    /// Tanpa `replaces`, ruang kerja yang sudah terbuka dibiarkan.
+    fn open_for(
+        &self,
+        session: &VerifiedSession,
+        workspace_id: &str,
+        replaces: bool,
+    ) -> Result<OpenedWorkspace, AppError> {
         let account = &session.principal().id;
         let (binding, entry) = {
             let registry = self.registry();
@@ -695,7 +710,7 @@ impl AppService {
         let workspace = if entry.is_ready {
             Workspace::open(&self.data_dir, &*self.vault, &binding)?
         } else {
-            self.provision(&session, &binding)?
+            self.provision(session, &binding)?
         };
         // Salinan yang lebih lama bisa memuat izin yang sudah dicabut, jadi tidak dibuka diam-diam.
         if workspace.continuity(&*self.vault)? == Continuity::Broken {
@@ -739,7 +754,11 @@ impl AppService {
             office,
             board: Arc::new(board),
         };
-        *self.open() = Some(Open {
+        let mut open = self.open();
+        if !replaces && open.is_some() {
+            return Err(StoreError::InvalidState.into());
+        }
+        *open = Some(Open {
             info: info.clone(),
             view,
             audit_is_intact,
@@ -751,6 +770,7 @@ impl AppService {
             counted,
             workspace,
         });
+        drop(open);
         self.wake.notify_one();
         self.wake_cloud.notify_one();
         self.wake_bot.notify_one();

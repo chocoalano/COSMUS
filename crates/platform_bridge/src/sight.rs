@@ -192,10 +192,14 @@ impl Sight {
         let is_name = |line: &&Line| {
             is_readable(&line.text, LABEL_CHARS)
                 && !plain(&line.text).is_empty()
-                && !is_prohibited(&line.text)
                 && self.listed(&line.text).len() == 1
         };
         self.timed().map(|(rows, _)| rows.into_iter().filter(is_name).collect()).unwrap_or_default()
+    }
+
+    /// Baris itu terbukti nama di daftar percakapan, karena waktunya ada di kolom daftar itu.
+    pub fn is_talk(&self, line: &Line) -> bool {
+        self.timed().is_some_and(|(rows, _)| rows.iter().any(|row| std::ptr::eq(*row, line)))
     }
 
     /// Baris daftar yang di ujung kanannya ada waktu, dan ujung kanan kolom waktu itu. Kosong bila tidak cukup banyak
@@ -477,22 +481,58 @@ mod tests {
             talks(windows).into_iter().map(|mark| (mark.text, mark.window)).collect::<Vec<_>>()
         };
         let one = [("WhatsApp".to_owned(), sight(chat()))];
-        // Cuplikan yang sebaris dengan pesan di kanan bukan nama, dan nama yang terlarang tidak pernah ditawarkan.
-        assert_eq!(names(&one), [("Tim Gudang".into(), None), ("Tim Toko".into(), None)]);
+        // Cuplikan yang sebaris dengan pesan di kanan bukan nama. Grup yang namanya menyebut kata terlarang tetap ikut,
+        // karena yang memutuskan boleh dibuka atau tidak adalah aturannya di layar.
+        let all = |window: Option<String>| {
+            ["Tim Gudang", "Tim Toko", "Hapus akun"].map(|name| (name.to_owned(), window.clone()))
+        };
+        assert_eq!(names(&one), all(None));
 
         let other =
             ("Pengaturan".to_owned(), sight(vec![line("Jam", 10., 10., 20.), line("10.00", 60., 10., 20.)]));
         let window = Some("WhatsApp".to_owned());
         let both = [one[0].clone(), other];
-        assert_eq!(names(&both), [("Tim Gudang".into(), window.clone()), ("Tim Toko".into(), window)]);
+        assert_eq!(names(&both), all(window));
 
         // Dua nama yang sama tidak bisa dibedakan, jadi keduanya tidak ikut.
         let mut twins = chat();
         twins.extend([line("Tim Toko", 40., 180., 50.), line("Senin", 130., 180., 28.)]);
-        assert_eq!(names(&[(String::new(), sight(twins))]), [("Tim Gudang".into(), None)]);
+        let left = ["Tim Gudang", "Hapus akun"].map(|name| (name.to_owned(), None));
+        assert_eq!(names(&[(String::new(), sight(twins))]), left);
         // Tanpa daftar, waktu di isi percakapan tidak dianggap daftar.
         let page = vec![line("Rapat", 20., 40., 40.), line("Mulai 10.00", 20., 60., 60.)];
         assert_eq!(names(&[(String::new(), sight(page))]), []);
+    }
+
+    /// Hanya baris yang waktunya ada di kolom daftar itu yang dinilai sebagai percakapan. Tombol, cuplikan pesan, dan isi
+    /// di sebelah kanan tetap dinilai seperti tombol.
+    #[test]
+    fn only_rows_with_a_time_in_the_list_are_talks() {
+        let mut lines = chat();
+        // Dialog yang digambar aplikasinya sendiri di atas daftar itu, tanpa waktu di sebelahnya.
+        lines.extend([line("Hapus chat ini?", 40., 170., 80.), line("Lanjutkan", 60., 190., 50.)]);
+        let seen = sight(lines);
+        let of = |text: &str, x: f64| {
+            seen.is_talk(seen.lines.iter().find(|line| line.text == text && line.area.x == 100. + x).unwrap())
+        };
+        for (text, x) in [("Tim Gudang", 40.), ("Tim Toko", 40.), ("Hapus akun", 40.)] {
+            assert!(of(text, x), "{text}");
+        }
+        for (text, x) in [
+            ("Chat", 10.),
+            ("Diarsipkan", 10.),
+            ("10.32", 130.),
+            ("Budi: stok aman", 40.),
+            ("Lanjutkan", 60.),
+            ("Hapus chat ini?", 40.),
+            ("Tim Gudang", 220.),
+            ("Siap", 200.),
+        ] {
+            assert!(!of(text, x), "{text} di {x}");
+        }
+        // Satu baris yang kebetulan punya waktu belum menjadi daftar.
+        let lone = sight(vec![line("Hapus akun", 40., 60., 60.), line("10.32", 130., 60., 28.)]);
+        assert!(!lone.is_talk(&lone.lines[0]));
     }
 
     #[test]

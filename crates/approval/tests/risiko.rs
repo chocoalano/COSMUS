@@ -3,7 +3,7 @@
 mod common;
 
 use common::{World, press_button, send};
-use cosmus_approval::{Action, Around, Control, ControlKind, Denied, Frame, is_prohibited};
+use cosmus_approval::{Action, Around, Control, ControlKind, Denied, Frame, is_prohibited, judge_row};
 
 fn around(frame: Frame, texts: &[&str]) -> Option<Around> {
     Some(Around { frame, texts: texts.iter().map(|text| (*text).to_owned()).collect() })
@@ -156,4 +156,44 @@ fn an_effect_that_cannot_be_known_holds_the_step() {
     typed.element.as_mut().unwrap().around = None;
     let _ = typed.authorize().unwrap();
     let _ = World::of(send()).authorize().unwrap();
+}
+
+/// Keputusan pemilik 27 Desember 2026: percakapan boleh dibuka untuk dibaca walaupun nama atau cuplikannya menyebut kata
+/// yang dijaga. Hanya untuk baris yang terbukti bagian dari daftarnya. T111.
+#[test]
+fn a_talk_may_be_opened_whatever_its_messages_mention() {
+    let open = |name: &str, button: Option<&str>, frame| {
+        let texts = ["Sari: tolong transfer sekarang", "Hapus akun", "Nominal"].map(Into::into).into();
+        judge_row(name, button, &Around { frame, texts })
+    };
+    for name in ["Tim Gudang", "Grup Order", "Transfer Gudang", "Hapus akun", "Beli bareng RT 05"] {
+        for frame in [Frame::Window, Frame::Unsure] {
+            assert_eq!(open(name, None, frame), Ok(()), "{name}");
+            // Aplikasinya menamai seluruh barisnya, termasuk isi pesan terakhirnya.
+            let row = format!("{name} 🎉, Sari: tolong transfer sekarang, 10.32");
+            assert_eq!(open(name, Some(&row), frame), Ok(()), "{name}");
+        }
+    }
+}
+
+/// Yang menyerupai tombol tidak menjadi boleh karena letaknya di daftar.
+#[test]
+fn a_row_that_acts_like_a_button_is_still_refused() {
+    let around = |frame| Around { frame, texts: vec!["Hapus chat ini?".into()] };
+    for name in ["Tim Gudang", "OK", "Hapus akun"] {
+        assert!(judge_row(name, None, &around(Frame::Dialog)).is_err(), "{name} di dialog");
+    }
+    for name in ["Hapus", "Bayar", "Delete", "Transfer", "OK", "Ya", "Lanjutkan", "…", ""] {
+        for frame in [Frame::Window, Frame::Unsure] {
+            assert!(judge_row(name, None, &around(frame)).is_err(), "{name}");
+        }
+    }
+    for button in ["Hapus", "Hapus chat", "Hapus Tim Gudang", "Bayar ke Tim Gudang"] {
+        let judged = judge_row("Tim Gudang", Some(button), &around(Frame::Window));
+        assert_eq!(judged, Err(Denied::Prohibited), "{button}");
+    }
+    // Izin ini tidak berlaku untuk menekan. Tombol yang sama tetap ditolak di sana.
+    for label in ["Grup Order", "Hapus akun"] {
+        assert_eq!(press(label, Some(around(Frame::Window))), Some(Denied::Prohibited), "{label}");
+    }
 }

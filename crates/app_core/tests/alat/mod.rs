@@ -313,6 +313,14 @@ impl Desk {
         self.watch = watch(&self.device);
     }
 
+    /// Seperti [`Desk::restart`], tanpa ada yang membuka kunci atau memilih ruang kerjanya.
+    #[allow(dead_code, reason = "hanya dipakai sebagian tes")]
+    pub fn restart_unattended(&mut self) {
+        self.watch.abort();
+        self.device.restart();
+        self.watch = watch(&self.device);
+    }
+
     pub fn board(&self) -> Arc<Board> {
         self.device.app.opened().unwrap().unwrap().board
     }

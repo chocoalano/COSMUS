@@ -409,9 +409,6 @@ impl Action {
                     PlanError::BadPages
                 });
             }
-            Self::ScreenTour { names, .. } if names.iter().any(|name| is_prohibited(name)) => {
-                return Err(PlanError::Prohibited);
-            }
             Self::ScreenTour { window, .. }
             | Self::Focus { window }
             | Self::ScreenRead { window }

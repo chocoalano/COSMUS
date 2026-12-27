@@ -18,8 +18,8 @@ use alat::{
 };
 use cosmus_ai_gateway::{Counted, InferenceGateway, Model, Reply, Request, Simulator};
 use cosmus_app_core::{
-    Allowance, AppService, Confirmation, Flow, Needed, NewModel, NewReview, Planned, Repeat, Task, TaskDraft,
-    Terms, Timing,
+    Allowance, AppService, Confirmation, Flow, LockReason, Needed, NewModel, NewReview, Planned, Repeat,
+    Task, TaskDraft, Terms, Timing,
     automation::{ActionKey, FlowStatus},
     managing_team, new_id, whole_workspace,
 };
@@ -761,6 +761,100 @@ async fn an_order_never_gets_past_the_person_who_stopped_automation() {
     room.app().release_automation(proof(Purpose::ReleaseStop)).unwrap();
     room.told(REPORT).await;
     assert_eq!(room.effects(), 1);
+}
+
+// Sesudah COSMUS dibuka lagi
+
+impl Room {
+    fn lock_reason(&self) -> Option<LockReason> {
+        self.app().status().unwrap().lock
+    }
+
+    /// Memberi pekerjaan latar waktu yang cukup untuk membuka ruang kerjanya, bila memang boleh.
+    async fn stays_closed(&self) {
+        for _ in 0..3 {
+            self.desk.device.verify_after(60_000).await;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+        assert!(!self.app().holds_open_workspace());
+        assert_eq!(self.lock_reason(), Some(LockReason::Started));
+    }
+}
+
+/// Keluhan 27 Desember 2026: perintahnya tersimpan selagi komputernya terkunci, lalu COSMUS diperbarui dan dibuka lagi.
+/// Sejak itu tidak ada yang berjalan sampai Touch ID dipakai. T122.
+#[tokio::test]
+async fn an_order_goes_on_after_cosmus_is_opened_again_without_anyone_unlocking_it() {
+    let mut room = Room::with_talks().await;
+    room.let_read().await;
+    room.desk.device.screen.screen().session = OsSession::Locked;
+    room.say(ORDER);
+    room.told("komputernya terkunci atau sedang tidur").await;
+    room.desk.restart_unattended();
+    room.stays_closed().await;
+    assert_eq!((room.looks(), room.effects()), (0, 0), "komputernya masih terkunci");
+
+    room.desk.device.screen.screen().session = OsSession::Interactive;
+    room.told(REPORT).await;
+    assert!(!room.was_asked(), "{:#?}", room.telegram.texts(OWNER));
+    assert_eq!((room.effects(), room.prompts().len()), (1, 1));
+    // Layarnya sendiri tidak ikut terbuka.
+    assert_eq!(room.lock_reason(), Some(LockReason::Started));
+    assert_eq!(code(room.app().opened()), "APP_LOCKED");
+
+    // Perintah berikutnya juga dilayani, tanpa membuka apa pun.
+    room.say("/status");
+    room.told("COSMUS menyala dan terkunci.").await;
+}
+
+/// Yang tidak pernah boleh berjalan selagi terkunci tetap menunggu orangnya, juga sesudah COSMUS dibuka lagi.
+#[tokio::test]
+async fn opening_cosmus_again_approves_nothing_else() {
+    let mut room = Room::with_talks().await;
+    let id = room.app().register_app(&editor().id).await.unwrap();
+    room.allow(&id, 1, false).await;
+    room.desk.restart_unattended();
+    let looks = room.looks();
+    room.say(ORDER);
+    let held = room.told("Menyimpan “rangkum").await;
+    assert!(held.contains("COSMUS di komputer terkunci"), "{held}");
+    room.nothing_new().await;
+    assert_eq!((room.looks(), room.effects(), room.prompts().len()), (looks, 0, 0));
+}
+
+#[tokio::test]
+async fn a_person_who_stopped_automation_is_still_obeyed_after_a_restart() {
+    let mut room = Room::with_talks().await;
+    room.let_read().await;
+    room.app().stop_automation().unwrap();
+    room.told("Otomasi dihentikan.").await;
+    room.desk.restart_unattended();
+    let looks = room.looks();
+    room.say(ORDER);
+    room.told("otomasi sedang dihentikan").await;
+    room.nothing_new().await;
+    assert_eq!((room.looks(), room.effects()), (looks, 0));
+}
+
+/// Tanpa chat yang mengelola tim, ruang kerjanya menunggu orangnya seperti sebelumnya.
+#[tokio::test]
+async fn a_workspace_is_only_opened_for_a_chat_in_charge() {
+    let mut room = Room::with_talks().await;
+    room.app().forbid_chat_team(&room.chat()).unwrap();
+    room.desk.restart_unattended();
+    room.stays_closed().await;
+}
+
+/// Ruang kerja yang ditutup orangnya sendiri tidak dibuka lagi di belakangnya.
+#[tokio::test]
+async fn a_workspace_that_was_closed_by_hand_stays_closed() {
+    let mut room = Room::with_talks().await;
+    room.desk.restart();
+    room.app().close_workspace();
+    room.app().lock();
+    room.desk.device.verify_after(60_000).await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert!(!room.app().holds_open_workspace());
 }
 
 /// Tanpa Langsung baca, perintah yang sama tetap ditanyakan, dan selagi terkunci aplikasinya tidak dilihat.

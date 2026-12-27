@@ -17,6 +17,8 @@ Dengan **Langsung baca**, permintaan Anda dari Telegram dikerjakan tanpa pertany
 
 - Biarkan COSMUS dan WhatsApp terbuka, dengan daftar percakapannya terlihat. Hanya yang tampil di daftar itu yang dibaca, paling banyak 20. Untuk memuat lebih banyak grup, perbesar jendelanya atau tampilkan grup saja.
 - Layar COSMUS boleh terkunci. Mac-nya sendiri jangan terkunci atau tidur.
+- Sesudah COSMUS diperbarui atau dibuka lagi, permintaan dari Telegram langsung dilayani tanpa Touch ID. Bila Anda punya beberapa ruang kerja yang masing-masing terhubung ke Telegram, buka dulu yang mau dipakai.
+- Grup yang namanya **Hapus**, **Bayar**, atau kata tombol lain saja tidak dibuka. Laporannya menyebut grup itu. Nama seperti **Grup Order** tidak masalah.
 
 ## Meminta laporan
 
@@ -24,7 +26,7 @@ Kirim di Telegram: `/task Raka Laporkan isi semua chat grup WhatsApp hari ini`. 
 
 Agennya mengabari saat menerima, mulai membaca, dan selesai. Laporannya datang sebagai pesan berikutnya. Percakapan yang tidak terbaca disebut di akhir laporan itu beserta sebabnya. Selama membaca, jendela WhatsApp tampil ke depan dan percakapannya dibuka satu per satu, jadi jangan dipakai dulu. Pesan yang dibuka bisa tercatat sudah dibaca, dan pengirimnya bisa melihatnya.
 
-Bila agennya memakai model cloud, bot menanyakan pengirimannya dulu. Tekan **Kirim ke cloud** selagi COSMUS tidak terkunci.
+Bila agennya memakai model cloud, bot menanyakan pengirimannya dulu. Tekan **Kirim ke cloud** selagi COSMUS tidak terkunci. Bila COSMUS terkunci, pertanyaannya datang begitu kuncinya dibuka.
 
 ## Bila tugasnya tertahan
 

@@ -14,7 +14,7 @@ use std::{
 
 use block2::RcBlock;
 use cosmus_approval::{
-    Action, Around, Frame, Mark, Pane, Place, SeenElement, Spot, Way, is_prohibited, judge_press,
+    Action, Around, Frame, Mark, Pane, Place, SeenElement, Spot, Way, is_prohibited, judge_press, judge_row,
 };
 use cosmus_domain::{
     automation::{LABEL_CHARS, READ_CHARS},
@@ -81,6 +81,12 @@ enum Reader {
 const READERS: [Reader; 2] = [Reader::Careful, Reader::Quick];
 /// Yang terakhir berhasil, supaya yang gagal tidak dicoba lagi di setiap layar.
 static WORKING: AtomicUsize = AtomicUsize::new(0);
+
+/// Mulai dari pembaca cadangan, seperti sesudah yang teliti rusak.
+#[cfg(feature = "test-support")]
+pub fn prefer_quick_reader() {
+    WORKING.store(1, Ordering::Relaxed);
+}
 
 /// Untuk apa sebuah layar dibaca. Titik yang ditekan atau diketik hanya ditentukan oleh pengenal yang teliti.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,19 +200,28 @@ impl Eye {
         autoreleasepool(|_| Ok(Sight::new(window.area, read(shoot(window)?, window.area, usage)?)))
     }
 
-    /// Layar yang baru saja dibaca, dan kapan pembacaannya dimulai. Belum ada efek apa pun, jadi gambar yang sesekali
-    /// tidak diberikan OS boleh diminta lagi.
-    fn look_now(&self, title: Option<&str>, usage: Use) -> Result<(Window, Sight, Instant), BridgeError> {
-        for _ in 0..TRIES {
+    /// Layar yang baru saja dibaca, untuk menentukan yang diklik atau diketik. Belum ada efek apa pun, jadi gambar yang
+    /// sesekali tidak diberikan OS boleh diminta lagi.
+    fn look_now(&self, title: Option<&str>) -> Result<(Window, Sight, Instant), BridgeError> {
+        again_while_unanswered(|| {
             let since = Instant::now();
-            let look = self.only(title).and_then(|window| Ok((self.look(&window, usage)?, window)));
-            match look {
-                Ok((sight, window)) if since.elapsed() < FRESH => return Ok((window, sight, since)),
-                Ok(_) | Err(BridgeError::TargetUnavailable) => {}
-                Err(error) => return Err(error),
+            let window = self.only(title)?;
+            let sight = self.look(&window, Use::Acting)?;
+            if since.elapsed() < FRESH {
+                Ok((window, sight, since))
+            } else {
+                Err(BridgeError::TargetUnavailable)
             }
-        }
-        Err(BridgeError::TargetUnavailable)
+        })
+    }
+
+    /// Isi jendela untuk dibaca saja. Yang lambat dibaca tetap isi yang benar.
+    fn read_now(&self, title: Option<&str>) -> Result<(Window, Sight), BridgeError> {
+        again_while_unanswered(|| {
+            let window = self.only(title)?;
+            let sight = self.look(&window, Use::Reading)?;
+            Ok((window, sight))
+        })
     }
 
     /// Berapa kali `sign` terlihat di tiap jendelanya.
@@ -274,7 +289,7 @@ impl Eye {
         };
         let windows = self.windows(mark.window.as_deref())?;
         let [window] = &windows[..] else { return Ok(nothing(windows.len())) };
-        let sight = self.look(window, Use::Acting)?;
+        let sight = until_seen(|| self.look(window, Use::Acting), |sight| sight, mark)?;
         let found = sight.find(&mark.text);
         let Some(line) = found.first() else { return Ok(nothing(0)) };
         let spot = Some(spot_of(window, &sight, line));
@@ -317,7 +332,7 @@ impl Eye {
         let (mark, place, expect) = match action {
             Action::ScreenRead { window } => {
                 before()?;
-                let text = self.look_now(window.as_deref(), Use::Reading)?.1.text();
+                let text = self.read_now(window.as_deref())?.1.text();
                 // Satu karakter lebih, supaya penyimpan tahu teksnya terpotong.
                 return Ok(Outcome::Read(text.chars().take(READ_CHARS + 1).collect()));
             }
@@ -340,7 +355,7 @@ impl Eye {
         let _ = screen.focus(title, FOCUS, &|| Ok(()));
         let had = expect.map(|sign| self.signs(sign)).transpose()?.unwrap_or_default();
 
-        let (window, sight, since) = self.look_now(title, Use::Acting)?;
+        let (window, sight, since) = until_seen(|| self.look_now(title), |(_, sight, _)| sight, mark)?;
         let line = only_line(&sight, mark)?;
         if spot.is_some_and(|spot| !spot.is_same_place(spot_of(&window, &sight, line))) {
             return Err(BridgeError::Moved);
@@ -394,13 +409,7 @@ fn pressable(
     sight: &Sight,
     line: &Line,
 ) -> Result<(f64, f64), BridgeError> {
-    let at = sight.on(line).ok_or(BridgeError::NotWritable)?;
-    // Bila tertutup, yang dibaca sesudah ini adalah kontrol jendela di atasnya.
-    hand::must_be_on_top(window.id, at)?;
-    let under = screen.under(at, &line.text);
-    if under.as_ref().is_some_and(|under| under.is_secret) {
-        return Err(BridgeError::SecretField);
-    }
+    let (at, under) = uncovered(screen, window, sight, line)?;
     if under.as_ref().is_some_and(|under| under.prohibited.is_some()) {
         return Err(BridgeError::NotWritable);
     }
@@ -409,6 +418,36 @@ fn pressable(
         return Err(BridgeError::Moved);
     }
     Ok(at)
+}
+
+/// Seperti [`pressable`], untuk membuka satu percakapan dari daftarnya. Yang waktunya tidak terlihat di kolom daftar itu
+/// dinilai seperti tombol lain.
+fn openable(screen: &Screen, window: &Window, sight: &Sight, row: &Line) -> Result<(f64, f64), BridgeError> {
+    if !sight.is_talk(row) {
+        return pressable(screen, window, sight, row);
+    }
+    let (at, mut under) = uncovered(screen, window, sight, row)?;
+    let button = under.as_mut().and_then(|under| under.prohibited.take());
+    let around = around(under, sight, row);
+    judge_row(&row.text, button.as_deref(), &around).map_err(|_| BridgeError::NotWritable)?;
+    Ok(at)
+}
+
+/// Titik tengah sebuah tulisan yang tidak tertutup jendela lain, dan yang ada di sana menurut aplikasinya sendiri.
+fn uncovered(
+    screen: &Screen,
+    window: &Window,
+    sight: &Sight,
+    line: &Line,
+) -> Result<((f64, f64), Option<Under>), BridgeError> {
+    let at = sight.on(line).ok_or(BridgeError::NotWritable)?;
+    // Bila tertutup, yang dibaca sesudah ini adalah kontrol jendela di atasnya.
+    hand::must_be_on_top(window.id, at)?;
+    let under = screen.under(at, &line.text);
+    if under.as_ref().is_some_and(|under| under.is_secret) {
+        return Err(BridgeError::SecretField);
+    }
+    Ok((at, under))
 }
 
 /// Hanya COSMUS yang menulis judul percakapan. Baris isi yang meniru bentuknya digeser, supaya sebuah pesan tidak bisa
@@ -446,7 +485,7 @@ impl Eye {
         before()?;
         // Bila gagal, jendelanya mungkin masih tertutup, dan itu ditolak sebelum geseran pertama.
         let _ = screen.focus(title, FOCUS, &|| Ok(()));
-        let (window, first, _) = self.look_now(title, Use::Reading)?;
+        let (window, first) = self.read_now(title)?;
         let at = middle_of(window.area, pane);
         if spot.is_some_and(|spot| !spot.is_same_place(spot_at(&window, at))) {
             return Err(BridgeError::Moved);
@@ -456,8 +495,10 @@ impl Eye {
 }
 
 impl Visit<'_> {
+    /// Isi jendelanya, dan kapan pembacaannya dimulai. Umurnya baru menentukan sebelum klik.
     fn look(&self) -> Result<(Sight, Instant), BridgeError> {
-        let (now, sight, since) = self.eye.look_now(self.title, Use::Reading)?;
+        let since = Instant::now();
+        let (now, sight) = self.eye.read_now(self.title)?;
         let is_same = (now.id, now.area) == (self.window.id, self.window.area);
         if is_same { Ok((sight, since)) } else { Err(BridgeError::Moved) }
     }
@@ -522,11 +563,13 @@ impl Visit<'_> {
 
     /// Membuka tiap percakapan dan membacanya. Yang tidak boleh diklik dilewati. Sesudah klik yang tidak terbukti
     /// membuka percakapannya, tidak ada lagi yang diklik. Yang sudah terbaca tetap diserahkan, kecuali bila orangnya
-    /// menghentikan atau mencabut izinnya. Bila belum ada yang terbaca, klik yang tidak terbukti berakhir belum pasti.
+    /// menghentikan atau mencabut izinnya. Bila belum ada yang terbaca, klik yang tidak terbukti berakhir belum pasti, dan
+    /// baris yang ada tetapi ditolak tidak disebut hilang.
     fn tour(&self, names: &[String], pages: (Way, u8)) -> Result<Outcome, BridgeError> {
         let mut texts = Vec::new();
         let mut titles = Vec::new();
         let mut has_halted = false;
+        let mut nothing = BridgeError::NotFound;
         for name in names {
             if has_halted {
                 texts.push(format!("## {name}\n{LEFT}"));
@@ -536,7 +579,10 @@ impl Visit<'_> {
                 Ok(Some(text)) => text,
                 Err(BridgeError::NotFound) => UNLISTED.to_owned(),
                 Err(BridgeError::Ambiguous) => TWINS.to_owned(),
-                Err(BridgeError::NotWritable) => REFUSED.to_owned(),
+                Err(BridgeError::NotWritable) => {
+                    nothing = BridgeError::Refused;
+                    REFUSED.to_owned()
+                }
                 Err(error) if titles.is_empty() || is_withdrawn(error) => return Err(error),
                 Ok(None) if titles.is_empty() => return Ok(Outcome::Uncertain),
                 Ok(None) | Err(_) => {
@@ -546,7 +592,7 @@ impl Visit<'_> {
             };
             texts.push(format!("## {name}\n{}", unheaded(&text)));
         }
-        if titles.is_empty() { Err(BridgeError::NotFound) } else { Ok(Outcome::Read(texts.join("\n\n"))) }
+        if titles.is_empty() { Err(nothing) } else { Ok(Outcome::Read(texts.join("\n\n"))) }
     }
 
     /// Isi satu percakapan. `None` seperti di [`Self::open`]. Judulnya ditambahkan ke `titles` sesudah terbaca.
@@ -576,12 +622,16 @@ impl Visit<'_> {
     /// Layar dengan percakapan itu terbuka, dan judulnya seperti yang terbaca di sana. `None` bila sudah diklik tetapi
     /// judulnya tidak pernah muncul. `Err` berarti belum diklik. `others` adalah judul yang sudah dibuka sebelumnya.
     fn open(&self, name: &str, others: &[String]) -> Result<Option<(Sight, String)>, BridgeError> {
+        again_while_unanswered(|| self.open_once(name, others))
+    }
+
+    fn open_once(&self, name: &str, others: &[String]) -> Result<Option<(Sight, String)>, BridgeError> {
         let (sight, since) = self.seek(name)?;
         if let Some(title) = sight.heading(name).map(|line| line.text.clone()) {
             return Ok(Some((sight, title)));
         }
         let [row] = sight.listed(name)[..] else { return Err(BridgeError::Ambiguous) };
-        let at = pressable(self.screen, &self.window, &sight, row).map_err(|error| match error {
+        let at = openable(self.screen, &self.window, &sight, row).map_err(|error| match error {
             // Hanya baris ini yang ditolak, bukan jendelanya.
             BridgeError::Moved => BridgeError::NotWritable,
             error => error,
@@ -646,6 +696,37 @@ impl Visit<'_> {
     fn beside(&self, heading: &Line) -> (f64, f64) {
         (f64::midpoint(heading.area.x, self.window.area.right()), self.window.area.middle())
     }
+}
+
+/// Layar yang memuat tulisan itu. Kursor yang berkedip di belakangnya kadang terbaca sebagai huruf, jadi yang belum
+/// terlihat dicari lagi di gambar berikutnya. Yang terakhir dikembalikan apa adanya.
+fn until_seen<T>(
+    look: impl Fn() -> Result<T, BridgeError>,
+    sight: impl Fn(&T) -> &Sight,
+    mark: &Mark,
+) -> Result<T, BridgeError> {
+    let mut seen = look()?;
+    for _ in 1..TRIES {
+        if !sight(&seen).find(&mark.text).is_empty() {
+            break;
+        }
+        thread::sleep(GLIDE);
+        seen = look()?;
+    }
+    Ok(seen)
+}
+
+/// Mencoba lagi yang gagal hanya karena gambar atau bacaannya terlambat. `Err` dari `attempt` selalu berarti belum ada
+/// yang diklik.
+fn again_while_unanswered<T>(attempt: impl Fn() -> Result<T, BridgeError>) -> Result<T, BridgeError> {
+    let mut last = attempt();
+    for _ in 1..TRIES {
+        if !matches!(last, Err(BridgeError::TargetUnavailable)) {
+            break;
+        }
+        last = attempt();
+    }
+    last
 }
 
 /// Dihentikan atau dicabut orangnya, jadi tidak ada yang diserahkan.
@@ -835,6 +916,39 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+
+    /// Kursor yang berkedip membuat "40 kg" terbaca "40 kgI" di satu gambar, dan benar di gambar berikutnya.
+    #[test]
+    fn a_mark_is_looked_for_again_before_giving_up() {
+        let window = Area { x: 0., y: 0., width: 800., height: 600. };
+        let sight = |text: &str| {
+            Sight::new(window, vec![Line { text: text.into(), area: Area { height: 20., ..window } }])
+        };
+        let mark = Mark { text: "Stok 40 kg".into(), window: None };
+        let looks = |texts: &[&str]| {
+            let texts = RefCell::new(texts.iter());
+            let seen = until_seen(|| Ok(sight(texts.borrow_mut().next().unwrap())), |sight| sight, &mark);
+            (seen.unwrap().text(), texts.borrow().len())
+        };
+        assert_eq!(looks(&["Stok 40 kgI", "Stok 40 kg", "Lain"]), ("Stok 40 kg".into(), 1));
+        assert_eq!(looks(&["Lain", "Lain", "Lain", "Stok 40 kg"]), ("Lain".into(), 1), "tidak tanpa akhir");
+    }
+
+    /// Satu gambar yang terlambat tidak lagi menghentikan kunjungan ke semua percakapan sesudahnya.
+    #[test]
+    fn only_a_late_answer_is_asked_for_again() {
+        let ask = |answers: &[Result<u8, BridgeError>]| {
+            let asked = RefCell::new(answers.iter());
+            let end = again_while_unanswered(|| *asked.borrow_mut().next().expect("sudah berhenti bertanya"));
+            (end, asked.borrow().len())
+        };
+        let late = Err(BridgeError::TargetUnavailable);
+        assert_eq!(ask(&[late, Ok(7), Ok(8)]), (Ok(7), 1));
+        assert_eq!(ask(&[late, late, late, Ok(7)]), (late, 1), "tidak tanpa akhir");
+        for error in [BridgeError::Moved, BridgeError::Withdrawn, BridgeError::Covered] {
+            assert_eq!(ask(&[Err(error), Ok(7)]), (Err(error), 1), "{error:?}");
+        }
+    }
 
     /// 27 Desember 2026: pengenal yang teliti gagal di setiap layar WhatsApp, sedangkan yang cepat membaca semuanya.
     #[test]

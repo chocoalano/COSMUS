@@ -6,6 +6,7 @@
 
 use std::{
     collections::{HashMap, VecDeque},
+    sync::atomic::Ordering,
     time::{Duration, Instant},
 };
 
@@ -21,8 +22,9 @@ use cosmus_domain::{
     work::{Ability, Role},
 };
 use cosmus_egress::{Ask, BotAnswer, BotToken, Button as Key, EgressError, Letter};
+use cosmus_platform_bridge::OsSession;
 use cosmus_presence::{Act, PROOF_LIFE};
-use cosmus_sso_client::{Confirmation, Need};
+use cosmus_sso_client::{Confirmation, LockReason, Need};
 use cosmus_storage_sqlite::{
     Actor, BotLink, Button, ChatMessage, ChatPairing, EgressRefusal, Handled, Outgoing, ReportPolicy,
     SendEnd, StoreError, Workflow, Workspace,
@@ -55,6 +57,8 @@ const PACE: Duration = Duration::from_secs(1);
 const BACKOFF_MS: std::ops::RangeInclusive<i64> = 5 * SECOND_MS..=MINUTE_MS;
 /// Konflik pertama bisa berasal dari `getUpdates` milik COSMUS sendiri yang belum ditutup Telegram.
 const CONFLICT_WAIT_MS: i64 = 30 * SECOND_MS;
+/// Jeda mencari ruang kerja yang melayani chat selama Keychain belum terbuka.
+const RESUME_AGAIN_MS: i64 = 30 * SECOND_MS;
 const CONFLICT_MEMORY_MS: i64 = 10 * MINUTE_MS;
 const MESSAGES_SHOWN: usize = 10;
 const RUNS_SHOWN: usize = 10;
@@ -488,6 +492,63 @@ impl AppService {
         })
     }
 
+    /// Sesudah COSMUS dibuka lagi, membuka ruang kerja yang chat-nya mengelola tim, supaya perintahnya tetap dilayani
+    /// seperti selagi terkunci. Layarnya tidak ikut terbuka. Hanya selama komputernya terbuka, dan hanya sampai kuncinya
+    /// dibuka orangnya untuk pertama kali. Bila ada beberapa ruang kerja seperti itu, orangnya yang memilih.
+    fn resume_serving(&self) {
+        let now_ms = self.sessions.now_ms();
+        let is_waiting = self.present().is_some_and(|present| present.is_locked)
+            && self.sessions.status().is_ok_and(|status| status.lock == Some(LockReason::Started));
+        if !is_waiting
+            || now_ms < self.resume_after_ms.load(Ordering::Acquire)
+            || self.desktop.session() != OsSession::Interactive
+            || self.open().is_some()
+        {
+            return;
+        }
+        let found = self.workspace_in_charge();
+        let after_ms = match found {
+            // Keychain yang belum terbuka dicoba lagi. Kegagalan lain menunggu orangnya, yang melihat sebabnya di layar.
+            Err(AppError::Store(StoreError::VaultUnavailable)) => now_ms + RESUME_AGAIN_MS,
+            Err(error) => {
+                self.journal.failure(now_ms, "workspace.not_resumed", error.code());
+                i64::MAX
+            }
+            Ok(has_opened) => {
+                if has_opened {
+                    self.journal.note(now_ms, "workspace.resumed");
+                }
+                i64::MAX
+            }
+        };
+        self.resume_after_ms.store(after_ms, Ordering::Release);
+    }
+
+    /// `true` bila tepat satu ruang kerja melayani chat pengelola tim, dan sekarang sudah dibuka.
+    fn workspace_in_charge(&self) -> Result<bool, AppError> {
+        let session = self.sessions.authorize(Need::Away)?;
+        let account = &session.principal().id;
+        let entries = self.registry().workspaces(account)?;
+        let mut found = None;
+        for entry in entries.into_iter().filter(|entry| entry.is_ready && entry.has_access) {
+            let binding = self.registry().workspace_binding(account, &entry.id)?;
+            let bot = Workspace::open(&self.data_dir, &*self.vault, &binding)?.bot()?;
+            let is_in_charge = bot.is_some_and(|bot| {
+                bot.state == ConnectionState::Active
+                    && bot.chat.is_some_and(|chat| {
+                        chat.is_entitled && chat.manages_team && chat.principal_id == *account
+                    })
+            });
+            if is_in_charge && found.replace(entry.id).is_some() {
+                return Ok(false);
+            }
+        }
+        let Some(id) = found else { return Ok(false) };
+        self.open_for(&session, &id, false)?;
+        self.wake_flow.notify_one();
+        Ok(true)
+    }
+
     /// `None` selama tidak ada yang boleh dilayani. Ini satu-satunya tempat yang menentukannya.
     fn duty(&self) -> Option<Duty> {
         let present = self.present()?;
@@ -509,6 +570,7 @@ impl AppService {
             return false;
         }
         self.settle();
+        self.resume_serving();
         let Some((duty, after, count)) = self.next_poll() else { return false };
         let Some(token) = self.bot_token(&duty) else {
             on_change();

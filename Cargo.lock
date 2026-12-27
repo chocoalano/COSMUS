@@ -1233,6 +1233,8 @@ dependencies = [
  "cosmus-workflow-engine",
  "dirs",
  "getrandom 0.4.4",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "openidconnect",
  "secrecy",
  "serde",

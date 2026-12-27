@@ -15,8 +15,8 @@ use crate::{
 
 #[derive(Debug, Default, Clone)]
 pub struct NativeDesktop {
-    /// Hanya diisi tes: identitas untuk proses ini sendiri, dan penanda tangan yang terlihat di OS.
-    own: Option<(App, Signer)>,
+    /// Hanya diisi tes: identitas untuk proses bernomor itu, dan penanda tangan yang terlihat di OS.
+    own: Option<(App, Signer, i32)>,
 }
 
 impl NativeDesktop {
@@ -24,14 +24,30 @@ impl NativeDesktop {
     /// `signer`.
     #[cfg(feature = "test-support")]
     pub fn for_own_window(app: App, signer: Signer) -> Self {
-        Self { own: Some((app, signer)) }
+        Self::for_process(app, signer, std::process::id())
+    }
+
+    /// Desktop yang hanya mengenal satu proses. Proses lain dibaca dan diklik seperti aplikasi sungguhan, dengan izin
+    /// macOS yang sebenarnya.
+    #[cfg(feature = "test-support")]
+    pub fn for_process(app: App, signer: Signer, pid: u32) -> Self {
+        Self { own: i32::try_from(pid).ok().map(|pid| (app, signer, pid)) }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn prefer_quick_reader(&self) {
+        macos_screen::prefer_quick_reader();
+    }
+
+    /// Jendelanya milik proses ini sendiri, jadi tidak butuh izin macOS.
+    fn is_own_window(&self) -> bool {
+        self.own.as_ref().is_some_and(|(.., pid)| u32::try_from(*pid) == Ok(std::process::id()))
     }
 
     fn look(&self, app: &App) -> Option<(SeenApp, Option<i32>)> {
-        let Some((own, signer)) = &self.own else { return apps::look(app) };
-        let pid = i32::try_from(std::process::id()).ok();
+        let Some((own, signer, pid)) = &self.own else { return apps::look(app) };
         let seen = SeenApp { signer: Some(signer.clone()), copies: 1, is_developer_tool: false };
-        (own == app).then_some((seen, pid))
+        (own == app).then_some((seen, Some(*pid)))
     }
 
     /// PID aplikasi yang tepat satu, dari penanda tangan yang sama, dan tidak terlarang untuk aksi ini.
@@ -66,7 +82,7 @@ impl NativeDesktop {
 
     fn reach(&self) -> Reach {
         #[cfg(feature = "test-support")]
-        if self.own.is_some() {
+        if self.is_own_window() {
             return Reach::OwnProcess;
         }
         Reach::Apps
@@ -102,7 +118,7 @@ impl NativeDesktop {
 
 impl Desktop for NativeDesktop {
     fn permission(&self) -> Permission {
-        if self.own.is_some() { Permission::Granted } else { macos_ax::permission() }
+        if self.is_own_window() { Permission::Granted } else { macos_ax::permission() }
     }
 
     fn request_permission(&self) {
@@ -110,7 +126,7 @@ impl Desktop for NativeDesktop {
     }
 
     fn screen_permission(&self) -> Permission {
-        if self.own.is_some() { Permission::Granted } else { macos_screen::permission() }
+        if self.is_own_window() { Permission::Granted } else { macos_screen::permission() }
     }
 
     fn request_screen_permission(&self) {
@@ -118,7 +134,7 @@ impl Desktop for NativeDesktop {
     }
 
     fn input_permission(&self) -> Permission {
-        if self.own.is_some() { Permission::Granted } else { crate::macos_hand::permission() }
+        if self.is_own_window() { Permission::Granted } else { crate::macos_hand::permission() }
     }
 
     fn check_reader(&self) -> Result<Clarity, BridgeError> {

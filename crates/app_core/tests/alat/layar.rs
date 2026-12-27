@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Mutex, MutexGuard},
+    sync::{Mutex, MutexGuard, OnceLock},
     thread,
     time::Duration,
 };
@@ -11,7 +11,9 @@ use cosmus_approval::{
     Action, App, ApprovedStep, Around, Control, ControlKind, Frame, Mark, SeenApp, SeenElement, Signer, Spot,
 };
 use cosmus_domain::automation::Platform;
-use cosmus_platform_bridge::{BridgeError, Clarity, Desktop, FoundApp, OsSession, Outcome, Permission};
+use cosmus_platform_bridge::{
+    BridgeError, Clarity, Desktop, FoundApp, NativeDesktop, OsSession, Outcome, Permission,
+};
 
 pub struct Screen {
     pub permission: Permission,
@@ -65,6 +67,8 @@ pub struct Screen {
 #[derive(Default)]
 pub struct FakeDesktop {
     screen: Mutex<Screen>,
+    /// Bila diisi, jendelanya sungguh dilihat dan diklik. Yang tiruan tinggal nama aplikasinya.
+    real: OnceLock<NativeDesktop>,
 }
 
 pub fn editor() -> App {
@@ -126,6 +130,10 @@ impl FakeDesktop {
         self.screen.lock().unwrap()
     }
 
+    pub fn become_real(&self, desktop: NativeDesktop) {
+        self.real.set(desktop).expect("baru sekali");
+    }
+
     /// Kembali ke keadaan semula. Catatan efeknya tetap ada.
     pub fn reset(&self) {
         let mut screen = self.screen();
@@ -140,7 +148,7 @@ impl FakeDesktop {
 
 impl Desktop for FakeDesktop {
     fn permission(&self) -> Permission {
-        self.screen().permission
+        self.real.get().map_or_else(|| self.screen().permission, Desktop::permission)
     }
 
     fn request_permission(&self) {
@@ -148,7 +156,7 @@ impl Desktop for FakeDesktop {
     }
 
     fn screen_permission(&self) -> Permission {
-        self.screen().screen_permission
+        self.real.get().map_or_else(|| self.screen().screen_permission, Desktop::screen_permission)
     }
 
     fn request_screen_permission(&self) {
@@ -156,10 +164,13 @@ impl Desktop for FakeDesktop {
     }
 
     fn input_permission(&self) -> Permission {
-        self.screen().input_permission
+        self.real.get().map_or_else(|| self.screen().input_permission, Desktop::input_permission)
     }
 
     fn check_reader(&self) -> Result<Clarity, BridgeError> {
+        if let Some(real) = self.real.get() {
+            return real.check_reader();
+        }
         let mut screen = self.screen();
         screen.reader_checks += 1;
         match (screen.is_unreadable, screen.is_rough) {
@@ -170,7 +181,7 @@ impl Desktop for FakeDesktop {
     }
 
     fn session(&self) -> OsSession {
-        self.screen().session
+        self.real.get().map_or_else(|| self.screen().session, Desktop::session)
     }
 
     fn running(&self) -> Vec<FoundApp> {
@@ -198,7 +209,10 @@ impl Desktop for FakeDesktop {
         Some(SeenApp { signer: screen.signer.clone(), copies, is_developer_tool: screen.is_developer_tool })
     }
 
-    fn element(&self, _: &App, action: &Action) -> Option<SeenElement> {
+    fn element(&self, app: &App, action: &Action) -> Option<SeenElement> {
+        if let Some(real) = self.real.get() {
+            return real.element(app, action);
+        }
         let mut screen = self.screen();
         screen.searches += 1;
         let needed = if action.is_on_screen() { screen.screen_permission } else { screen.permission };
@@ -224,7 +238,10 @@ impl Desktop for FakeDesktop {
         })
     }
 
-    fn controls(&self, _: &App) -> Result<Vec<Control>, BridgeError> {
+    fn controls(&self, app: &App) -> Result<Vec<Control>, BridgeError> {
+        if let Some(real) = self.real.get() {
+            return real.controls(app);
+        }
         let kind = |label: &str| match label {
             "Isi" => ControlKind::TextArea,
             "Kirim" => ControlKind::Button,
@@ -237,7 +254,10 @@ impl Desktop for FakeDesktop {
         Ok(screen.fields.keys().map(|label| control(kind(label), label)).collect())
     }
 
-    fn marks(&self, _: &App) -> Result<Vec<Mark>, BridgeError> {
+    fn marks(&self, app: &App) -> Result<Vec<Mark>, BridgeError> {
+        if let Some(real) = self.real.get() {
+            return real.marks(app);
+        }
         let mut screen = self.screen();
         screen.looks += 1;
         if screen.is_unreadable {
@@ -246,7 +266,10 @@ impl Desktop for FakeDesktop {
         Ok(screen.marks.iter().map(|text| Mark { text: text.clone(), window: None }).collect())
     }
 
-    fn talks(&self, _: &App) -> Result<Vec<Mark>, BridgeError> {
+    fn talks(&self, app: &App) -> Result<Vec<Mark>, BridgeError> {
+        if let Some(real) = self.real.get() {
+            return real.talks(app);
+        }
         let mut screen = self.screen();
         screen.looks += 1;
         if screen.is_unreadable {
@@ -256,6 +279,10 @@ impl Desktop for FakeDesktop {
     }
 
     fn perform(&self, step: ApprovedStep, may_go_on: &dyn Fn() -> bool) -> Outcome {
+        if let Some(real) = self.real.get() {
+            self.screen().effects.push(step.scope().step.action.clone());
+            return real.perform(step, may_go_on);
+        }
         let before = self.screen().before_effect.take();
         if let Some(before) = before {
             before();

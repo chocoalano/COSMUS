@@ -262,6 +262,36 @@ pub fn judge_press(label: Option<&str>, around: Option<&Around>) -> Result<(), D
     if needs_words && texts.is_empty() { Err(Denied::ImpactUnknown) } else { Ok(()) }
 }
 
+/// Membuka satu percakapan untuk dibaca, dari baris yang terbukti bagian dari daftarnya. Nama grup dan cuplikan pesannya
+/// boleh menyebut "bayar" atau "hapus", karena di sana kata itu bukan nama tombol. `button` adalah nama tombol terlarang
+/// di titik itu menurut aplikasinya. Yang menyerupai tombol atau berada di dialog tetap dinilai [`judge_press`].
+pub fn judge_row(name: &str, button: Option<&str>, around: &Around) -> Result<(), Denied> {
+    let row = plain(name);
+    let is_button_word = [PROHIBITED, GENERAL, SENDS].into_iter().any(|list| is_one_of(&row, list));
+    if around.frame == Frame::Dialog || is_button_word {
+        return if button.is_some() {
+            Err(Denied::Prohibited)
+        } else {
+            judge_press(Some(name), Some(around))
+        };
+    }
+    if row.is_empty() || button.is_some_and(|button| !is_about_row(button, &row)) {
+        return Err(Denied::Prohibited);
+    }
+    Ok(())
+}
+
+/// Aplikasi bisa menamai seluruh barisnya, mulai dari nama percakapannya sampai isi pesannya. Kata terlarang sebelum nama
+/// itu berarti tombolnya melakukan sesuatu pada percakapannya, misalnya "Hapus Tim Gudang".
+fn is_about_row(button: &str, row: &str) -> bool {
+    let button = plain(button);
+    let first = row.split(' ').next().unwrap_or_default();
+    let mut before = button.split(' ').take_while(|word| *word != first).collect::<Vec<_>>();
+    let has_name = before.len() < button.split(' ').count();
+    before.retain(|word| !word.is_empty());
+    has_name && !has_any(&before.join(" "), PROHIBITED)
+}
+
 /// Artinya baru diketahui dari tulisan di seluruh jendelanya.
 pub fn needs_window(label: &str) -> bool {
     let name = plain(label);
@@ -311,10 +341,12 @@ pub fn plain(label: &str) -> String {
     words(label).chars().filter_map(latin_look).collect()
 }
 
-/// Huruf kecil dipisah satu spasi, tanpa tanda baca seperti "…" di akhir label. Simbol lain dipertahankan supaya
+/// Huruf kecil dipisah satu spasi, tanpa tanda baca seperti "…" di akhir label, dan tanpa kursor ketikan yang terbaca
+/// sebagai "|". Simbol lain dipertahankan supaya
 /// "Save & Send" tidak menyerupai label yang dikenal.
 pub fn words(label: &str) -> String {
-    let split =
-        |c: char| c.is_whitespace() || matches!(c, '.' | '…' | ':' | '!' | '?' | ',' | '(' | ')' | '-' | '/');
+    let split = |c: char| {
+        c.is_whitespace() || matches!(c, '.' | '…' | ':' | '!' | '?' | ',' | '(' | ')' | '-' | '/' | '|')
+    };
     label.to_lowercase().split(split).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
 }
