@@ -22,7 +22,7 @@ Dengan **Langsung baca**, permintaan Anda dari Telegram dikerjakan tanpa pertany
 
 Kirim di Telegram: `/task Raka Laporkan isi semua chat grup WhatsApp hari ini`. Ganti Raka dengan nama agen Anda. Daftarnya ada di `/agents`.
 
-Agennya mengabari saat menerima, mulai membaca, dan selesai. Laporannya datang sebagai pesan berikutnya. Selama membaca, jendela WhatsApp tampil ke depan dan percakapannya dibuka satu per satu, jadi jangan dipakai dulu. Pesan yang dibuka bisa tercatat sudah dibaca, dan pengirimnya bisa melihatnya.
+Agennya mengabari saat menerima, mulai membaca, dan selesai. Laporannya datang sebagai pesan berikutnya. Percakapan yang tidak terbaca disebut di akhir laporan itu beserta sebabnya. Selama membaca, jendela WhatsApp tampil ke depan dan percakapannya dibuka satu per satu, jadi jangan dipakai dulu. Pesan yang dibuka bisa tercatat sudah dibaca, dan pengirimnya bisa melihatnya.
 
 Bila agennya memakai model cloud, bot menanyakan pengirimannya dulu. Tekan **Kirim ke cloud** selagi COSMUS tidak terkunci.
 
@@ -30,7 +30,7 @@ Bila agennya memakai model cloud, bot menanyakan pengirimannya dulu. Tekan **Kir
 
 | Yang tampil di Telegram | Yang dilakukan |
 | --- | --- |
-| **Menyimpan** tugasnya, karena aplikasi atau izinnya belum ada | Di komputer, buka Kantor dan tekan tombol di kartu **Menunggu izin Anda**. Pekerjaannya dilanjutkan sendiri, jadi tidak perlu dikirim ulang. |
+| **Menyimpan** tugasnya, karena aplikasi atau izinnya belum ada | Di komputer, buka Kantor. Di kartu **Menunggu izin Anda**, tekan **Izinkan**, lalu **Izinkan dan kerjakan**. Bila izin macOS belum ada, kartunya menampilkan **Minta izin**. Pekerjaannya dilanjutkan sendiri, jadi tidak perlu dikirim ulang. |
 | **Menyimpan** tugasnya, karena aplikasinya tidak terbuka atau daftarnya tidak terbaca | Buka aplikasinya dan tampilkan daftar percakapannya. Pekerjaannya dilanjutkan dalam sekitar satu menit. |
 | **Setujui rencana** | **Langsung baca** belum menyala, atau tugasnya diberikan oleh agen lain. Tekan **Setujui**. |
 | **Bahan belum ada** | Tekan **Baca aplikasinya dan lanjutkan**. |

@@ -83,7 +83,11 @@ impl AppService {
         let running = self.running_apps().await?;
         let mut named = running.iter().filter(|found| mentions(&found.name, name));
         match (named.next(), named.next()) {
-            (Some(found), None) => self.register_app(&found.app.id).await.map(Some),
+            (Some(found), None) => {
+                let id = self.register_app(&found.app.id).await?;
+                self.retry_orders();
+                Ok(Some(id))
+            }
             _ => Ok(None),
         }
     }

@@ -483,14 +483,23 @@ fn one_press_in_the_office_carries_out_what_the_chat_asked(cx: &mut TestAppConte
     assert!(window.back.app.opened().unwrap().unwrap().board.targets.is_empty());
     window.back.screen.screen().editor_name = "WhatsApp".into();
     window.click("beri-izin-0");
-    window.wait_for("Belum diizinkan");
+    // Identitas dan akibatnya tampil di kartu yang sama, dan belum ada yang diizinkan.
     window.wait_for("siapa pun yang memegang Telegram Anda bisa meminta isi aplikasi ini");
+    window.wait_for(&editor().id);
+    assert_eq!(window.screen(), Screen::Workspace);
+    window.click("atur-izin-0");
+    window.wait_for("Belum diizinkan");
+    window.click("menu-kantor");
+    assert!(!window.back.app.opened().unwrap().unwrap().board.targets[0].is_enabled);
     assert!(window.back.screen.effects().is_empty(), "belum ada yang dibaca");
-    window.click("izinkan-aplikasi");
+    window.click("izinkan-langsung-0");
     window.wait_for("Permintaan membaca dari Telegram Anda langsung dikerjakan");
     until("laporannya sampai", || heard("Hasil “laporkan isi semua grup WhatsApp”"));
     assert!(!heard("Setujui rencana"), "{:#?}", telegram.texts(OWNER));
     assert_eq!(window.back.screen.effects().len(), 1);
+    let target = window.back.app.opened().unwrap().unwrap().board.targets[0].clone();
+    let is_reading = |key: &ActionKey| ActionKey::ON_REQUEST.contains(key);
+    assert!(target.reads_on_request && target.allowed.iter().all(is_reading), "{:?}", target.allowed);
     window.click("menu-kantor");
     window.settle();
     window.assert_hidden("Menunggu izin Anda");

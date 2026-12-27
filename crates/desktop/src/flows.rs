@@ -33,6 +33,9 @@ use crate::{
 const DIRECT: &str = "Permintaan Anda dari Telegram langsung dikerjakan, juga saat COSMUS terkunci, selama komputernya \
                       sendiri terbuka. Laporannya dikirim ke chat itu, jadi siapa pun yang memegang Telegram Anda bisa \
                       meminta isi aplikasi ini. Mengetik, menekan tombol, dan mengirim tetap ditanyakan.";
+const ON_SCREEN: &str =
+    "COSMUS menangkap jendelanya, membaca tulisannya di perangkat ini, dan gambarnya langsung dilepas.";
+const SEEN_TALK: &str = "Percakapan yang dibuka bisa ditandai sudah dibaca.";
 const ASKED: &str = "Setiap pembacaan ditanyakan dulu, lewat aplikasi ini atau tombol di Telegram.";
 const RELEASE: &str = "mengizinkan otomasi berjalan lagi";
 const GOAL_CHARS: usize = 1_000;
@@ -190,6 +193,25 @@ pub(crate) struct NewGrant {
 }
 
 impl NewGrant {
+    /// Cukup untuk membaca, dan langsung dikerjakan bila diminta dari chat. Kosong bila aplikasinya tidak boleh dibaca.
+    /// Izin lama yang masih berlaku tetap ikut.
+    pub fn to_read(target: &AppGrant) -> Option<Self> {
+        let suggested = suggested(target);
+        let has = |key: &ActionKey| target.is_enabled && target.allowed.contains(key);
+        let is_wanted = |key: &ActionKey| suggested.contains(key) || has(key);
+        (!suggested.is_empty()).then(|| Self {
+            id: target.id.clone(),
+            version: target.version,
+            name: target.name.clone(),
+            allowed: ActionKey::PLANNABLE.iter().copied().filter(is_wanted).collect(),
+            reads_on_request: true,
+        })
+    }
+
+    pub fn target(&self) -> &str {
+        &self.id
+    }
+
     pub fn act(&self) -> Act {
         Act::on(Purpose::GrantTarget, &self.id)
     }
@@ -201,6 +223,15 @@ impl NewGrant {
         } else {
             "mengizinkan COSMUS mengendalikan satu aplikasi"
         }
+    }
+}
+
+/// Yang harus diketahui sebelum menyalakan Langsung baca.
+pub(crate) fn direct_terms(target: &AppGrant) -> String {
+    if talk_app(&target.name).is_some() {
+        format!("{ON_SCREEN} {SEEN_TALK} {DIRECT}")
+    } else {
+        format!("{ON_SCREEN} {DIRECT}")
     }
 }
 
@@ -288,8 +319,8 @@ impl Shell {
         );
     }
 
-    /// Aplikasi yang ditunggu perintah dari chat. Yang belum terdaftar didaftarkan dulu dalam keadaan mati, supaya
-    /// orangnya langsung melihat identitas dan izinnya.
+    /// Aplikasi yang ditunggu perintah dari chat. Yang belum terdaftar didaftarkan dulu dalam keadaan mati, lalu
+    /// identitas dan izinnya tampil di kartu yang sama.
     pub(crate) fn allow_waiting(&mut self, unmet: Unmet, window: &mut Window, cx: &mut Context<Self>) {
         let app = match unmet {
             Unmet { target_id: Some(id), .. } => return self.complete_app(id, true, window, cx),
@@ -298,19 +329,22 @@ impl Shell {
         };
         let name = app.clone();
         let work = async move |feed: Arc<Feed>| feed.app.register_named(&name).await;
-        let then =
-            move |shell: &mut Self, id: Result<_, AppError>, window: &mut Window, cx: &mut Context<Self>| {
-                match id {
-                    Ok(Some(id)) => shell.complete_app(id, true, window, cx),
-                    Ok(None) => {
-                        let text = format!(
-                            "{app} tidak ditemukan. Buka dulu aplikasinya di komputer ini, lalu tekan lagi."
-                        );
-                        shell.notice = Some(Notice::new(Tone::Attention, text));
-                    }
-                    Err(error) => shell.note(&error),
+        let then = move |shell: &mut Self,
+                         id: Result<Option<String>, AppError>,
+                         window: &mut Window,
+                         cx: &mut Context<Self>| {
+            match id {
+                Ok(Some(id)) if shell.target(&id).and_then(NewGrant::to_read).is_some() => cx.notify(),
+                Ok(Some(id)) => shell.complete_app(id, true, window, cx),
+                Ok(None) => {
+                    let text = format!(
+                        "{app} tidak ditemukan. Buka dulu aplikasinya di komputer ini, lalu tekan lagi."
+                    );
+                    shell.notice = Some(Notice::new(Tone::Attention, text));
                 }
-            };
+                Err(error) => shell.note(&error),
+            }
+        };
         self.run_async("Mencari aplikasi…", work, then, window, cx);
     }
 
@@ -356,7 +390,7 @@ impl Shell {
         self.run_async("Mendaftarkan…", work, then, window, cx);
     }
 
-    fn target(&self, id: &str) -> Option<&AppGrant> {
+    pub(crate) fn target(&self, id: &str) -> Option<&AppGrant> {
         self.board()?.targets.iter().find(|target| target.id == id)
     }
 
@@ -400,6 +434,10 @@ impl Shell {
             allowed,
             reads_on_request,
         };
+        self.permit(new, window, cx);
+    }
+
+    pub(crate) fn permit(&mut self, new: NewGrant, window: &mut Window, cx: &mut Context<Self>) {
         if self.needs_pin() {
             self.open_browser(Goal::Grant(new), window, cx);
             return;
@@ -1047,12 +1085,7 @@ impl Shell {
             .child(row("aksi", "Membaca isinya").children(reading))
             .child(muted(
                 "aksi-layar-bantuan",
-                if is_talk {
-                    "COSMUS menangkap jendelanya, membaca tulisannya di perangkat ini, dan gambarnya langsung dilepas. \
-                     Percakapan yang dibuka bisa ditandai sudah dibaca."
-                } else {
-                    "COSMUS menangkap jendelanya, membaca tulisannya di perangkat ini, dan gambarnya langsung dilepas."
-                },
+                if is_talk { format!("{ON_SCREEN} {SEEN_TALK}") } else { ON_SCREEN.to_owned() },
             ))
             .children(direct.map(|direct| {
                 div()

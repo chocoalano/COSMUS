@@ -162,8 +162,12 @@ impl AppService {
                 grant_of(workspace, &target_id)
             })
             .map_err(|error| why_unread(&error))?;
+        // Izinnya disebut lebih dulu, karena tanpa itu membuka kunci atau mengizinkan otomasi tidak ada gunanya.
+        if !grant.is_enabled {
+            return Err(Why::AppNotReady);
+        }
         // Aplikasi yang selalu ditanyakan tidak dilihat selama orangnya tidak bisa menjawab.
-        let is_direct = order.is_own && grant.is_enabled && grant.reads_on_request;
+        let is_direct = order.is_own && grant.reads_on_request;
         if !is_direct {
             if self.present().is_none_or(|present| present.is_locked) {
                 return Err(Why::Locked);

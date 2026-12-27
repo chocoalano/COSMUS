@@ -150,7 +150,7 @@ mod macos {
             ("Hapus akun", 160.),
             ("Kembar", 120.),
             ("Kembar", 80.),
-            ("Arisan RW 8", 40.),
+            ("Arisan RW 8", 330.),
         ] {
             // SAFETY: selector-nya ada pada `buttons`, yang hidup selama proses ini berjalan.
             #[expect(unsafe_code)]

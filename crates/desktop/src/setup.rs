@@ -6,9 +6,10 @@ use gpui::{Context, Div, Role, Stateful, Window, div, prelude::*, px};
 
 use crate::{
     feed::Automation,
+    flows::{self, NewGrant},
     screens::TIGHT,
     shell::{Page, Shell},
-    theme,
+    text, theme,
     widgets::{self, Look, button, muted, panel},
 };
 
@@ -133,6 +134,9 @@ impl Shell {
         opened: &OpenedWorkspace,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let waited = unmet.target_id.as_deref().filter(|_| unmet.needed == Needed::App);
+        let offer =
+            waited.and_then(|id| self.target(id)).and_then(|app| Some((app, NewGrant::to_read(app)?)));
         let app = unmet.app.as_deref().unwrap_or("aplikasi yang Anda sebut");
         let agent = opened.office.agents.iter().find(|agent| Some(&agent.id) == unmet.agent_id.as_ref());
         let agent = agent.map_or("Agen Anda", |agent| agent.name.as_str());
@@ -153,6 +157,19 @@ impl Shell {
                 Step::Screen.action(),
             ),
         };
+        let row = div().id(("izin", index)).role(Role::ListItem).aria_label(name.clone()).py_2().flex();
+        if let Some((target, grant)) = offer {
+            return row
+                .flex_col()
+                .gap_2()
+                .child(widgets::line("izin-nama", name))
+                .child(muted(
+                    "izin-identitas",
+                    format!("{} · {}", target.app.id, text::signer(&target.app.signer)),
+                ))
+                .child(muted("izin-akibat", flows::direct_terms(target)))
+                .child(self.offer_buttons(index, grant, cx));
+        }
         let wanted = unmet.clone();
         let go = button(
             format!("beri-izin-{index}"),
@@ -166,13 +183,7 @@ impl Shell {
             }),
         )
         .aria_label(format!("{label}: {name}"));
-        div()
-            .id(("izin", index))
-            .role(Role::ListItem)
-            .aria_label(name.clone())
-            .py_2()
-            .flex()
-            .flex_wrap()
+        row.flex_wrap()
             .items_center()
             .gap_3()
             .child(
@@ -183,6 +194,27 @@ impl Shell {
                     .child(muted("izin-sebab", why)),
             )
             .child(go)
+    }
+
+    /// Mengizinkan aplikasinya di tempat, atau memilih sendiri aksinya di halaman izinnya.
+    fn offer_buttons(&self, index: usize, grant: NewGrant, cx: &mut Context<Self>) -> Div {
+        let is_ready = self.busy.is_none() && self.may(Ability::Automate);
+        let id = grant.target().to_owned();
+        let allow = button(
+            format!("izinkan-langsung-{index}"),
+            self.busy.unwrap_or("Izinkan dan kerjakan"),
+            Look::Primary,
+            is_ready,
+            cx.listener(move |shell, _, window, cx| shell.permit(grant.clone(), window, cx)),
+        );
+        let choose = button(
+            format!("atur-izin-{index}"),
+            "Atur sendiri",
+            Look::Secondary,
+            is_ready,
+            cx.listener(move |shell, _, window, cx| shell.complete_app(id.clone(), true, window, cx)),
+        );
+        div().flex().flex_wrap().gap_3().child(allow).child(choose)
     }
 
     pub(crate) fn setup_card(&self, opened: &OpenedWorkspace, cx: &mut Context<Self>) -> Option<Div> {
