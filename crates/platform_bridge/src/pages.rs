@@ -120,14 +120,16 @@ impl Pages {
         let new: Vec<Moving> = new.into_iter().map(place).collect();
         self.edges = new.iter().fold(self.edges, Edges::around);
         for new in new {
-            match self.moving.iter_mut().find(|old| is_same_spot(old.line.area, new.line.area)) {
-                Some(old) if new.is_clearer_than(old, self.edges, self.way) => *old = new,
-                Some(_) => {}
-                None => {
-                    self.moving.push(new);
-                    has_more = true;
-                }
+            // Satu baris yang terpotong bisa terbaca sebagai beberapa irisan, dan semuanya digantikan baris utuhnya.
+            let is_same = |old: &Moving| is_same_spot(old.line.area, new.line.area);
+            let is_clearer = |old: &Moving| new.is_clearer_than(old, self.edges, self.way);
+            if self.moving.iter().any(|old| is_same(old) && !is_clearer(old)) {
+                continue;
             }
+            let before = self.moving.len();
+            self.moving.retain(|old| !is_same(old));
+            has_more |= self.moving.len() == before;
+            self.moving.push(new);
         }
         self.last = sight.lines;
         has_more
@@ -254,6 +256,12 @@ mod tests {
             let mut line = line(&text, 260., top + jitter);
             // Irisan yang cukup besar dilaporkan lebih tinggi dari baris utuhnya, seperti yang terjadi di macOS 26.
             line.area.height = if is_cut && bottom - top > 8. { 15. } else { bottom - top };
+            // Satu baris yang terpotong bisa terbaca sebagai dua irisan yang bersebelahan.
+            if is_cut {
+                line.area.width = 50.;
+                let area = Area { x: line.area.x + 65., y: line.area.y + 0.4, ..line.area };
+                lines.push(Line { text: format!("a{index}-"), area });
+            }
             lines.push(line);
         }
         Sight::new(WINDOW, lines)
