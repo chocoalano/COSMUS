@@ -4,7 +4,7 @@
 use cosmus_approval::{Way, looks_same};
 use cosmus_domain::automation::READ_CHARS;
 
-use crate::sight::{Area, Line, Sight, in_reading_order};
+use crate::sight::{Area, Line, Sight, in_reading_order, letters};
 
 /// Selisih letak satu tulisan yang tidak bergeser di antara dua pembacaan.
 const NEAR: f64 = 4.;
@@ -88,7 +88,9 @@ impl Pages {
                 columns.iter().any(|x| shares_column(line, *x))
                     && (came_from(line, old, shift) || came_from(line, now, -shift))
             };
-            has_twin(line, old, 0.) && !shift.is_some_and(is_passing)
+            let stays =
+                has_twin(line, old, 0.) || old.iter().chain(&self.still).any(|other| is_flicker(line, other));
+            stays && !shift.is_some_and(is_passing)
         };
         let (still, new): (Vec<&Line>, Vec<&Line>) = now.iter().partition(is_still);
         self.shift += shift.unwrap_or_else(|| {
@@ -106,7 +108,9 @@ impl Pages {
         if !self.has_moved {
             self.has_moved = true;
             let first = std::mem::take(&mut self.moving);
-            let is_still = |old: &Moving| still.iter().any(|line| is_twin(line, &old.line, 0., NEAR));
+            let is_still = |old: &Moving| {
+                still.iter().any(|line| is_twin(line, &old.line, 0., NEAR) || is_flicker(line, &old.line))
+            };
             let (still, moving): (Vec<_>, Vec<_>) = first.into_iter().partition(is_still);
             self.still = still.into_iter().map(|old| old.line).collect();
             self.edges = moving.iter().fold(self.edges, Edges::around);
@@ -209,6 +213,14 @@ fn is_twin(line: &Line, other: &Line, shift: f64, reach: f64) -> bool {
         && looks_same(&line.text, &other.text)
 }
 
+/// Tulisan yang sama di tempat yang sama, walaupun tanda di depannya hanya kadang terbaca.
+fn is_flicker(one: &Line, other: &Line) -> bool {
+    let is_beside = one.area.x < other.area.right() && other.area.x < one.area.right();
+    let seen = letters(&one.text);
+    let is_level = (one.area.middle() - other.area.middle()).abs() <= NEAR;
+    is_level && is_beside && !seen.is_empty() && seen == letters(&other.text)
+}
+
 /// Irisan baris yang terpotong tepi layar berada di tempat yang sama dengan baris utuhnya, walaupun titik tengahnya jauh.
 fn is_same_spot(one: Area, other: Area) -> bool {
     let shared = (one.y + one.height).min(other.y + other.height) - one.y.max(other.y);
@@ -298,6 +310,37 @@ mod tests {
                 assert_eq!(body(&text), talk, "{way} {step}");
                 assert!(text.starts_with("Grup Keluarga\nBudi\nSiap\nTulis pesan\n"), "{text}");
             }
+        }
+    }
+
+    /// Judul yang tetap di tempatnya kadang terbaca dengan tanda di depannya, atau tidak terbaca di satu layar.
+    #[test]
+    fn a_heading_that_flickers_is_not_a_message() {
+        let talk = talk(60);
+        let reads = |lines: &mut Vec<Line>, turn: usize| match turn {
+            0 => {}
+            1 => {
+                let heading = lines.iter_mut().find(|line| line.text == "Grup Keluarga").unwrap();
+                heading.text = "• Grup Keluarga".into();
+                heading.area.x -= 11.;
+            }
+            2 => lines.retain(|line| line.text != "Grup Keluarga"),
+            _ => {}
+        };
+        for order in [[0, 1, 0, 1], [1, 0, 1, 0], [0, 0, 2, 0], [0, 0, 2, 1]] {
+            let seen = |index: usize| {
+                // Sesudah digeser, tempat judulnya jatuh di sela dua pesan, jadi tidak ada pesan yang menggantikannya.
+                let offset = if index == 0 { 0. } else { index as f64 * 154. - 7. };
+                let mut sight = screen(&talk, offset);
+                reads(&mut sight.lines, order[index]);
+                sight
+            };
+            let mut pages = Pages::new(Way::Down, seen(0));
+            (1..order.len()).for_each(|index| assert!(pages.add(seen(index))));
+            let text = pages.text();
+            assert_eq!(text.matches("Grup Keluarga").count(), 1, "{order:?}: {text}");
+            assert!(text.contains("Pesan nomor 30\n"), "{text}");
+            assert!(text.find("Grup Keluarga") < text.find("Tulis pesan"), "bukan bagian isinya: {text}");
         }
     }
 

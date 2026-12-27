@@ -305,7 +305,8 @@ fn is_same_name(heading: &str, name: &str) -> bool {
     looks_same(heading, name) || cut.is_some_and(|start| begins(&plain(start)))
 }
 
-fn letters(text: &str) -> Vec<char> {
+/// Tanpa spasi dan tanda.
+pub fn letters(text: &str) -> Vec<char> {
     plain(text).chars().filter(|letter| letter.is_alphanumeric()).collect()
 }
 
