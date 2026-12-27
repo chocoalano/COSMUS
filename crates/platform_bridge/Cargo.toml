@@ -16,6 +16,10 @@ name = "aplikasi_lain_macos"
 harness = false
 
 [[test]]
+name = "formulir_macos"
+harness = false
+
+[[test]]
 name = "gulir_macos"
 harness = false
 
@@ -24,11 +28,19 @@ name = "layar_macos"
 harness = false
 
 [[test]]
+name = "papan_ketik_macos"
+harness = false
+
+[[test]]
 name = "penghenti_macos"
 harness = false
 
 [[test]]
 name = "percakapan_macos"
+harness = false
+
+[[test]]
+name = "rekaman_macos"
 harness = false
 
 [features]
@@ -53,20 +65,28 @@ libc.workspace = true
 objc2.workspace = true
 objc2-app-kit = { workspace = true, features = [
   "NSAccessibility",
+  "NSBox",
   "NSButton",
+  "NSColor",
   "NSControl",
   "NSApplication",
+  "NSBitmapImageRep",
   "NSDockTile",
   "NSEvent",
+  "NSFont",
   "NSGraphics",
   "NSGraphicsContext",
+  "NSImageRep",
   "NSMenu",
   "NSMenuItem",
   "NSResponder",
   "NSRunningApplication",
+  "NSScreen",
   "NSStatusBar",
   "NSStatusBarButton",
   "NSStatusItem",
+  "NSText",
+  "NSTextField",
   "objc2-core-foundation",
   "objc2-core-graphics",
   "NSView",
@@ -80,6 +100,7 @@ objc2-core-foundation.workspace = true
 objc2-core-graphics.workspace = true
 objc2-event-kit.workspace = true
 objc2-foundation.workspace = true
+objc2-pdf-kit.workspace = true
 objc2-screen-capture-kit.workspace = true
 objc2-security.workspace = true
 objc2-vision.workspace = true
@@ -103,6 +124,7 @@ objc2-app-kit = { workspace = true, features = [
   "NSGraphics",
   "NSClipView",
   "NSParagraphStyle",
+  "NSPopUpButton",
   "NSResponder",
   "NSRunningApplication",
   "NSScreen",
@@ -111,6 +133,7 @@ objc2-app-kit = { workspace = true, features = [
   "NSSlider",
   "NSText",
   "NSTextField",
+  "NSTextView",
   "NSView",
   "NSWindow",
   "NSWorkspace",

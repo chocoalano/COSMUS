@@ -1,9 +1,10 @@
 //! Halaman Pemakaian: token tiap panggilan model, dipisahkan dari aturan lokal.
 
-use cosmus_app_core::{Board, LedgerEntry, LedgerFilter, Part, rules::Route};
+use cosmus_app_core::{Board, LedgerEntry, LedgerFilter, Part, cost::about, rules::Route};
 use gpui::{AnyElement, Context, Div, FontWeight, Role, Stateful, div, prelude::*, px};
 
 use crate::{
+    costs::cost_of,
     shell::Shell,
     text, theme,
     widgets::{Control, Look, button, fact, group, line, mono, muted, panel, title},
@@ -26,7 +27,8 @@ impl Shell {
             .child(title("judul", "Pemakaian"))
             .child(muted(
                 "tentang",
-                "Token hanya dihitung dari laporan model. Aturan lokal dan gerak di kantor tidak memakai token.",
+                "Token hanya dihitung dari laporan model. Biayanya dihitung dari harga yang Anda isi di Pengaturan, \
+                 jadi yang menentukan tetap tagihan provider. Aturan lokal dan model lokal tidak berbiaya.",
             ))
             .child(self.usage_filters(board, cx))
             .child(totals(board))
@@ -147,13 +149,14 @@ fn option(
 
 fn totals(board: &Board) -> Div {
     let ledger = &board.ledger;
-    let total = |id: &'static str, label: &'static str, value: i64| {
+    let shown = |id: &'static str, label: &'static str, value: String| {
         div()
             .flex_1()
             .min_w(px(130.))
             .child(muted(id, label))
-            .child(mono("nilai", &text::number(value)).text_size(px(22.)).line_height(px(30.)))
+            .child(mono("nilai", &value).text_size(px(22.)).line_height(px(30.)))
     };
+    let total = |id, label, value: i64| shown(id, label, text::number(value));
     panel()
         .flex()
         .flex_wrap()
@@ -161,6 +164,7 @@ fn totals(board: &Board) -> Div {
         .child(div().id("total-masuk").flex_1().child(total("label", "Token masuk", ledger.input)))
         .child(div().id("total-keluar").flex_1().child(total("label", "Token keluar", ledger.output)))
         .child(div().id("total-semua").flex_1().child(total("label", "Jumlah token", ledger.total)))
+        .child(div().id("total-biaya").flex_1().child(shown("label", "Biaya cloud", about(ledger.cost))))
         .child(div().id("total-lapor").flex_1().child(total(
             "label",
             "Panggilan dilaporkan",
@@ -174,7 +178,7 @@ fn entries(board: &Board) -> Div {
     let palette = theme::now();
     let cell = |content: String| div().flex_1().min_w_0().truncate().child(content);
     let row = |entry: Stateful<Div>| entry.w_full().py_2().flex().items_center().gap_3();
-    let head = ["Waktu", "Tugas", "Agen", "Dikerjakan", "Token"].map(|name| cell(name.to_owned()));
+    let head = ["Waktu", "Tugas", "Agen", "Dikerjakan", "Token", "Biaya"].map(|name| cell(name.to_owned()));
     let rows = board.ledger.entries.iter().enumerate().map(|(index, entry)| {
         let cells = [
             text::when(entry.at_ms),
@@ -186,6 +190,7 @@ fn entries(board: &Board) -> Div {
             entry.agent_name.clone(),
             made_by(entry, board),
             text::usage(entry.call.as_ref()),
+            cost_of(entry.call.as_ref()),
         ];
         row(div().id(("pemakaian", index)))
             .role(Role::ListItem)

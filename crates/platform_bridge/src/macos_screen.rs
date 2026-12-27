@@ -1,8 +1,10 @@
 //! Aplikasi yang tidak menyebutkan kontrolnya: jendelanya ditangkap, dibaca di perangkat ini, lalu gambarnya dilepas.
-//! Hanya berkas ini yang menangkap layar, dan gambarnya tidak pernah meninggalkannya.
+//! Hanya berkas ini yang menangkap layar. Gambarnya hanya meninggalkannya lewat [`Eye::picture`], untuk rekaman yang
+//! disetujui orangnya.
 #![expect(unsafe_code, reason = "ScreenCaptureKit dan Vision hanya tersedia lewat Objective-C")]
 
 use std::{
+    cell::Cell,
     ptr::NonNull,
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -14,11 +16,13 @@ use std::{
 
 use block2::RcBlock;
 use cosmus_approval::{
-    Action, Around, Frame, Mark, Pane, Place, SeenElement, Spot, Way, is_prohibited, judge_press, judge_row,
+    Action, Around, Frame, Mark, Pane, Place, SeenElement, Spot, Way, is_no_place, is_prohibited,
+    judge_press, judge_row,
 };
 use cosmus_domain::{
     automation::{LABEL_CHARS, READ_CHARS},
-    trimmed,
+    film::FRAME_SIDE,
+    in_latin, trimmed,
 };
 use objc2::{
     AnyThread,
@@ -35,10 +39,11 @@ use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRequestTextR
 use crate::{
     BridgeError, Clarity, Outcome, Permission, macos,
     macos_ax::{Field, Screen, Under, comes_true, comes_true_within},
+    macos_film,
     macos_hand::{self as hand, Hand},
     pages::Pages,
     sight::{self, Area, Line, Sight},
-    unread::notes::{HALTED, LEFT, REFUSED, TWINS, UNLISTED},
+    unread::notes::{HALTED, IN_USE, LEFT, REFUSED, TWINS, UNLISTED},
 };
 
 mod reply;
@@ -64,10 +69,18 @@ const OPENING: Duration = Duration::from_secs(3);
 /// Berapa kali daftarnya digulir untuk mencari satu nama.
 const SEEK_UP: usize = 3;
 const SEEK_DOWN: usize = 10;
+/// Untuk satu percakapan yang disebut orangnya sendiri. Sekitar 130 baris, dan masih muat di waktu satu langkah.
+const SEEK_FAR: usize = 30;
+/// Selisih letak sebuah baris di daftar yang sudah diam.
+const STILL: f64 = 3.;
 /// Isi satu percakapan. Sisanya untuk nama dan keterangannya.
 const TALK_CHARS: usize = READ_CHARS - LABEL_CHARS - 100;
 const CUT_TALK: &str = "[Percakapan ini lebih panjang dari yang dibaca. Sebagian isinya tidak ada di sini.]";
 const WINDOWS: usize = 8;
+/// Lama menunggu orangnya berhenti memakai perangkatnya, untuk seluruh satu langkah. Termasuk di waktu langkahnya.
+const PATIENCE: Duration = Duration::from_secs(20);
+/// Untuk mengisi satu kolom atau menekan satu tombol, yang waktunya jauh lebih pendek.
+const BRIEF_PATIENCE: Duration = Duration::from_secs(4);
 /// Yang lebih kecil dari ini hanya hiasan, bukan jendela isi.
 const SMALLEST: f64 = 40.;
 
@@ -139,6 +152,21 @@ pub fn check_reader() -> Result<Clarity, BridgeError> {
     Ok(clarity)
 }
 
+/// Tulisan di gambar yang bukan layar, menurut urutan bacanya. Hanya dengan pengenal yang teliti, karena angka yang
+/// salah baca masuk ke pekerjaan orangnya.
+pub fn lines_on_paper(paper: &CFRetained<CGImage>) -> Result<Vec<Line>, BridgeError> {
+    let whole = Area {
+        x: 0.,
+        y: 0.,
+        width: CGImage::width(Some(paper)) as f64,
+        height: CGImage::height(Some(paper)) as f64,
+    };
+    let mut lines = recognise(&Shot(paper.clone()), whole, Reader::Careful)?;
+    lines.iter_mut().for_each(|line| line.text = in_latin(&line.text));
+    sight::in_reading_order(&mut lines);
+    Ok(lines)
+}
+
 /// Gambar satu jendela. Tidak bisa disalin atau dicetak, dan habis saat dibaca.
 struct Shot(CFRetained<CGImage>);
 
@@ -199,7 +227,9 @@ impl Eye {
 
     fn look(&self, window: &Window, usage: Use) -> Result<Sight, BridgeError> {
         // Objek sementara milik OS ikut dilepas di sini, jadi gambarnya sudah tidak ada saat tulisannya dipakai.
-        autoreleasepool(|_| Ok(Sight::new(window.area, read(shoot(window)?, window.area, usage)?)))
+        autoreleasepool(|_| {
+            Ok(Sight::new(window.area, read(shoot(window, Size::Sharp)?, window.area, usage)?))
+        })
     }
 
     /// Layar yang baru saja dibaca, untuk menentukan yang diklik atau diketik. Belum ada efek apa pun, jadi gambar yang
@@ -260,6 +290,22 @@ impl Eye {
         windows.map(|window| Ok((window.title.clone(), self.look(&window, Use::Reading)?))).collect()
     }
 
+    /// Jendela terbesarnya. Kolom rahasia dicari sebelum dan sesudahnya, karena layarnya bisa berganti di antaranya.
+    pub fn picture(&self) -> Result<Vec<u8>, BridgeError> {
+        let is_clean =
+            || !hand::is_secret_input() && self.screen.as_ref().is_some_and(Screen::is_free_of_secrets);
+        if !is_clean() {
+            return Err(BridgeError::Forbidden);
+        }
+        let size = |window: &Window| window.area.width * window.area.height;
+        let window = self.windows(None)?.into_iter().max_by(|one, other| size(one).total_cmp(&size(other)));
+        let shot = shoot(&window.ok_or(BridgeError::NotFound)?, Size::Small)?;
+        if !is_clean() {
+            return Err(BridgeError::Forbidden);
+        }
+        macos_film::jpeg(&shot.0).ok_or(BridgeError::Unreadable)
+    }
+
     pub fn see(&self, action: &Action) -> Result<SeenElement, BridgeError> {
         let nothing = |matches| SeenElement {
             matches,
@@ -267,8 +313,7 @@ impl Eye {
             can_do: matches == 1,
             label: None,
             window: None,
-            around: None,
-            spot: None,
+            ..SeenElement::default()
         };
         let (mark, place) = match action {
             Action::ScreenRead { window } => return Ok(nothing(self.windows(window.as_deref())?.len())),
@@ -288,7 +333,7 @@ impl Eye {
                 });
             }
             Action::ScreenType { mark, place, .. } => (mark, Some(*place)),
-            Action::ScreenPress { mark, .. } => (mark, None),
+            Action::ScreenPress { mark, .. } | Action::ScreenDrag { from: mark, .. } => (mark, None),
             _ => return Err(BridgeError::Unsupported),
         };
         let windows = self.windows(mark.window.as_deref())?;
@@ -300,18 +345,27 @@ impl Eye {
         let Some(place) = place else {
             let at = sight.on(line);
             let under = at.and_then(|at| self.screen.as_ref()?.under(at, &line.text));
+            // Akhir tarikannya harus sama jelasnya dengan awalnya.
+            let mut end = None;
+            if let Action::ScreenDrag { to, .. } = action {
+                let ends = sight.find(&to.text);
+                let [goal] = &ends[..] else { return Ok(nothing(ends.len())) };
+                let Some(at) = sight.on(goal) else { return Ok(nothing(0)) };
+                end = self.screen.as_ref().and_then(|screen| screen.under(at, &goal.text));
+            }
+            let both = [&under, &end].into_iter().flatten();
+            // Nama tombolnya sendiri bisa menyebut yang sebenarnya dilakukannya.
+            let prohibited = both.clone().find_map(|under| under.prohibited.clone());
+            let is_secret = both.into_iter().any(|under| under.is_secret);
             return Ok(SeenElement {
                 matches: found.len(),
-                is_secret: under.as_ref().is_some_and(|under| under.is_secret),
+                is_secret,
                 can_do: at.is_some(),
-                // Nama tombolnya sendiri bisa menyebut yang sebenarnya dilakukannya.
-                label: under
-                    .as_ref()
-                    .and_then(|under| under.prohibited.clone())
-                    .or_else(|| Some(line.text.clone())),
+                label: prohibited.or_else(|| Some(line.text.clone())),
                 window: Some(window.title.clone()),
                 around: Some(around(under, &sight, line)),
                 spot,
+                ..SeenElement::default()
             });
         };
         let field = self.screen.as_ref().and_then(|screen| field_of(screen, &sight, line, place));
@@ -321,9 +375,25 @@ impl Eye {
             can_do: field.is_some(),
             label: Some(line.text.clone()),
             window: Some(window.title.clone()),
-            around: None,
             spot,
+            ..SeenElement::default()
         })
+    }
+
+    /// Letak yang ditunjuk sebuah aksi di layar, dihitung dari atas.
+    pub fn area_of(&self, action: &Action) -> Result<Area, BridgeError> {
+        let mark = match action {
+            Action::ScreenScroll { window, .. } => return Ok(self.only(window.as_deref())?.area),
+            Action::ScreenPress { mark, .. } | Action::ScreenType { mark, .. } => mark,
+            _ => return Err(BridgeError::Unsupported),
+        };
+        let window = self.only(mark.window.as_deref())?;
+        let sight = until_seen(|| self.look(&window, Use::Acting), |sight| sight, mark)?;
+        match sight.find(&mark.text)[..] {
+            [line] => Ok(line.area),
+            [] => Err(BridgeError::NotFound),
+            _ => Err(BridgeError::Ambiguous),
+        }
     }
 
     /// Menjalankan satu aksi pada target yang masih di `spot`. `Err` selalu berarti belum ada yang diklik atau diketik.
@@ -331,32 +401,47 @@ impl Eye {
         &self,
         action: &Action,
         spot: Option<Spot>,
-        before: &dyn Fn() -> Result<(), BridgeError>,
+        may_go_on: &dyn Fn() -> Result<(), BridgeError>,
     ) -> Result<Outcome, BridgeError> {
+        // Orangnya selalu didahulukan. Sekali ia memakai perangkatnya, langkah ini tidak mengirim apa pun lagi.
+        let before = &|| {
+            may_go_on()?;
+            if hand::is_touched() { Err(BridgeError::PersonActive) } else { Ok(()) }
+        };
         let (mark, place, expect) = match action {
             Action::ScreenRead { window } => {
-                before()?;
+                may_go_on()?;
                 let text = self.read_now(window.as_deref())?.1.text();
                 // Satu karakter lebih, supaya penyimpan tahu teksnya terpotong.
                 return Ok(Outcome::Read(text.chars().take(READ_CHARS + 1).collect()));
             }
             Action::ScreenScroll { window, pane, way, pages } => {
-                let visit = self.visit(window.as_deref(), *pane, spot, before)?;
-                let text = visit.read((*way, *pages), visit.at, visit.first.clone(), Some)?;
+                let visit = self.visit(window.as_deref(), *pane, spot, (may_go_on, before))?;
+                let text = visit.undisturbed(|has_waited| {
+                    let first = if has_waited { visit.look()?.0 } else { visit.first.clone() };
+                    visit.read((*way, *pages), visit.at, first, Some)
+                })?;
                 return Ok(Outcome::Read(text));
             }
             Action::ScreenTour { window, names, way, pages } => {
-                return self.visit(window.as_deref(), Pane::Left, spot, before)?.tour(names, (*way, *pages));
+                let visit = self.visit(window.as_deref(), Pane::Left, spot, (may_go_on, before))?;
+                return visit.tour(names, (*way, *pages));
             }
             Action::ScreenReply { window, name, value } => {
-                return self.visit(window.as_deref(), Pane::Left, spot, before)?.reply(name, value);
+                let visit = self.visit(window.as_deref(), Pane::Left, spot, (may_go_on, before))?;
+                return visit.reply(name, value);
             }
             Action::ScreenType { mark, place, .. } => (mark, Some(*place), None),
-            Action::ScreenPress { mark, expect } => (mark, None, expect.as_deref()),
+            Action::ScreenPress { mark, expect } | Action::ScreenDrag { from: mark, expect, .. } => {
+                (mark, None, expect.as_deref())
+            }
             _ => return Err(BridgeError::Unsupported),
         };
         let screen = self.screen.as_ref().ok_or(BridgeError::PermissionMissing)?;
         let title = mark.window.as_deref();
+        if !hand::wait_for_quiet(BRIEF_PATIENCE, may_go_on)? {
+            return Err(BridgeError::PersonActive);
+        }
         before()?;
         // Bila gagal, jendelanya mungkin masih tertutup, dan itu ditolak tepat sebelum klik.
         let _ = screen.focus(title, FOCUS, &|| Ok(()));
@@ -376,6 +461,15 @@ impl Eye {
         } else {
             (pressable(screen, &window, &sight, line)?, None)
         };
+        let goal = if let Action::ScreenDrag { to, .. } = action {
+            let goal = only_line(&sight, to)?;
+            if is_no_place(&goal.text) {
+                return Err(BridgeError::NotWritable);
+            }
+            Some(pressable(screen, &window, &sight, goal)?)
+        } else {
+            None
+        };
         before()?;
         // Jendelanya bisa bergeser selama tulisannya dibaca.
         let now = self.only(title)?;
@@ -387,7 +481,13 @@ impl Eye {
         }
         before()?;
         let hand = Hand { pid: self.pid, reach: self.reach };
-        hand.click(window.id, at)?;
+        if let Some(goal) = goal {
+            if !hand.drag(window.id, (at, goal), &|| before().is_ok())? {
+                return Ok(Outcome::Partial);
+            }
+        } else {
+            hand.click(window.id, at)?;
+        }
 
         let is_proven = if let (Some(value), Some(field)) = (action.value(), field) {
             thread::sleep(SETTLE);
@@ -477,8 +577,14 @@ struct Visit<'a> {
     window: Window,
     first: Sight,
     at: (f64, f64),
-    before: &'a dyn Fn() -> Result<(), BridgeError>,
+    may_go_on: Ask<'a>,
+    /// Seperti `may_go_on`, dan orangnya tidak sedang memakai perangkatnya.
+    before: Ask<'a>,
+    /// Sisa waktu untuk menunggu orangnya.
+    patience: Cell<Duration>,
 }
+
+type Ask<'a> = &'a dyn Fn() -> Result<(), BridgeError>;
 
 impl Eye {
     fn visit<'a>(
@@ -486,9 +592,14 @@ impl Eye {
         title: Option<&'a str>,
         pane: Pane,
         spot: Option<Spot>,
-        before: &'a dyn Fn() -> Result<(), BridgeError>,
+        (may_go_on, before): (Ask<'a>, Ask<'a>),
     ) -> Result<Visit<'a>, BridgeError> {
         let screen = self.screen.as_ref().ok_or(BridgeError::PermissionMissing)?;
+        let since = Instant::now();
+        if !hand::wait_for_quiet(PATIENCE, may_go_on)? {
+            return Err(BridgeError::PersonActive);
+        }
+        let patience = Cell::new(PATIENCE.saturating_sub(since.elapsed()));
         before()?;
         // Bila gagal, jendelanya mungkin masih tertutup, dan itu ditolak sebelum geseran pertama.
         let _ = screen.focus(title, FOCUS, &|| Ok(()));
@@ -497,11 +608,35 @@ impl Eye {
         if spot.is_some_and(|spot| !spot.is_same_place(spot_at(&window, at))) {
             return Err(BridgeError::Moved);
         }
-        Ok(Visit { eye: self, screen, title, window, first, at, before })
+        Ok(Visit { eye: self, screen, title, window, first, at, may_go_on, before, patience })
     }
 }
 
 impl Visit<'_> {
+    /// Mengulang `attempt` dari awal sesudah orangnya berhenti memakai perangkatnya. Hanya untuk yang belum menulis apa
+    /// pun, karena sesudah itu isinya bisa bercampur dengan ketikan orangnya. `attempt` diberi tahu bila ia diulang.
+    fn undisturbed<T>(
+        &self,
+        mut attempt: impl FnMut(bool) -> Result<T, BridgeError>,
+    ) -> Result<T, BridgeError> {
+        let mut has_waited = false;
+        loop {
+            let end = attempt(has_waited);
+            if !matches!(end, Err(BridgeError::PersonActive)) {
+                return end;
+            }
+            let since = Instant::now();
+            let is_quiet = hand::wait_for_quiet(self.patience.get(), self.may_go_on)?;
+            self.patience.set(self.patience.get().saturating_sub(since.elapsed()));
+            if !is_quiet {
+                return end;
+            }
+            // Orangnya mungkin membuka aplikasi lain.
+            let _ = self.screen.focus(self.title, FOCUS, &|| Ok(()));
+            has_waited = true;
+        }
+    }
+
     /// Isi jendelanya, dan kapan pembacaannya dimulai. Umurnya baru menentukan sebelum klik.
     fn look(&self) -> Result<(Sight, Instant), BridgeError> {
         let since = Instant::now();
@@ -582,10 +717,18 @@ impl Visit<'_> {
                 texts.push(format!("## {name}\n{LEFT}"));
                 continue;
             }
-            let text = match self.talk(name, pages, &mut titles) {
+            let far = if names.len() == 1 { SEEK_FAR } else { SEEK_DOWN };
+            let text = match self.undisturbed(|_| self.talk((name, far), pages, &mut titles)) {
                 Ok(Some(text)) => text,
+                Err(BridgeError::PersonActive) if !titles.is_empty() => {
+                    has_halted = true;
+                    IN_USE.to_owned()
+                }
                 Err(BridgeError::NotFound) => UNLISTED.to_owned(),
-                Err(BridgeError::Ambiguous) => TWINS.to_owned(),
+                Err(BridgeError::Ambiguous) => {
+                    nothing = BridgeError::Ambiguous;
+                    TWINS.to_owned()
+                }
                 Err(BridgeError::NotWritable) => {
                     nothing = BridgeError::Refused;
                     REFUSED.to_owned()
@@ -605,16 +748,21 @@ impl Visit<'_> {
     /// Isi satu percakapan. `None` seperti di [`Self::open`]. Judulnya ditambahkan ke `titles` sesudah terbaca.
     fn talk(
         &self,
-        name: &str,
+        (name, far): (&str, usize),
         pages: (Way, u8),
         titles: &mut Vec<String>,
     ) -> Result<Option<String>, BridgeError> {
-        let Some((sight, title)) = self.open(name, titles)? else { return Ok(None) };
+        let Some((sight, title)) = self.open(name, titles, far)? else { return Ok(None) };
         let at = sight.heading(&title).map_or(self.at, |heading| self.beside(heading));
         // Percakapannya sudah terbuka, jadi yang gagal sesudah ini bukan lagi soal barisnya di daftar.
-        let text = self
-            .read(pages, at, sight, |sight| sight.under_heading(&title))
-            .map_err(|error| if is_withdrawn(error) { error } else { BridgeError::Moved })?;
+        let text =
+            self.read(pages, at, sight, |sight| sight.under_heading(&title)).map_err(
+                |error| match error {
+                    BridgeError::PersonActive => error,
+                    error if is_withdrawn(error) => error,
+                    _ => BridgeError::Moved,
+                },
+            )?;
         titles.push(title);
         let length = text.chars().count();
         if length <= TALK_CHARS {
@@ -627,17 +775,33 @@ impl Visit<'_> {
     }
 
     /// Layar dengan percakapan itu terbuka, dan judulnya seperti yang terbaca di sana. `None` bila sudah diklik tetapi
-    /// judulnya tidak pernah muncul. `Err` berarti belum diklik. `others` adalah judul yang sudah dibuka sebelumnya.
-    fn open(&self, name: &str, others: &[String]) -> Result<Option<(Sight, String)>, BridgeError> {
-        again_while_unanswered(|| self.open_once(name, others))
+    /// judulnya tidak pernah muncul. `Err` berarti belum diklik. `others` adalah judul yang sudah dibuka sebelumnya, dan
+    /// `far` berapa kali daftarnya digulir ke bawah untuk mencarinya.
+    fn open(
+        &self,
+        name: &str,
+        others: &[String],
+        far: usize,
+    ) -> Result<Option<(Sight, String)>, BridgeError> {
+        again_while_unanswered(|| self.open_once(name, others, far))
     }
 
-    fn open_once(&self, name: &str, others: &[String]) -> Result<Option<(Sight, String)>, BridgeError> {
-        let (sight, since) = self.seek(name)?;
+    fn open_once(
+        &self,
+        name: &str,
+        others: &[String],
+        far: usize,
+    ) -> Result<Option<(Sight, String)>, BridgeError> {
+        let (sight, since) = self.seek(name, far)?;
         if let Some(title) = sight.heading(name).map(|line| line.text.clone()) {
             return Ok(Some((sight, title)));
         }
-        let [row] = sight.listed(name)[..] else { return Err(BridgeError::Ambiguous) };
+        let row = match rows(&sight, name, far)[..] {
+            [row] => row,
+            // Baru saja terbaca, jadi yang ini hanya gambar yang meleset.
+            [] => return Err(BridgeError::TargetUnavailable),
+            _ => return Err(BridgeError::Ambiguous),
+        };
         let at = openable(self.screen, &self.window, &sight, row).map_err(|error| match error {
             // Hanya baris ini yang ditolak, bukan jendelanya.
             BridgeError::Moved => BridgeError::NotWritable,
@@ -660,7 +824,7 @@ impl Visit<'_> {
             let is_last = since >= until;
             // Judul yang hanya mirip dan sudah tampil sebelum diklik mungkin milik percakapan yang belum tergantikan.
             let title = now
-                .opened(name, &sight, others)
+                .opened(&row.text, &sight, others)
                 .map(|line| line.text.clone())
                 .filter(|title| is_last || sight.heading(title).is_none());
             if let Some(title) = title {
@@ -677,26 +841,47 @@ impl Visit<'_> {
 
     /// Layar yang menampilkan percakapan itu, terbuka atau di daftarnya. Daftarnya digulir ke atas lebih dulu, karena
     /// yang terbaru ada di sana.
-    fn seek(&self, name: &str) -> Result<(Sight, Instant), BridgeError> {
-        let (mut sight, mut since) = self.look()?;
-        for (way, times, most) in [(Way::Up, 4, SEEK_UP), (Way::Down, 1, SEEK_DOWN)] {
+    fn seek(&self, name: &str, far: usize) -> Result<(Sight, Instant), BridgeError> {
+        let is_here = |sight: &Sight| sight.heading(name).is_some() || !rows(sight, name, far).is_empty();
+        let (mut sight, since) = self.look()?;
+        if is_here(&sight) {
+            return Ok((sight, since));
+        }
+        let at = sight.over_list().unwrap_or(self.at);
+        for (way, times, most) in [(Way::Up, 4, SEEK_UP), (Way::Down, 1, far)] {
             for _ in 0..most {
-                if sight.heading(name).is_some() || !sight.listed(name).is_empty() {
-                    return Ok((sight, since));
-                }
                 let shown = listed(&sight);
-                self.turn(self.at, way, times)?;
-                (sight, since) = self.look()?;
+                self.turn(at, way, times)?;
+                sight = self.look()?.0;
+                if listed(&sight) == shown {
+                    // Yang seolah sudah di ujung bisa jadi masih memuat.
+                    thread::sleep(GLIDE);
+                    sight = self.look()?.0;
+                }
+                if is_here(&sight) {
+                    return self.at_rest((name, far), sight);
+                }
                 if listed(&sight) == shown {
                     break;
                 }
             }
         }
-        if sight.heading(name).is_some() || !sight.listed(name).is_empty() {
-            Ok((sight, since))
-        } else {
-            Err(BridgeError::NotFound)
+        Err(BridgeError::NotFound)
+    }
+
+    /// Layar yang sama sesudah daftarnya diam, supaya yang diklik berikutnya masih baris yang terbaca.
+    fn at_rest(&self, (name, far): (&str, usize), mut sight: Sight) -> Result<(Sight, Instant), BridgeError> {
+        let tops = |sight: &Sight| rows(sight, name, far).iter().map(|row| row.area.y).collect::<Vec<_>>();
+        for _ in 0..TRIES {
+            thread::sleep(SETTLE);
+            let (now, since) = self.look()?;
+            let (old, new) = (tops(&sight), tops(&now));
+            if old.len() == new.len() && old.iter().zip(&new).all(|(old, new)| (old - new).abs() < STILL) {
+                return Ok((now, since));
+            }
+            sight = now;
         }
+        Err(BridgeError::TargetUnavailable)
     }
 
     /// Titik gulir di tengah isi percakapannya.
@@ -743,6 +928,11 @@ fn is_withdrawn(error: BridgeError) -> bool {
         error,
         BridgeError::Withdrawn | BridgeError::PermissionMissing | BridgeError::ScreenPermissionMissing
     )
+}
+
+/// Baris percakapan itu. Satu nama yang dicari jauh berasal dari ketikan orangnya, jadi emojinya boleh tidak ada.
+fn rows<'a>(sight: &'a Sight, name: &str, far: usize) -> Vec<&'a Line> {
+    if far == SEEK_FAR { sight.called(name) } else { sight.listed(name) }
 }
 
 fn listed(sight: &Sight) -> Vec<String> {
@@ -823,7 +1013,15 @@ fn area(rect: CGRect) -> Area {
     Area { x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height }
 }
 
-fn shoot(window: &Window) -> Result<Shot, BridgeError> {
+#[derive(Debug, Clone, Copy)]
+enum Size {
+    /// Cukup tajam untuk pengenal tulisan.
+    Sharp,
+    /// Untuk rekaman: sisi terpanjangnya [`FRAME_SIDE`].
+    Small,
+}
+
+fn shoot(window: &Window, size: Size) -> Result<Shot, BridgeError> {
     let (sender, answer) = mpsc::channel();
     let handler = RcBlock::new(move |image: *mut CGImage, _: *mut NSError| {
         // SAFETY: OS memberi gambar yang hidup selama pemanggilan ini, jadi kepemilikannya diminta di sini.
@@ -836,7 +1034,11 @@ fn shoot(window: &Window) -> Result<Shot, BridgeError> {
         let filter =
             SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &window.seen);
         let settings = SCStreamConfiguration::new();
-        let scale = f64::from(filter.pointPixelScale()).max(SHARPEST);
+        let native = f64::from(filter.pointPixelScale());
+        let scale = match size {
+            Size::Sharp => native.max(SHARPEST),
+            Size::Small => native.min(f64::from(FRAME_SIDE) / window.area.width.max(window.area.height)),
+        };
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "ukuran jendela")]
         let pixels = |points: f64| (points * scale) as usize;
         settings.setWidth(pixels(window.area.width));

@@ -29,9 +29,9 @@ use openidconnect::{
 use secrecy::{ExposeSecret, SecretString};
 use url::{Url, form_urlencoded};
 
-use callback::Callback;
 use tokens::UserInfo;
 
+pub use callback::{Callback, Named};
 pub use clock::{Clock, SystemClock};
 pub use lock::{LockReason, PinError, is_valid_pin};
 pub use session::{

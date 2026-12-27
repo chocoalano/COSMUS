@@ -1,0 +1,13 @@
+error[E0308]: mismatched types
+ --> tests/tipe/panggilan_disalin.rs:4:5
+  |
+3 | fn twice(permit: &CallPermit) -> CallPermit {
+  |                                  ---------- expected `CallPermit` because of return type
+4 |     permit.clone()
+  |     ^^^^^^^^^^^^^^ expected `CallPermit`, found `&CallPermit`
+  |
+note: `CallPermit` does not implement `Clone`, so `&CallPermit` was cloned instead
+ --> tests/tipe/panggilan_disalin.rs:4:5
+  |
+4 |     permit.clone()
+  |     ^^^^^^

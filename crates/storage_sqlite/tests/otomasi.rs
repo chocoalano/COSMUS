@@ -8,8 +8,9 @@ use std::cell::{Cell, RefCell};
 
 use common::{Studio, T0};
 use cosmus_approval::{
-    Action, App, ApprovedStep, Around, Control, ControlKind, Denied, Expect, Frame, Live, Lock, Plan,
-    PlanError, SeenApp, SeenElement, Session, Signer, Spot, Step, StepScope, Stop, Target, authorize,
+    Action, App, ApprovedStep, Around, Control, ControlKind, Denied, Document, Expect, Frame, Live, Lock,
+    Mark, Plan, PlanError, SeenApp, SeenElement, Session, Shortcut, Signer, Spot, Step, StepScope, Stop,
+    Stroke, Target, authorize,
 };
 use cosmus_domain::{
     automation::{
@@ -33,7 +34,7 @@ fn app(id: &str) -> App {
 }
 
 fn control(kind: ControlKind, label: &str) -> Control {
-    Control { kind, identifier: None, label: Some(label.into()), window: None }
+    Control { kind, identifier: None, label: Some(label.into()), window: None, origin: None }
 }
 
 fn read() -> Action {
@@ -63,10 +64,14 @@ struct Room {
 
 impl Room {
     fn new() -> Self {
+        Self::on("com.contoh.editor", ActionKey::PLANNABLE)
+    }
+
+    fn on(app_id: &str, allowed: &[ActionKey]) -> Self {
         let studio = Studio::new();
-        let app = app("com.contoh.editor");
+        let app = app(app_id);
         let id = studio.ws.add_target(&studio.at(0), &app, "Editor kerja").unwrap();
-        studio.ws.enable_target(&studio.at(0), &id, 1, ActionKey::PLANNABLE, &HERE).unwrap();
+        studio.ws.enable_target(&studio.at(0), &id, 1, allowed, &HERE).unwrap();
         let target = Target { id, name: "Editor kerja".into(), app, grant_version: 2 };
         let ws = &studio.ws;
         let workflow = ws.create_workflow(&studio.at(0), &studio.project, "Isi laporan", &new_id()).unwrap();
@@ -212,6 +217,7 @@ impl Live for Room {
             window: None,
             around,
             spot: None,
+            ..SeenElement::default()
         })
     }
     fn asked_spot(&self) -> Option<Spot> {
@@ -275,9 +281,91 @@ fn an_app_that_must_never_be_controlled_is_not_even_stored() {
     assert_eq!(studio.count("automation_targets"), 0);
 
     let browser = ws.add_target(&me, &app("com.apple.Safari"), "Safari").unwrap();
-    let write = [ActionKey::Read, ActionKey::Invoke];
-    assert_eq!(denied(ws.enable_target(&me, &browser, 1, &write, &HERE)), Denied::TargetBlocked);
-    ws.enable_target(&me, &browser, 1, &[ActionKey::Read], &HERE).unwrap();
+    for key in ActionKey::PLANNABLE.iter().filter(|key| !ActionKey::IN_BROWSER.contains(key)) {
+        let asked = [ActionKey::Read, *key];
+        assert_eq!(
+            denied(ws.enable_target(&me, &browser, 1, &asked, &HERE)),
+            Denied::TargetBlocked,
+            "{key:?}"
+        );
+    }
+    ws.enable_target(&me, &browser, 1, ActionKey::IN_BROWSER, &HERE).unwrap();
+    // Sebaliknya, hanya browser yang bisa diizinkan membuka alamat.
+    let editor = ws.add_target(&me, &app("com.contoh.editor"), "Editor").unwrap();
+    let asked = [ActionKey::Read, ActionKey::OpenUrl];
+    assert_eq!(denied(ws.enable_target(&me, &editor, 1, &asked, &HERE)), Denied::TargetBlocked);
+    let model = [ActionKey::Read, ActionKey::RunModel];
+    assert!(matches!(ws.enable_target(&me, &editor, 1, &model, &HERE), Err(StoreError::InvalidState)));
+}
+
+/// T153: alamatnya terikat pada persetujuannya, dan disimpan sebagai pembukaan aplikasi.
+#[test]
+fn an_address_is_stored_and_asked_for_as_an_opening() {
+    let room = Room::on("com.apple.Safari", ActionKey::IN_BROWSER);
+    let open = Action::OpenUrl { address: "https://toko.contoh.id/pesanan".into() };
+    let run = room.request(std::slice::from_ref(&open));
+    let saved: (String, String, String) = room
+        .ws()
+        .connection()
+        .query_row("SELECT action_key, risk, parameters_digest FROM workflow_step_runs", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(saved, ("app.launch".into(), "external_send".into(), open.digest().to_string()));
+    assert_eq!(room.flow(&run).plan.steps[0].action, open);
+    room.approve(&run);
+    assert!(room.permit().is_none(), "langkahnya masih ditanyakan sendiri");
+    assert_eq!(room.ask(&run).ordinal, Some(1));
+}
+
+/// T141 sampai T145: tiap aksi baru melewati persetujuan yang sama, dan yang disimpan tetap terikat pada isinya.
+#[test]
+fn every_new_action_is_stored_asked_for_and_proven_like_the_others() {
+    let field = || control(ControlKind::TextField, "Judul");
+    let mark = |text: &str| Mark { text: text.into(), window: None };
+    let file = Document { path: "/Users/ani/Laporan.pdf".into(), bytes: 7, sha256: "a".repeat(64) };
+    let known = [
+        (
+            Action::Select { control: control(ControlKind::PopUp, "Kurir"), choice: "Kilat".into() },
+            "ui.set_text",
+            "ui_write",
+        ),
+        (
+            Action::Menu { window: None, path: vec!["Berkas".into(), "Cetak".into()], expect: None },
+            "ui.invoke",
+            "external_send",
+        ),
+        (Action::Key { control: field(), stroke: Stroke::Tab, expect: None }, "ui.invoke", "ui_write"),
+        (Action::Key { control: field(), stroke: Stroke::Enter, expect: None }, "ui.invoke", "external_send"),
+        (Action::Shortcut { window: None, shortcut: Shortcut::Save, expect: None }, "ui.invoke", "ui_write"),
+        (Action::OpenFile { file }, "app.launch", "external_send"),
+        (
+            Action::ScreenDrag { from: mark("Kartu"), to: mark("Selesai"), expect: None },
+            "ui.invoke",
+            "external_send",
+        ),
+    ];
+    for (action, key, risk) in known {
+        let surface = if action.is_on_screen() { "screen" } else { "ui" };
+        let room = Room::new();
+        let run = room.request(std::slice::from_ref(&action));
+        let saved = |column: &str| {
+            let sql = format!("SELECT {column} FROM workflow_step_runs");
+            room.ws().connection().query_row(&sql, [], |row| row.get::<_, String>(0)).unwrap()
+        };
+        assert_eq!(
+            (&*saved("action_key"), &*saved("risk"), &*saved("surface")),
+            (key, risk, surface),
+            "{action:?}"
+        );
+        assert_eq!(saved("parameters_digest"), action.digest().to_string());
+        assert_eq!(room.flow(&run).plan.steps[0].action, action, "yang tepat dibaca kembali dari rencananya");
+        room.approve(&run);
+        // Persetujuan rencananya belum cukup. Langkahnya masih ditanyakan sendiri.
+        assert!(room.permit().is_none(), "{action:?}");
+        let ask = room.ask(&run);
+        assert_eq!(ask.ordinal, Some(1));
+    }
 }
 
 /// Aplikasi dengan ID yang sama dari pengembang lain bukan aplikasi yang diizinkan tadi.

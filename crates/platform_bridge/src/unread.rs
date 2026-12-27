@@ -9,6 +9,8 @@ pub mod notes {
     pub const REFUSED: &str = "[Tidak dibuka: barisnya tidak bisa dipastikan aman untuk diklik.]";
     pub const HALTED: &str =
         "[Tidak terbaca: judulnya tidak muncul atau jendelanya berubah, jadi pembacaan berhenti di sini.]";
+    pub const IN_USE: &str =
+        "[Tidak terbaca: mouse atau papan ketik sedang dipakai orangnya, jadi pembacaan berhenti di sini.]";
     pub const LEFT: &str = "[Tidak dibuka: pembacaan sudah berhenti di percakapan sebelumnya.]";
 }
 
@@ -18,7 +20,8 @@ mod tests {
 
     #[test]
     fn every_note_gives_its_reason_and_a_message_does_not() {
-        for note in [notes::UNLISTED, notes::TWINS, notes::REFUSED, notes::HALTED, notes::LEFT] {
+        let all = [notes::UNLISTED, notes::TWINS, notes::REFUSED, notes::HALTED, notes::IN_USE, notes::LEFT];
+        for note in all {
             assert!(unread_reason(note).is_some_and(|reason| reason.ends_with('.')), "{note}");
         }
         for text in

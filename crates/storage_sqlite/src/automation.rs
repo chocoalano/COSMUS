@@ -19,6 +19,7 @@ use crate::{
     Actor, Outcome, StoreError, Workspace,
     audit::Entry,
     chat::managing,
+    control::{self, other_controls},
     inbox::HAS_LATER,
     orders::is_ordered,
     replies::is_reply,
@@ -310,17 +311,15 @@ impl Workspace {
         if target.version != expected_version {
             return Err(StoreError::VersionConflict);
         }
-        if allowed.is_empty() || !allowed.iter().all(|action| ActionKey::PLANNABLE.contains(action)) {
+        if allowed.is_empty() || allowed.contains(&ActionKey::RunModel) {
             return Err(StoreError::InvalidState);
         }
         if reads_on_request && !allowed.iter().any(|action| ActionKey::ON_REQUEST.contains(action)) {
             return Err(StoreError::InvalidState);
         }
-        let is_reading = allowed.iter().all(|action| ActionKey::READING.contains(action));
-        match standing(&target.app, false) {
-            Standing::Allowed => {}
-            Standing::ReadOnly if is_reading => {}
-            Standing::ReadOnly | Standing::Blocked => return Err(Denied::TargetBlocked.into()),
+        let grantable = standing(&target.app, false).grantable();
+        if !allowed.iter().all(|action| grantable.contains(action)) {
+            return Err(Denied::TargetBlocked.into());
         }
         let proof_id = write_proof(&tx, by, proof, Purpose::GrantTarget, id)?;
         let words: Vec<_> = allowed.iter().map(|action| action.as_str()).collect();
@@ -1225,8 +1224,10 @@ impl Workspace {
                AND r.status IN ('queued','running'))",
             [before],
         )?;
+        let steered = control::purge(&tx, now_ms)? + crate::connectors::purge(&tx, now_ms)?;
+        let watched = crate::vigils::purge(&tx, now_ms)?;
         tx.commit()?;
-        Ok(read + shown)
+        Ok(read + shown + steered + watched)
     }
 
     /// Apakah ada run yang sudah dimulai dan belum selesai.
@@ -1236,7 +1237,8 @@ impl Workspace {
 
     /// Run lain yang sudah dimulai dan belum selesai.
     pub fn other_started_flows(&self, run_id: &str) -> Result<usize, StoreError> {
-        Ok(unfinished(&self.conn, "started_at_ms IS NOT NULL AND id <> ?1", [run_id])?.len())
+        let flows = unfinished(&self.conn, "started_at_ms IS NOT NULL AND id <> ?1", [run_id])?.len();
+        Ok(flows + other_controls(&self.conn, run_id)?)
     }
 
     /// Mencatat bahwa seseorang melihat susunan kontrol sebuah aplikasi.
@@ -1884,19 +1886,28 @@ const fn surface(action: &Action) -> &'static str {
         Action::ScreenRead { .. }
         | Action::ScreenType { .. }
         | Action::ScreenPress { .. }
+        | Action::ScreenDrag { .. }
         | Action::ScreenReply { .. } => "screen",
         _ => "ui",
     }
 }
 
-/// Aksi lewat layar disimpan sebagai padanan aksesibilitasnya.
+/// Aksi yang belum dikenal skemanya disimpan sebagai padanannya. Aksi yang tepat ada di rencananya, dan digest-nya
+/// ikut di baris ini.
 const fn stored_key(action: &Action) -> &'static str {
     match action {
         Action::ScreenRead { .. } | Action::ScreenScroll { .. } | Action::ScreenTour { .. } => {
             ActionKey::Read.as_str()
         }
-        Action::ScreenType { .. } | Action::ScreenReply { .. } => ActionKey::SetText.as_str(),
-        Action::ScreenPress { .. } => ActionKey::Invoke.as_str(),
+        Action::ScreenType { .. } | Action::ScreenReply { .. } | Action::Select { .. } => {
+            ActionKey::SetText.as_str()
+        }
+        Action::ScreenPress { .. }
+        | Action::ScreenDrag { .. }
+        | Action::Menu { .. }
+        | Action::Key { .. }
+        | Action::Shortcut { .. } => ActionKey::Invoke.as_str(),
+        Action::OpenFile { .. } | Action::OpenUrl { .. } => ActionKey::Launch.as_str(),
         _ => action.key().as_str(),
     }
 }

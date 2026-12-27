@@ -1,8 +1,12 @@
 //! Sumber konfigurasi dan satu instance per profil OS.
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Mutex, PoisonError},
+};
 
-use cosmus_app_core::{InstanceLock, Settings, SettingsError};
+use cosmus_app_core::{CliError, InstanceLock, Offered, Settings, SettingsError, cli_files, read_cli};
 use cosmus_egress::Build;
 use secrecy::ExposeSecret;
 
@@ -91,6 +95,102 @@ fn forced_offline_works_in_every_build() {
     assert!(!Settings::resolve(Build::Release, EMBEDDED, &env(&[]), Path::new("/d")).unwrap().force_offline);
 }
 
+/// Yang diambil dari sebuah file konfigurasi, atau alasannya tidak bisa.
+fn taken(name: &str, text: &str) -> Result<(Option<String>, String), CliError> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(name);
+    std::fs::write(&path, text).unwrap();
+    let Offered { base, key } = read_cli(&path)?;
+    Ok((base, key.expose_secret().to_owned()))
+}
+
+/// D5: aplikasi yang dibuka dari Dock tidak mewarisi environment terminal, jadi nilainya dibaca dari file yang dipilih
+/// orangnya. Dua nama saja yang diambil, dan yang terakhir berlaku, sama seperti di shell.
+#[test]
+fn a_terminal_configuration_gives_only_the_key_and_its_address() {
+    let key = |key: &str| Ok((None, key.to_owned()));
+    let shell = "export PATH=\"$HOME/bin:$PATH\"\n# export OPENAI_API_KEY=komentar\n\
+                 export OPENAI_API_KEY='sk-lama-lama'\nMY_OPENAI_API_KEY=lain-lain\n\
+                 export OPENAI_API_KEY=\"sk-baru-baru\" # kerja\nexport OPENAI_API_BASE=https://ai.contoh.com/v1\n";
+    assert_eq!(taken(".zshrc", shell), Ok((Some("https://ai.contoh.com/v1".into()), "sk-baru-baru".into())));
+    assert_eq!(taken(".env", "OPENAI_API_KEY=sk-polos-polos\r\n"), key("sk-polos-polos"));
+    assert_eq!(taken(".profile", "OPENAI_API_KEY=sk-satu-satu; export OPENAI_API_KEY"), key("sk-satu-satu"));
+    assert_eq!(taken("config.fish", "set -gx OPENAI_API_KEY sk-ikan-ikan"), key("sk-ikan-ikan"));
+    let codex = r#"{"OPENAI_API_KEY":"sk-codex-codex","tokens":{"OPENAI_API_KEY":"sk-dalam-dalam"}}"#;
+    assert_eq!(taken("auth.json", codex), key("sk-codex-codex"));
+}
+
+/// Isi file itu tidak pernah dijalankan. Nilai yang baru ada sesudah dijalankan ditolak, bukan ditebak.
+#[test]
+fn a_terminal_configuration_is_never_run() {
+    for value in [
+        "$(cat ~/kunci)",
+        "`cat ~/kunci`",
+        "\"$OTHER\"",
+        "$OTHER",
+        "\"sk-\\x41-lain\"",
+        "'sk-tanpa-tutup",
+        // Di shell, potongan yang menempel ikut menjadi nilainya.
+        "'sk-depan-depan'$OTHER",
+        "\"sk-depan-depan\"belakang",
+    ] {
+        assert_eq!(
+            taken(".zshrc", &format!("export OPENAI_API_KEY={value}")),
+            Err(CliError::Computed),
+            "{value}"
+        );
+    }
+    let base = "OPENAI_API_KEY=sk-polos-polos\nOPENAI_API_BASE=$BASE";
+    assert_eq!(taken(".zshrc", base), Err(CliError::Computed), "alamat yang hilang tidak diganti OpenAI");
+    for text in [
+        "",
+        "OPENAI_API_KEY=",
+        "OPENAI_API_KEY=\"\"",
+        "{}",
+        r#"{"OPENAI_API_KEY":null}"#,
+        "OPENAI_API_BASE=https://a.co",
+    ] {
+        assert_eq!(taken(".zshrc", text), Err(CliError::NoKey), "{text}");
+    }
+    let long = format!("OPENAI_API_KEY={}", "x".repeat(513));
+    assert_eq!(taken(".zshrc", &long), Err(CliError::NoKey));
+    assert_eq!(taken(".zshrc", &"#".repeat(300_000)), Err(CliError::TooLarge));
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(read_cli(dir.path()).unwrap_err(), CliError::Unreadable, "folder");
+    assert_eq!(read_cli(&dir.path().join("tidak-ada")).unwrap_err(), CliError::Unreadable);
+}
+
+/// Pipa tidak pernah selesai dibaca, jadi layarnya akan menunggu tanpa akhir.
+#[cfg(unix)]
+#[test]
+fn a_pipe_is_refused_instead_of_waited_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pipa");
+    let made = {
+        let _alone = BIRTH.lock().unwrap_or_else(PoisonError::into_inner);
+        #[expect(clippy::disallowed_types, reason = "std tidak bisa membuat pipa bernama")]
+        std::process::Command::new("mkfifo").arg(&path).status().unwrap()
+    };
+    assert!(made.success());
+    let (send, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || send.send(read_cli(&path).map(|_| ())));
+    let answer = answer.recv_timeout(std::time::Duration::from_secs(5));
+    assert_eq!(answer, Ok(Err(CliError::Unreadable)));
+}
+
+/// Yang ditawarkan hanya nama file yang memang ada. Isinya belum dibaca.
+#[test]
+fn only_configurations_that_exist_are_offered() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(cli_files(dir.path()).is_empty());
+    std::fs::write(dir.path().join(".zshrc"), "").unwrap();
+    std::fs::create_dir_all(dir.path().join(".codex")).unwrap();
+    std::fs::write(dir.path().join(".codex/auth.json"), "{}").unwrap();
+    std::fs::create_dir(dir.path().join(".bashrc")).unwrap();
+    std::fs::write(dir.path().join("catatan.txt"), "").unwrap();
+    assert_eq!(cli_files(dir.path()), [".zshrc", ".codex/auth.json"].map(|name| dir.path().join(name)));
+}
+
 #[test]
 fn an_env_file_is_read_without_surprises() {
     let text = "# komentar\n\nA=1\n B = dua kata \nC=\"tiga\"\nD=\ntanpa sama dengan\nE=x=y\n";
@@ -98,8 +198,12 @@ fn an_env_file_is_read_without_surprises() {
     assert_eq!(values, env(&[("A", "1"), ("B", "dua kata"), ("C", "tiga"), ("D", ""), ("E", "x=y")]));
 }
 
+/// Proses yang baru lahir sempat ikut memegang kunci milik tes lain, jadi keduanya bergantian.
+static BIRTH: Mutex<()> = Mutex::new(());
+
 #[test]
 fn only_one_instance_uses_the_data_folder() {
+    let _alone = BIRTH.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = tempfile::tempdir().unwrap();
     let first = InstanceLock::acquire(dir.path()).unwrap().expect("belum ada yang memakai");
     assert!(InstanceLock::acquire(dir.path()).unwrap().is_none());
@@ -110,6 +214,7 @@ fn only_one_instance_uses_the_data_folder() {
 /// Proses kedua hanya boleh meminta jendela yang sudah ada ditampilkan, lalu berhenti.
 #[test]
 fn a_second_process_asks_the_first_to_show_its_window() {
+    let _alone = BIRTH.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = tempfile::tempdir().unwrap();
     let first = InstanceLock::acquire(dir.path()).unwrap().unwrap();
     assert!(!first.was_called());

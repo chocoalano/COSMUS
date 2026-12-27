@@ -9,7 +9,7 @@ use std::{
 use cosmus_desktop::{Screen, Shell};
 use gpui::{
     AppContext, Bounds, Context, Entity, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseUpEvent, Pixels, Render, ScrollDelta, ScrollEvent, TestAppContext,
+    MouseDownEvent, MouseUpEvent, Pixels, Render, ScrollDelta, ScrollEvent, TestAppContext, VisualContext,
     VisualTestContext, point, px,
 };
 use url::Url;
@@ -88,6 +88,35 @@ impl<'a> Window<'a> {
     pub fn screen(&mut self) -> Screen {
         self.cx.run_until_parked();
         self.shell.read_with(self.cx, |shell, _| shell.screen())
+    }
+
+    /// Panel melayangnya, bila sedang terbuka.
+    pub fn panel(&mut self) -> Option<VisualTestContext> {
+        self.cx.run_until_parked();
+        let home = self.cx.window_handle();
+        let other = self.cx.windows().into_iter().find(|window| *window != home)?;
+        Some(VisualTestContext::from_window(other, self.cx))
+    }
+
+    /// Yang tampil di panelnya. Kosong bila panelnya tidak ada.
+    pub fn panel_seen(&mut self) -> String {
+        let Some(mut panel) = self.panel() else { return String::new() };
+        panel.simulate_accessibility_activation();
+        panel.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.debug_a11y_tree_json().expect("pohon aksesibilitas")
+        })
+    }
+
+    pub fn wait_in_panel(&mut self, text: &str) {
+        until(&format!("panel menampilkan {text}"), || self.panel_seen().contains(text));
+    }
+
+    pub fn click_in_panel(&mut self, id: &'static str) {
+        let mut panel = self.panel().expect("panelnya terbuka");
+        let place = panel.debug_bounds(id).expect("tombol di panel").center();
+        panel.simulate_click(place, Modifiers::default());
+        self.settle();
     }
 
     #[track_caller]

@@ -2,7 +2,7 @@
 //! hanya menyimpan ID.
 
 use cosmus_domain::automation::FlowStatus;
-use rusqlite::{Row, ToSql};
+use rusqlite::{OptionalExtension, Row, ToSql};
 use serde_json::json;
 
 use crate::{Actor, Outcome, StoreError, Workspace, audit::Entry, word};
@@ -26,7 +26,7 @@ impl ActivityKind {
     /// Bagian nama tindakan sebelum titik.
     const fn families(self) -> &'static [&'static str] {
         match self {
-            Self::Work => &["project", "task", "run", "document", "schedule"],
+            Self::Work => &["project", "task", "run", "result", "document", "schedule"],
             Self::Crew => &["agent", "role"],
             Self::Automation => &["flow", "step", "approval", "workflow", "target"],
             Self::Models => &["model", "cloud", "usage"],
@@ -180,12 +180,33 @@ impl Workspace {
         self.audit(&self.conn, Some(by), by.now_ms, entry)
     }
 
+    pub fn result_text(&self, run_id: &str) -> Result<String, StoreError> {
+        let sql = "SELECT result_text FROM task_results WHERE run_id = ?1";
+        let text = self.conn.query_row(sql, [run_id], |row| row.get(0)).optional()?;
+        text.ok_or(StoreError::Missing)
+    }
+
+    /// Mencatat bahwa hasil satu run keluar dari ruang kerja ini sebagai file berbentuk `form`.
+    pub fn record_result_export(&self, by: &Actor<'_>, run_id: &str, form: &str) -> Result<(), StoreError> {
+        let entry = Entry {
+            action: "result.export",
+            subject: ("run", Some(run_id)),
+            outcome: Outcome::Allowed,
+            details: json!({ "form": form }),
+        };
+        self.audit(&self.conn, Some(by), by.now_ms, entry)
+    }
+
     pub fn pulse(&self) -> Result<Pulse, StoreError> {
         let sql = "SELECT (SELECT count(*) FROM task_runs WHERE status = 'running') \
                    + (SELECT count(*) FROM workflow_runs WHERE status = 'running'), \
                    (SELECT count(*) FROM task_runs WHERE status = 'queued') \
                    + (SELECT count(*) FROM workflow_runs WHERE status = 'queued'), \
-                   (SELECT count(*) FROM workflow_runs WHERE status = 'pending_approval')";
+                   (SELECT count(*) FROM workflow_runs WHERE status = 'pending_approval') \
+                   + (SELECT count(*) FROM control_steps s JOIN task_runs r ON r.id = s.run_id \
+                   AND r.status = 'running' WHERE s.status = 'waiting') \
+                   + (SELECT count(*) FROM connector_calls s JOIN task_runs r ON r.id = s.run_id \
+                   AND r.status = 'running' WHERE s.status = 'waiting')";
         Ok(self.conn.query_row(sql, [], |row| {
             Ok(Pulse { running: row.get(0)?, queued: row.get(1)?, awaiting_approval: row.get(2)? })
         })?)

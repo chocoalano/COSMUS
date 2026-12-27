@@ -9,7 +9,8 @@ use cosmus_domain::{
 use thiserror::Error;
 
 use crate::{
-    Action, App, Around, Digest, Mark, Plan, Signer, Standing, Step, is_prohibited, judge_press, looks_same,
+    Action, App, Around, Digest, Mark, Plan, Signer, Step, Stroke, is_prohibited, judge_press, looks_same,
+    risk::{holds_a_secret, judge_enter, reaches_others},
     standing,
 };
 
@@ -25,10 +26,12 @@ const PER_PAGE: Duration = Duration::from_secs(3);
 const LONGEST: Duration = Duration::from_secs(40);
 /// Mencari satu percakapan di daftarnya dan menunggunya terbuka.
 const PER_NAME: Duration = Duration::from_secs(8);
+/// Menggulir daftarnya untuk satu percakapan yang disebut orangnya sendiri dan belum tampil.
+const SEARCH: Duration = Duration::from_secs(35);
 /// Batas satu langkah yang membuka beberapa percakapan. Masih muat di waktu kerja satu run.
 const LONGEST_TOUR: Duration = Duration::from_secs(240);
-/// Batas satu balasan: membuka percakapannya, mengetik, memeriksanya lagi, lalu melihat pesannya terkirim.
-const LONGEST_REPLY: Duration = Duration::from_secs(60);
+/// Batas satu balasan: mencari dan membuka percakapannya, mengetik, memeriksanya lagi, lalu melihat pesannya terkirim.
+const LONGEST_REPLY: Duration = Duration::from_secs(95);
 /// Selisih letak antara dua pembacaan layar yang tidak berubah.
 const JITTER: u32 = 6;
 
@@ -88,6 +91,8 @@ cosmus_domain::keyed! {
         TextAltered = "text_altered",
         #[error("pesannya belum dikirim")]
         NotSent = "not_sent",
+        #[error("orangnya sedang memakai mouse atau papan ketik")]
+        PersonActive = "person_active",
         #[error("kontrol ini menyimpan rahasia")]
         SecretField = "secret_field",
         #[error("tombol ini di luar cakupan COSMUS")]
@@ -96,8 +101,12 @@ cosmus_domain::keyed! {
         ProhibitedHere = "prohibited_here",
         #[error("dampak tombol ini tidak bisa ditentukan")]
         ImpactUnknown = "impact_unknown",
+        #[error("berkasnya hilang atau berubah sejak dipilih")]
+        FileChanged = "file_changed",
         #[error("run otomasi lain belum selesai")]
         RunActive = "run_active",
+        #[error("agen codingnya sudah pergi, permintaannya berakhir, atau sambungannya dicabut")]
+        GuestRemoved = "guest_removed",
         #[error("batas 20 langkah atau 10 menit bekerja terlewati")]
         BudgetExceeded = "budget_exceeded",
     }
@@ -125,6 +134,8 @@ impl Denied {
             | Self::FieldOccupied
             | Self::TextAltered
             | Self::NotSent
+            | Self::PersonActive
+            | Self::FileChanged
             | Self::ElementMissing
             | Self::ElementAmbiguous => "TARGET_CHANGED",
             Self::TargetDisabled | Self::PermissionMissing | Self::ScreenPermissionMissing => {
@@ -136,6 +147,7 @@ impl Denied {
             | Self::ProhibitedHere
             | Self::ImpactUnknown => "TARGET_BLOCKED",
             Self::ScreenUnreadable => "RUNTIME_UNAVAILABLE",
+            Self::GuestRemoved => "CONTROL_AGENT_GONE",
             Self::RunActive | Self::BudgetExceeded => "INVALID_STATE",
         }
     }
@@ -252,7 +264,7 @@ pub struct SeenApp {
 }
 
 /// Kontrol menurut OS sekarang. Untuk memfokuskan jendela, ini jendelanya.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SeenElement {
     pub matches: usize,
     pub is_secret: bool,
@@ -265,6 +277,10 @@ pub struct SeenElement {
     pub around: Option<Around>,
     /// Hanya untuk yang ditunjuk lewat layar.
     pub spot: Option<Spot>,
+    /// Tombol utama jendelanya, yaitu yang ditekan Enter. Hanya diisi untuk langkah yang menekan Enter.
+    pub enters: Option<String>,
+    /// Situs halaman yang memuatnya, dibaca dari halamannya sendiri.
+    pub origin: Option<String>,
 }
 
 /// Letak sebuah tulisan di jendelanya, dalam titik layar. Jendela yang dipindahkan utuh tidak mengubahnya.
@@ -331,6 +347,10 @@ pub struct ApprovedStep {
 }
 
 impl ApprovedStep {
+    pub(crate) fn new(scope: StepScope, spot: Option<Spot>) -> Self {
+        Self { scope, spot, since: Instant::now() }
+    }
+
     pub fn scope(&self) -> &StepScope {
         &self.scope
     }
@@ -372,13 +392,15 @@ fn time_for(action: &Action) -> Duration {
     if let Action::ScreenTour { names, pages, .. } = action {
         let each = PER_NAME.saturating_add(PER_PAGE.saturating_mul((*pages).into()));
         let all = each.saturating_mul(u32::try_from(names.len()).unwrap_or(u32::MAX));
-        return OPERATION.saturating_add(all).min(LONGEST_TOUR);
+        let search = if names.len() == 1 { SEARCH } else { Duration::ZERO };
+        return OPERATION.saturating_add(search).saturating_add(all).min(LONGEST_TOUR);
     }
     let typing = |value: &str| {
         PER_UNIT.saturating_mul(u32::try_from(value.encode_utf16().count()).unwrap_or(u32::MAX))
     };
     if let Action::ScreenReply { value, .. } = action {
-        let around = PER_NAME.saturating_mul(2).saturating_add(PER_PAGE.saturating_mul(3));
+        let around =
+            SEARCH.saturating_add(PER_NAME.saturating_mul(2)).saturating_add(PER_PAGE.saturating_mul(3));
         return OPERATION.saturating_add(around).saturating_add(typing(value)).min(LONGEST_REPLY);
     }
     let more = match action {
@@ -404,7 +426,7 @@ pub fn authorize(case: Case, live: &dyn Live) -> Result<ApprovedStep, Denied> {
     let spot = element_found(&scope.step.action, live)?;
     within_budget(&case, live)?;
     live.consume(&scope)?;
-    Ok(ApprovedStep { scope, spot, since: Instant::now() })
+    Ok(ApprovedStep::new(scope, spot))
 }
 
 impl Case {
@@ -524,7 +546,7 @@ impl Approval {
 }
 
 /// Persetujuan dan bukti kehadiran berumur paling lama lima menit, apa pun batas yang tertulis di catatannya.
-fn is_within(from: i64, until: i64, now: i64) -> bool {
+pub(crate) fn is_within(from: i64, until: i64, now: i64) -> bool {
     from <= now && now < until && now - from <= APPROVAL_MS
 }
 
@@ -558,24 +580,32 @@ fn person_present(case: &Case, now: i64) -> Result<(), Denied> {
 }
 
 /// Gerbang 9. Daftar terlarang diperiksa di sini lagi, bukan dari kolom database.
-fn target_allowed(grant: &Grant, step: &Step, live: &dyn Live) -> Result<(), Denied> {
+pub(crate) fn target_allowed(grant: &Grant, step: &Step, live: &dyn Live) -> Result<(), Denied> {
     let (app, action) = (&step.target.app, &step.action);
     ensure(grant.is_enabled && grant.allowed.contains(&action.key()), Denied::TargetDisabled)?;
     ensure(grant.version == step.target.grant_version && grant.app == *app, Denied::TargetChanged)?;
     let seen = live.app(app).ok_or(Denied::TargetMissing)?;
-    let is_allowed = match standing(app, seen.is_developer_tool) {
-        Standing::Allowed => true,
-        Standing::ReadOnly => action.risk().is_read_only(),
-        Standing::Blocked => false,
-    };
-    ensure(is_allowed, Denied::TargetBlocked)?;
+    ensure(standing(app, seen.is_developer_tool).lets(action), Denied::TargetBlocked)?;
     ensure(seen.copies <= 1, Denied::TargetAmbiguous)?;
-    ensure(seen.copies == 1 || matches!(action, Action::Launch), Denied::TargetMissing)?;
+    ensure(seen.copies == 1 || action.opens(), Denied::TargetMissing)?;
     ensure(seen.signer.as_ref() == Some(&app.signer), Denied::TargetChanged)
 }
 
+/// Menilai akibat yang ditekan dari yang terlihat di sekitarnya. Gerbang 10 dan pertanyaannya memakai penilaian ini.
+pub fn judge(action: &Action, seen: &SeenElement) -> Result<(), Denied> {
+    let (label, around) = (seen.label.as_deref(), seen.around.as_ref());
+    if action.is_press() {
+        judge_press(label, around)?;
+    }
+    match action {
+        Action::Shortcut { .. } => ensure(!label.is_some_and(reaches_others), Denied::ImpactUnknown),
+        Action::Key { stroke: Stroke::Enter, .. } => judge_enter(seen.enters.as_deref(), around),
+        _ => Ok(()),
+    }
+}
+
 /// Gerbang 10. Mengembalikan letaknya, supaya pelaksananya bisa memastikan targetnya tidak bergeser lagi.
-fn element_found(action: &Action, live: &dyn Live) -> Result<Option<Spot>, Denied> {
+pub(crate) fn element_found(action: &Action, live: &dyn Live) -> Result<Option<Spot>, Denied> {
     if matches!(action, Action::Launch) {
         return Ok(None);
     }
@@ -583,6 +613,14 @@ fn element_found(action: &Action, live: &dyn Live) -> Result<Option<Spot>, Denie
     // Membaca layar tidak membutuhkan kendali atas aplikasinya.
     let is_only_looking = matches!(action, Action::ScreenRead { .. });
     ensure(is_only_looking || live.is_permitted(), Denied::PermissionMissing)?;
+    if matches!(action, Action::OpenFile { .. }) {
+        let is_same = live.element(action).is_some_and(|seen| seen.matches == 1 && seen.can_do);
+        return ensure(is_same, Denied::FileChanged).map(|()| None);
+    }
+    // Tidak menunjuk apa pun di layar. Alamatnya bagian dari yang disetujui, dan diperiksa bersama rencananya.
+    if matches!(action, Action::OpenUrl { .. }) {
+        return Ok(None);
+    }
     let seen = live.element(action).ok_or(Denied::ElementMissing)?;
     ensure(seen.matches > 0, Denied::ElementMissing)?;
     ensure(seen.matches == 1, Denied::ElementAmbiguous)?;
@@ -590,14 +628,19 @@ fn element_found(action: &Action, live: &dyn Live) -> Result<Option<Spot>, Denie
     ensure(seen.can_do, Denied::ElementMissing)?;
     if let Some(control) = action.control() {
         ensure(control.label.is_none() || control.label == seen.label, Denied::TargetChanged)?;
+        ensure(control.origin.is_none() || control.origin == seen.origin, Denied::TargetChanged)?;
     }
     let label = seen.label.as_deref();
+    let is_told_a_secret = action.is_on_site() && action.value().is_some();
+    ensure(!(is_told_a_secret && label.is_some_and(holds_a_secret)), Denied::SecretField)?;
     let is_click = action.is_press() || action.mark().is_some();
     ensure(!(is_click && label.is_some_and(is_prohibited)), Denied::Prohibited)?;
     let is_same = |mark: &Mark| label.is_some_and(|label| looks_same(label, &mark.text));
     ensure(action.mark().is_none_or(is_same), Denied::TargetChanged)?;
-    if action.is_press() {
-        judge_press(label, seen.around.as_ref())?;
+    judge(action, &seen)?;
+    if matches!(action, Action::Menu { .. }) {
+        let is_same = label.zip(action.label()).is_some_and(|(seen, asked)| looks_same(seen, asked));
+        ensure(is_same, Denied::TargetChanged)?;
     }
     let is_in_place =
         |asked: Spot| seen.spot.is_some_and(|now| asked.is_same_place(now)) || !action.has_spot();
@@ -613,6 +656,6 @@ fn within_budget(case: &Case, live: &dyn Live) -> Result<(), Denied> {
     ensure(case.plan.steps.len() <= STEPS_PER_RUN && is_in_time, Denied::BudgetExceeded)
 }
 
-fn ensure(is_met: bool, denied: Denied) -> Result<(), Denied> {
+pub(crate) fn ensure(is_met: bool, denied: Denied) -> Result<(), Denied> {
     if is_met { Ok(()) } else { Err(denied) }
 }

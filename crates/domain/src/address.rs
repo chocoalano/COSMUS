@@ -96,6 +96,11 @@ fn is_name(name: &str) -> bool {
     name.len() <= HOST_BYTES && name.split('.').all(is_label)
 }
 
+/// Nama domain yang bisa menunjuk ke internet publik, dalam huruf kecil dan tanpa port.
+pub fn is_public_host(name: &str) -> bool {
+    is_name(name) && is_public_name(name)
+}
+
 /// Bagian terakhir yang diawali angka dibaca sebagai alamat IP, juga dalam bentuk `0x7f.1`.
 fn is_public_name(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, last)| {

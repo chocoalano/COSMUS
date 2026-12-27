@@ -157,8 +157,13 @@ fn a_task_is_written_checked_and_archived(cx: &mut TestAppContext) {
     window.click("prasyarat-0");
     window.click("simpan-tugas");
     window.wait_for("Menunggu disetujui: Brief");
-    window.click("jalankan");
-    assert_eq!(board(&window).tasks[1].status, TaskStatus::Ready, "tombolnya mati selama prasyarat terbuka");
+    assert!(!window.has("jalankan"), "prasyaratnya belum disetujui");
+    // Keduanya milik baris Brief di daftar: namanya dan statusnya. Rincian Periksa tidak menyebut dirinya siap.
+    assert_eq!(window.seen().matches("Siap dijalankan").count(), 2);
+    window.click("buka-prasyarat");
+    window.wait_for("Tugas terpilih: Brief");
+    window.click("tugas-1");
+    window.wait_for("Tugas terpilih: Periksa");
 
     window.click("arsip-tugas");
     window.wait_for("Ya, arsipkan");
@@ -381,6 +386,45 @@ fn an_excerpt_is_picked_in_a_document_and_named_with_the_result(cx: &mut TestApp
     window.wait_for("catatan, versi 1, karakter 1 sampai 20");
 }
 
+/// Hasil yang disetujui tersimpan sebagai pengetahuan. Tugas berikutnya merujuknya, sampai orangnya mematikannya.
+#[gpui::test]
+fn approved_work_is_shown_as_knowledge_and_can_be_left_out(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::new(), cx);
+    project(&mut window);
+    task(&mut window, "Harga kopi susu", "jenis-brief", "Tulis harga kopi susu.");
+    window.click("ubah-tugas");
+    window.wait_for("atau pengetahuan yang membahas hal yang sama");
+    window.click("simpan-tugas");
+    window.click("jalankan");
+    task_is(&mut window, "Harga kopi susu", TaskStatus::Review);
+    window.click("setujui");
+    task_is(&mut window, "Harga kopi susu", TaskStatus::Approved);
+
+    window.click("menu-pengetahuan");
+    window.wait_for("Dari hasil tugas · Versi 1");
+    window.wait_for("Tugas yang dimulai tanpa cuplikan merujuknya sendiri.");
+    let used = |window: &Window| board(window).detail.as_ref().unwrap().runs[0].sources.len();
+    window.click("menu-tugas");
+    task(&mut window, "Promosi kopi susu", "jenis-brief", "Sebut harga kopi susu.");
+    window.click("jalankan");
+    task_is(&mut window, "Promosi kopi susu", TaskStatus::Review);
+    window.wait_for("Harga kopi susu, versi 1");
+    assert_eq!(used(&window), 1);
+
+    window.click("menu-pengetahuan");
+    window.click("rujuk-hasil");
+    window.wait_for("Model hanya menerima cuplikan yang Anda pilih.");
+    assert!(!board(&window).recalls);
+    window.click("menu-tugas");
+    task(&mut window, "Brosur kopi susu", "jenis-brief", "Sebut harga kopi susu.");
+    window.click("ubah-tugas");
+    window.wait_for("Instruksi ini dikirim ke model bersama cuplikan yang Anda pilih.");
+    window.click("simpan-tugas");
+    window.click("jalankan");
+    task_is(&mut window, "Brosur kopi susu", TaskStatus::Review);
+    assert_eq!(used(&window), 0);
+}
+
 fn pick(window: &mut Window, id: &'static str, path: Option<PathBuf>) {
     window.click(id);
     until("dialog berkas", || {
@@ -404,8 +448,58 @@ fn a_file_that_is_not_text_is_refused_with_a_reason(cx: &mut TestAppContext) {
     let path = window.back.data.join("foto.png");
     fs::write(&path, [0, 159, 146, 150]).unwrap();
     pick(&mut window, "impor", Some(path));
-    window.wait_for("Pilih file .txt atau .md");
+    window.wait_for("Pilih PDF, .docx, .xlsx, .md, atau .txt");
+    let path = window.back.data.join("laporan.docx");
+    fs::write(&path, "bukan dokumen").unwrap();
+    pick(&mut window, "impor", Some(path));
+    window.wait_for("isinya bukan jenis yang tertulis di namanya");
     assert!(board(&window).documents.is_empty());
+}
+
+/// D3: hasil bacaannya langsung tampil, bersama yang perlu diketahui tentangnya.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn an_imported_pdf_is_shown_with_what_was_read(cx: &mut TestAppContext) {
+    const PAGE: &str = "BT /F 12 Tf 60 700 Td (Harga kertas Rp52.000 per rim) Tj ET";
+    let mut window = tasks(Backstage::new(), cx);
+    project(&mut window);
+    window.click("menu-pengetahuan");
+    let path = window.back.data.join("harga.pdf");
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n\
+         3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 5 0 R/Resources<</Font<</F 4 0 R>>>>>>endobj\n\
+         4 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\n5 0 obj<</Length {}>>stream\n{PAGE}\n\
+         endstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n",
+        PAGE.len()
+    );
+    fs::write(&path, pdf).unwrap();
+    pick(&mut window, "impor", Some(path));
+    window.wait_for("1 halaman PDF terbaca.");
+    window.wait_for("Harga kertas Rp52.000 per rim");
+}
+
+/// D3: hasil dan tabelnya bisa dipakai di luar COSMUS tanpa menyalin.
+#[gpui::test]
+fn a_result_and_its_table_are_saved_where_the_person_chooses(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::new(), cx);
+    project(&mut window);
+    task(&mut window, "Stok", "jenis-brief", "| Barang | Jumlah |\n| --- | --- |\n| Kertas | 40 |");
+    window.click("jalankan");
+    task_is(&mut window, "Stok", TaskStatus::Review);
+    let file = window.back.data.join("stok.md");
+    save_with(&mut window, "simpan-hasil", None);
+    assert!(!window.has("pesan"), "membatalkan dialog bukan kesalahan");
+    save_with(&mut window, "simpan-hasil", Some(&file));
+    window.wait_for("Hasil tersimpan ke file.");
+    assert!(fs::read_to_string(&file).unwrap().contains("| Kertas | 40 |"));
+    let table = window.back.data.join("stok.csv");
+    save_with(&mut window, "simpan-tabel-0", Some(&table));
+    until("tabelnya tersimpan", || {
+        window.settle();
+        table.exists()
+    });
+    assert_eq!(fs::read_to_string(&table).unwrap(), "\u{FEFF}\"Barang\",\"Jumlah\"\r\n\"Kertas\",\"40\"\r\n");
+    assert!(!window.has("simpan-tabel-1"));
 }
 
 /// AC-05. Tanpa model, aturan lokal tetap bekerja.
@@ -415,12 +509,133 @@ fn without_a_model_only_checklists_run(cx: &mut TestAppContext) {
     project(&mut window);
     task(&mut window, "Brief", "jenis-brief", "Tulis.");
     window.wait_for("Belum ada model AI di perangkat ini");
-    window.click("jalankan");
-    assert_eq!(board(&window).tasks[0].status, TaskStatus::Ready);
+    assert!(!window.has("jalankan"), "tombol yang tidak bisa ditekan tidak menjelaskan apa pun");
+    window.click("pasang-model");
+    window.wait(Screen::Models);
+    window.click("menu-tugas");
+    window.click("hubungkan-cloud");
+    window.wait(Screen::Settings);
+    assert_in_page(&mut window, "izin-cloud");
+    window.click("menu-tugas");
     task(&mut window, "Periksa", "jenis-checklist", "Lihat naskahnya");
     window.click("jalankan");
     task_is(&mut window, "Periksa", TaskStatus::Review);
     window.wait_for("Periksa sendiri: Lihat naskahnya");
+}
+
+#[track_caller]
+fn assert_in_page(window: &mut Window, id: &'static str) {
+    window.settle();
+    let part = window.cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} tidak tampil"));
+    let page = window.cx.debug_bounds("halaman").unwrap();
+    assert!(page.contains(&part.origin) && part.bottom() <= page.bottom(), "{id} {part:?} di luar {page:?}");
+}
+
+/// Keluhan 27 Desember 2026: tugas yang siap tidak bisa dijalankan dari Kantor.
+#[gpui::test]
+fn ready_tasks_are_started_from_the_office(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::new(), cx);
+    project(&mut window);
+    task(&mut window, "Brief", "jenis-brief", "Tulis.");
+    task(&mut window, "Periksa", "jenis-checklist", "Lihat naskahnya");
+    window.click("ubah-tugas");
+    window.click("prasyarat-0");
+    window.click("simpan-tugas");
+    window.wait_for("Menunggu disetujui: Brief");
+    window.click("menu-kantor");
+    window.wait_for("1 siap");
+    window.wait_for("1 tugas lain menunggu tugas sebelumnya disetujui.");
+    window.wait_for("di perangkat ini");
+    window.click("mulai-0");
+    task_is(&mut window, "Brief", TaskStatus::Review);
+    assert_eq!(window.screen(), Screen::Workspace, "orangnya tetap di Kantor");
+    window.wait_for("Raka mulai mengerjakan Brief.");
+    assert!(!window.has("mulai-0"), "yang tersisa masih menunggu");
+}
+
+/// Agen yang dipilih di denah punya tombol yang sama, juga untuk proyek yang tidak sedang dibuka di Tugas.
+#[gpui::test]
+fn the_chosen_agent_starts_its_task_on_the_spot(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::new(), cx);
+    project(&mut window);
+    task(&mut window, "Brief", "jenis-brief", "Tulis.");
+    window.click("proyek-baru");
+    window.fill("nama-proyek", "Lain");
+    window.click("buat-proyek");
+    window.wait_for("Belum ada tugas");
+    window.click("menu-kantor");
+    window.click("agen-raka");
+    window.wait_for("Agen terpilih: Raka");
+    window.click("jalankan-agen");
+    window.wait_for("Raka mulai mengerjakan Brief.");
+    until("hasilnya menunggu ditinjau", || {
+        window.cx.run_until_parked();
+        board(&window).assignments.values().any(|work| work.status == TaskStatus::Review)
+    });
+    window.settle();
+    assert_eq!(window.screen(), Screen::Workspace);
+    assert!(!window.has("jalankan-agen"));
+}
+
+/// Tanpa model, Kantor menyebut yang kurang dan membawa orangnya ke sana. Checklist tetap langsung berjalan.
+#[gpui::test]
+fn the_office_leads_to_the_missing_model(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::with_model(Arc::new(NoModel)), cx);
+    project(&mut window);
+    task(&mut window, "Brief", "jenis-brief", "Tulis.");
+    task(&mut window, "Periksa", "jenis-checklist", "Lihat naskahnya");
+    window.click("menu-kantor");
+    window.wait_for("2 siap");
+    window.wait_for("Belum ada model yang bisa mengerjakan tugas ini.");
+    window.click("pasang-model");
+    window.wait(Screen::Models);
+    window.click("menu-kantor");
+    window.click("hubungkan-cloud");
+    window.wait(Screen::Settings);
+    window.click("menu-kantor");
+    assert!(!window.has("mulai-0") && window.has("mulai-1"), "hanya checklist yang bisa berjalan");
+    window.click("mulai-1");
+    // Hasilnya masuk antrean di atas kartu ini, jadi letak tombolnya baru tetap sesudah itu.
+    window.wait_for("Tinjau hasil: Periksa");
+    window.click("buka-siap-0");
+    window.wait_for("Tugas terpilih: Brief");
+    assert_eq!(window.screen(), Screen::Tasks);
+}
+
+/// Tugas yang bahannya belum dibaca tidak dimulai diam-diam: halamannya terbuka dengan penjelasannya.
+#[gpui::test]
+fn a_task_without_its_material_is_opened_instead_of_started(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::new(), cx);
+    project(&mut window);
+    task(&mut window, "Laporkan chat", "jenis-general", "rangkum semua isi chat di semua group WhatsApp");
+    window.click("menu-kantor");
+    window.click("mulai-0");
+    window.wait_for("Bahan belum ada. WhatsApp belum diizinkan");
+    assert_eq!(window.screen(), Screen::Tasks);
+    assert_eq!(board(&window).tasks[0].status, TaskStatus::Ready);
+}
+
+/// AC-12: yang hanya boleh melihat tidak ditawari tombol yang akan ditolak.
+#[gpui::test]
+fn a_viewer_is_not_offered_to_start(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::new(), cx);
+    project(&mut window);
+    task(&mut window, "Brief", "jenis-brief", "Tulis.");
+    let id = window.back.app.opened().unwrap().unwrap().id;
+    let binding = Binding { workspace_id: id, issuer: window.back.esas.issuer(), tenant_id: "t-1".into() };
+    let storage = Workspace::open(&window.back.data, &*window.back.vault, &binding).unwrap();
+    let sql = "INSERT INTO workspace_members VALUES ('lain', 'i', 's', 'Budi', 'owner', 1, 0);
+               UPDATE workspace_members SET role = 'viewer' WHERE principal_id <> 'lain';";
+    storage.connection().execute_batch(sql).unwrap();
+    window.click("menu-kantor");
+    window.leave();
+    window.click("buka-0");
+    window.wait(Screen::Workspace);
+    window.wait_for("1 siap");
+    window.click("agen-raka");
+    window.settle();
+    assert!(!window.has("mulai-0") && !window.has("jalankan-agen"));
+    assert!(window.has("buka-siap-0"));
 }
 
 /// Kerja yang sedang berjalan bisa dihentikan, dan pemakaiannya jujur tidak diketahui.
@@ -523,12 +738,16 @@ fn a_backup_is_offered_made_and_restored(cx: &mut TestAppContext) {
 }
 
 fn save(window: &mut Window, file: &std::path::Path) {
-    window.click("buat-cadangan");
+    save_with(window, "buat-cadangan", Some(file));
+}
+
+fn save_with(window: &mut Window, button: &'static str, file: Option<&std::path::Path>) {
+    window.click(button);
     until("dialog simpan", || {
         window.cx.run_until_parked();
         window.cx.did_prompt_for_new_path()
     });
-    window.cx.simulate_new_path_selection(|_| Some(file.to_owned()));
+    window.cx.simulate_new_path_selection(|_| file.map(ToOwned::to_owned));
     window.settle();
 }
 

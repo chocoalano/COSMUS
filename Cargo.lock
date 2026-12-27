@@ -1219,8 +1219,11 @@ dependencies = [
  "chrono",
  "cosmus-ai-gateway",
  "cosmus-approval",
+ "cosmus-connectors",
+ "cosmus-documents",
  "cosmus-domain",
  "cosmus-egress",
+ "cosmus-guest-door",
  "cosmus-local-runtime",
  "cosmus-notifications",
  "cosmus-pilot",
@@ -1230,9 +1233,12 @@ dependencies = [
  "cosmus-sso-client",
  "cosmus-storage-sqlite",
  "cosmus-telegram-bridge",
+ "cosmus-updater",
+ "cosmus-voice",
  "cosmus-workflow-engine",
  "dirs",
  "getrandom 0.4.4",
+ "miniz_oxide 0.9.1",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "openidconnect",
@@ -1244,6 +1250,7 @@ dependencies = [
  "thiserror 2.0.24",
  "tokio",
  "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -1260,6 +1267,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cosmus-connectors"
+version = "0.1.0"
+dependencies = [
+ "cosmus-approval",
+ "cosmus-domain",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "url",
+]
+
+[[package]]
 name = "cosmus-desktop"
 version = "0.1.0"
 dependencies = [
@@ -1270,6 +1290,7 @@ dependencies = [
  "cosmus-approval",
  "cosmus-domain",
  "cosmus-egress",
+ "cosmus-guest-door",
  "cosmus-local-runtime",
  "cosmus-office-sim",
  "cosmus-pilot",
@@ -1278,6 +1299,8 @@ dependencies = [
  "cosmus-secure-store",
  "cosmus-sso-client",
  "cosmus-storage-sqlite",
+ "cosmus-updater",
+ "cosmus-voice",
  "gpui",
  "gpui_platform",
  "openidconnect",
@@ -1289,6 +1312,16 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "cosmus-documents"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "proptest",
+ "roxmltree",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -1316,6 +1349,19 @@ dependencies = [
  "thiserror 2.0.24",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "cosmus-guest-door"
+version = "0.1.0"
+dependencies = [
+ "cosmus-connectors",
+ "cosmus-domain",
+ "cosmus-workflow-engine",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -1399,6 +1445,7 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-event-kit",
  "objc2-foundation 0.3.2",
+ "objc2-pdf-kit",
  "objc2-screen-capture-kit",
  "objc2-security",
  "objc2-vision",
@@ -1419,6 +1466,16 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-local-authentication",
  "thiserror 2.0.24",
+]
+
+[[package]]
+name = "cosmus-release-tool"
+version = "0.1.0"
+dependencies = [
+ "cosmus-secure-store",
+ "cosmus-storage-sqlite",
+ "cosmus-updater",
+ "tempfile",
 ]
 
 [[package]]
@@ -1492,6 +1549,27 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.24",
 ]
+
+[[package]]
+name = "cosmus-updater"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "getrandom 0.4.4",
+ "miniz_oxide 0.9.1",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.24",
+ "zeroize",
+]
+
+[[package]]
+name = "cosmus-voice"
+version = "0.1.0"
 
 [[package]]
 name = "cosmus-workflow-engine"
@@ -4686,6 +4764,18 @@ dependencies = [
  "dispatch2",
  "objc2 0.6.5",
  "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "objc2-pdf-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c14ed801ae810c6ba487cedd7616bb48f9a8e37940042f57e862538e2c7db117"
+dependencies = [
+ "bitflags",
+ "objc2 0.6.5",
+ "objc2-core-graphics",
  "objc2-foundation 0.3.2",
 ]
 

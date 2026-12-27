@@ -1,0 +1,4 @@
+# Sama dengan LSMinimumSystemVersion di crates/desktop/macos/rilis.plist. Tanpa ini build pengembangan dan tes menarget
+# macOS 11, dan pustaka Swift yang dipakai crate `voice` dicari di tempat yang tidak ada.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "14.0"

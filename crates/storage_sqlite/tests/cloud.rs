@@ -6,6 +6,7 @@ use common::{Studio, T0, account, tokens};
 use cosmus_approval::Denied;
 use cosmus_domain::{
     address::BaseUrl,
+    cost::Price,
     new_id,
     work::{Provider, Region, Route, RunStatus, TaskStatus, Template, UsageState},
 };
@@ -26,7 +27,8 @@ struct Cloud {
 fn new(provider: Provider) -> NewConnection<'static> {
     let region = (provider == Provider::QwenCloud).then_some(Region::Singapore);
     let base = (provider == Provider::Compatible).then(|| base("https://ai.contoh.com/v1"));
-    NewConnection { provider, region, base, model_ref: "model-uji", secret_ref: "provider/acak" }
+    let price = Price { input: 1_000_000, output: 2_000_000 };
+    NewConnection { provider, region, base, model_ref: "model-uji", secret_ref: "provider/acak", price }
 }
 
 fn base(text: &str) -> BaseUrl {
@@ -70,7 +72,7 @@ impl Cloud {
     }
 
     fn send(&self, job: &Job, digest: &str, after: i64) -> Result<String, StoreError> {
-        self.studio.ws.dispatch_cloud_call(&self.studio.at(after), &job.run_id, digest, false)
+        self.studio.ws.dispatch_cloud_call(&self.studio.at(after), &job.run_id, digest, 300, false)
     }
 
     fn sql(&self, sql: &str) {
@@ -283,7 +285,7 @@ fn a_run_is_not_sent_once_any_condition_has_changed() {
         cloud.sql(change);
         let sent = if name == "isi berubah" { "b".repeat(64) } else { digest };
         let late = Actor { now_ms: T0 + after, ..by };
-        let refused = cloud.studio.ws.dispatch_cloud_call(&late, &job.run_id, &sent, false);
+        let refused = cloud.studio.ws.dispatch_cloud_call(&late, &job.run_id, &sent, 300, false);
         assert_eq!(refusal(refused), expected, "{name}");
         assert_eq!(cloud.studio.count("model_calls"), 0, "{name}");
     }
@@ -307,7 +309,7 @@ fn an_approval_serves_only_the_person_who_gave_it() {
         .unwrap();
     assert_eq!(cloud.studio.ws.claim_cloud_run(&other, false).unwrap(), None);
     let job = cloud.studio.ws.claim_cloud_run(&cloud.studio.at(20), false).unwrap().unwrap();
-    let sent = cloud.studio.ws.dispatch_cloud_call(&other, &job.run_id, &digest, false);
+    let sent = cloud.studio.ws.dispatch_cloud_call(&other, &job.run_id, &digest, 300, false);
     assert_eq!(refusal(sent), EgressRefusal::NotApproved);
     assert!(cloud.send(&job, &digest, 21).is_ok());
 }
@@ -318,7 +320,7 @@ fn what_was_approved_at_the_desk_stays_behind_the_lock() {
     let cloud = Cloud::new();
     let (job, digest) = cloud.running(10);
     let by = cloud.studio.at(11);
-    let refused = cloud.studio.ws.dispatch_cloud_call(&by, &job.run_id, &digest, true);
+    let refused = cloud.studio.ws.dispatch_cloud_call(&by, &job.run_id, &digest, 300, true);
     assert_eq!(refusal(refused), EgressRefusal::NotApproved);
     cloud.send(&job, &digest, 12).unwrap();
 

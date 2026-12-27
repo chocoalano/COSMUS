@@ -25,7 +25,7 @@ pub enum SettingsError {
     Invalid(&'static str),
 }
 
-/// `OPENAI_API_KEY` dan `OPENAI_API_BASE` dari environment. Ini hanya tawaran untuk mengisi kolom koneksi, dan
+/// `OPENAI_API_KEY` dan `OPENAI_API_BASE` dari environment atau dari file yang ditunjuk orangnya. Ini hanya tawaran untuk mengisi kolom koneksi, dan
 /// pengguna tetap melihat alamatnya sebelum menghubungkan.
 #[derive(Debug, Clone)]
 pub struct Offered {
@@ -59,8 +59,9 @@ pub struct Settings {
 
 const CONTEXT: RangeInclusive<u32> = 256..=32_768;
 const DEFAULT_CONTEXT: u32 = 8_192;
+pub(crate) const KEY_NAME: &str = "OPENAI_API_KEY";
 /// Nama kedua dipakai SDK OpenAI yang lebih baru.
-const BASE_NAMES: [&str; 2] = ["OPENAI_API_BASE", "OPENAI_BASE_URL"];
+pub(crate) const BASE_NAMES: [&str; 2] = ["OPENAI_API_BASE", "OPENAI_BASE_URL"];
 
 impl Settings {
     pub fn load() -> Result<Self, SettingsError> {
@@ -110,7 +111,7 @@ impl Settings {
             Err(_) => Some(DEFAULT_CONTEXT),
         };
         let base_address = BASE_NAMES.into_iter().find_map(|name| given(name).ok()).cloned();
-        let key = given("OPENAI_API_KEY").ok().filter(|key| key.len() <= *KEY_BYTES.end());
+        let key = given(KEY_NAME).ok().filter(|key| key.len() <= *KEY_BYTES.end());
         Ok(Self {
             offered: key.map(|key| Offered { base: base_address, key: key.as_str().into() }),
             model_cache: folder("COSMUS_DEV_MODEL_CACHE_DIR")?.unwrap_or_else(|| data_dir.join("cache")),

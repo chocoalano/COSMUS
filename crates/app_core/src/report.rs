@@ -3,8 +3,9 @@
 use std::fmt::Write as _;
 
 use chrono::{DateTime, FixedOffset, SecondsFormat};
-use cosmus_domain::work::Ability;
-use cosmus_storage_sqlite::{Activity, ActivityFilter, Subject};
+use cosmus_documents::{csv, tables};
+use cosmus_domain::{legible, work::Ability};
+use cosmus_storage_sqlite::{Activity, ActivityFilter, StoreError, Subject};
 
 use crate::{AppError, AppService};
 
@@ -12,7 +13,30 @@ use crate::{AppError, AppService};
 const MOST_ROWS: usize = 50_000;
 const WIB_SECONDS: i32 = 7 * 3_600;
 
+/// Bentuk sebuah hasil di luar COSMUS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResultForm {
+    /// Seluruh hasilnya, sebagai teks atau Markdown.
+    Text,
+    /// Satu tabel di dalamnya sebagai CSV, dihitung dari nol.
+    Table(usize),
+}
+
 impl AppService {
+    /// Isi satu hasil untuk disimpan orangnya sebagai file. Siapa pun yang boleh membacanya boleh menyimpannya, dan
+    /// penyimpanannya tercatat.
+    pub fn export_result(&self, run_id: &str, form: ResultForm) -> Result<String, AppError> {
+        self.change(Ability::Read, "result.export", |workspace, by| {
+            let text = legible(&workspace.result_text(run_id)?);
+            let (name, content) = match form {
+                ResultForm::Text => ("text", text),
+                ResultForm::Table(at) => ("csv", tables(&text).get(at).map(csv).ok_or(StoreError::Missing)?),
+            };
+            workspace.record_result_export(by, run_id, name)?;
+            Ok(content)
+        })
+    }
+
     /// CSV dari riwayat yang lolos saringan, di semua halaman. `words` memberi kalimat tindakan dan hasilnya.
     pub fn history_report(
         &self,

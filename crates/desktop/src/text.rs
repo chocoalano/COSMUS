@@ -4,16 +4,21 @@ use std::time::Duration;
 
 use chrono::{DateTime, Datelike, Local, Timelike};
 use cosmus_app_core::{
-    Action, Activity as Entry, ActivityKind, AddressError, AgendaAccess, Agent, AppError, Assignment,
-    BaseUrl, BlockReason, BotError, BotLink, Call, ConnectionState, Control, ControlKind, CrewError,
-    Delivery, Discarded, EgressRefusal, Event, Fire, FireOutcome, Fit, Flow, Installed, Level, LockReason,
-    LoginError, Made, ModelProfile, Moving, Outcome, Pane, PinError, Planned, RUNTIME_BUILD, Reach, Reader,
-    Readiness, Reason, Refusal, RejectedPlan, Repeat, Report, RuleError, RuleFilter, RuleMatch, Run,
-    SIMULATION, Scene, Schedule, ScheduleState, SessionError, SessionState, SettingsError, Side, Signer,
-    Skill, SourceKey, SourceState, Status, StepDenied, StoreError, Stuck, SuggestError, Task, Team, Timing,
-    TransferSource, TransferState, Waiting, Way, WorkflowError,
-    automation::{ActionKey, Author, FlowStatus, Origin, Risk, StepStatus},
+    Action, Activity as Entry, ActivityKind, AddressError, AgendaAccess, Agent, AgentDoor, AppError,
+    Assignment, Barred, BaseUrl, BlockReason, BotError, BotLink, Call, Check, Checked, ConnectionState,
+    Connector, Control, ControlKind, ControlRun, CrewError, Delivery, Discarded, EgressRefusal, Event, Fire,
+    FireOutcome, Fit, Fitness, Flow, Guest, Halt, Hearing, ImportError, ImportNotes, Installed, LeftOut,
+    Level, LocalModel, LockReason, LoginError, Made, MissionRun, ModelProfile, Moving, Outcome, Pane,
+    PickedFile, PinError, Planned, RUNTIME_BUILD, Reach, Reader, Readiness, Reason, Refusal, RejectedGoal,
+    RejectedMission, RejectedPlan, RejectedVigil, Repeat, Report, RuleError, RuleFilter, RuleMatch, Run,
+    SIMULATION, Scene, Schedule, ScheduleState, ServiceError, SessionError, SessionState, SettingsError,
+    Shortcut, Side, Signer, Skill, SourceKey, SourceState, Status, StepDenied, StoreError, Stroke, Stuck,
+    SuggestError, Task, Team, Timing, TransferSource, TransferState, Until, UpdateError, ValueKind, VigilRun,
+    Waiting, Way, WorkflowError,
+    automation::{ActionKey, Author, ControlStatus, FlowStatus, Origin, Risk, StepStatus, VigilStatus},
+    connector::{CallStatus, SignIn, ToolUse},
     notices::{Category, EFFECTS_PER_DAY, Hours, MatchEnd, NoticeState, Priority, RECEIVED_PER_DAY},
+    os_version,
     rules::{self, Provider, Region, Route, RunStatus, TaskStatus, Template, UsageState},
     spelled,
 };
@@ -61,6 +66,150 @@ impl Notice {
 
 pub fn crashed() -> Notice {
     Notice::new(Tone::Danger, "Terjadi kesalahan di dalam aplikasi. Tutup dan buka lagi COSMUS.")
+}
+
+/// Keadaan mikrofon dan pengenalnya, di Pengaturan.
+pub fn hearing(hearing: Hearing) -> Notice {
+    match hearing {
+        Hearing::Ready => {
+            Notice::new(Tone::Good, "Siap. Tombol Bicara ada di bawah kolom instruksi, catatan, dan tujuan.")
+        }
+        Hearing::Unprepared => Notice::new(
+            Tone::Info,
+            "Belum disiapkan. COSMUS meminta izin Mikrofon, lalu macOS mengambil paket bahasa Indonesia dari Apple \
+             satu kali. Butuh internet dan beberapa menit.",
+        ),
+        Hearing::Denied => Notice::new(
+            Tone::Attention,
+            "Mikrofon ditolak untuk COSMUS. Nyalakan di Pengaturan Sistem, bagian Privasi & Keamanan, Mikrofon, lalu \
+             tekan Periksa lagi.",
+        ),
+        Hearing::Unsupported => Notice::new(
+            Tone::Info,
+            "Mengisi kolom dengan bicara memerlukan macOS 26 atau lebih baru. Hasil tugas tetap bisa dibacakan.",
+        ),
+    }
+}
+
+pub fn fitness(fitness: Fitness) -> &'static str {
+    match fitness {
+        Fitness::Ready => "Siap",
+        Fitness::NeedsWork => "Perlu tindakan",
+        Fitness::Unused => "Tidak dipakai",
+    }
+}
+
+/// Satu baris pemeriksaan kesiapan: nama bagiannya, dan satu atau dua kalimat. Tanpa nama, alamat, atau ID.
+pub fn checked(checked: Checked) -> (&'static str, String) {
+    let access = |is_granted: bool, is_used: bool, name: &str| {
+        if is_granted {
+            "Sudah diberikan.".to_owned()
+        } else if is_used {
+            format!("Berikan di Pengaturan Sistem, bagian Privasi & Keamanan, lalu {name}.")
+        } else {
+            "Belum diberikan, dan belum ada aplikasi yang memerlukannya.".to_owned()
+        }
+    };
+    let (name, sentence): (_, &str) = match checked {
+        Checked::Data { is_intact: true } => ("Data ruang kerja", "Terbaca, dan riwayat keamanannya utuh."),
+        Checked::Data { is_intact: false } => (
+            "Data ruang kerja",
+            "Riwayat keamanannya tidak utuh. Seseorang mungkin mengubah file datanya di luar COSMUS.",
+        ),
+        Checked::Disk { free } => {
+            let sentence = match (free, checked.fitness()) {
+                (None, _) => "Ruang kosongnya tidak bisa dibaca.".to_owned(),
+                (Some(free), Fitness::Ready) => format!("Tersisa {}.", storage(free)),
+                (Some(free), _) => format!(
+                    "Tinggal {}. Kosongkan sampai lebih dari 2 GB, supaya cadangan dan unduhan tidak gagal.",
+                    storage(free)
+                ),
+            };
+            return ("Ruang disk", sentence);
+        }
+        Checked::Controls { is_granted, is_used } => {
+            return ("Izin Aksesibilitas", access(is_granted, is_used, "Aksesibilitas"));
+        }
+        Checked::Input { is_granted, is_used } => {
+            return ("Izin mengklik dan mengetik", access(is_granted, is_used, "Aksesibilitas"));
+        }
+        Checked::Screen { is_granted, is_used } => {
+            return ("Izin Perekaman Layar", access(is_granted, is_used, "Perekaman Layar"));
+        }
+        Checked::Reader(reader) => (
+            "Pembaca layar",
+            match reader {
+                Reader::Works => "Lolos pemeriksaan.",
+                Reader::ReadsOnly => {
+                    "Hanya pembaca cadangan yang bekerja. Kosongkan ruang disk, lalu buka ulang COSMUS."
+                }
+                Reader::Broken => "Tidak lolos pemeriksaan. Kosongkan ruang disk, lalu buka ulang COSMUS.",
+                Reader::Checking => "Sedang diperiksa. Yang pertama bisa memakan waktu beberapa menit.",
+                Reader::Unchecked => "Belum diperiksa. Pemeriksaannya menunggu izin Perekaman Layar.",
+            },
+        ),
+        Checked::Model(model) => (
+            "AI di perangkat ini",
+            match model {
+                LocalModel::Ready => "Model dan runtime-nya terpasang.",
+                LocalModel::Broken => {
+                    "Modelnya tercatat, tetapi belum bisa dipakai. Buka halaman Model, lalu periksa atau pasang lagi."
+                }
+                LocalModel::NotInstalled => "Belum ada model yang dipasang.",
+                LocalModel::Unsupported => "Belum didukung di perangkat ini.",
+            },
+        ),
+        Checked::Hearing(hearing) => (
+            "Perintah suara",
+            match hearing {
+                Hearing::Ready => "Mikrofon dan paket bahasanya siap.",
+                Hearing::Unprepared => {
+                    "Belum disiapkan. Tekan Siapkan di bagian Suara bila ingin memakainya."
+                }
+                Hearing::Denied => {
+                    "Mikrofon ditolak. Nyalakan di Pengaturan Sistem, bagian Privasi & Keamanan, lalu Mikrofon."
+                }
+                Hearing::Unsupported => "Memerlukan macOS 26 atau lebih baru.",
+            },
+        ),
+        Checked::ReadingAloud(true) => ("Membacakan hasil", "Suara bahasa Indonesia tersedia."),
+        Checked::ReadingAloud(false) => {
+            ("Membacakan hasil", "Belum ada suara bahasa Indonesia di perangkat ini.")
+        }
+        Checked::Agents(door) => (
+            "Agen coding",
+            match door {
+                AgentDoor::Ready => "Program penghubungnya ada.",
+                AgentDoor::Unused => "Belum ada yang dihubungkan.",
+                AgentDoor::NoProgram => {
+                    "Program penghubungnya tidak ditemukan. Pindahkan COSMUS ke folder Aplikasi, lalu buka dari sana."
+                }
+                AgentDoor::Stuck => "Pintunya tidak bisa dibuka. Tutup COSMUS yang lain, lalu buka lagi.",
+            },
+        ),
+    };
+    (name, sentence.to_owned())
+}
+
+/// Laporan kesiapan untuk disalin.
+pub fn check_report(version: &str, checks: &[Checked]) -> String {
+    let system = if cfg!(target_os = "macos") { "macOS" } else { std::env::consts::OS };
+    let mut report = format!("Kesiapan COSMUS {version} di {system} {}\n", os_version());
+    for one in checks {
+        let (name, sentence) = checked(*one);
+        report.push_str(&format!("\n{name}: {}. {sentence}", fitness(one.fitness())));
+    }
+    report
+}
+
+/// Mengapa diktenya berakhir sendiri. Kosong bila orangnya yang mengakhiri.
+pub const fn halt(halt: Halt) -> Option<&'static str> {
+    match halt {
+        Halt::Stopped | Halt::Locked => None,
+        Halt::Silent => Some("Berhenti mendengarkan karena tidak ada kata baru."),
+        Halt::TooLong => Some("Berhenti sesudah dua menit. Tekan Bicara untuk melanjutkan."),
+        Halt::Broken => Some("Mikrofonnya terputus. Yang sudah tertulis tetap ada."),
+    }
 }
 
 pub fn session(status: &Status) -> Notice {
@@ -221,8 +370,21 @@ pub fn app_error(error: &AppError) -> Notice {
         AppError::Store(StoreError::Denied(denied)) => {
             return Notice::new(Tone::Attention, self::denied(*denied));
         }
+        AppError::Store(StoreError::Barred(why)) => {
+            return Notice::new(Tone::Attention, self::barred(*why));
+        }
+        AppError::Connector(error) => return Notice::new(Tone::Attention, service_error(*error)),
+        AppError::Mission(error) => return Notice::new(Tone::Attention, mission_error(*error)),
+        AppError::NoVoice => {
+            let text = "Suara belum bisa dipakai di perangkat ini. Lihat bagian Suara di Pengaturan.";
+            return Notice::new(Tone::Attention, text);
+        }
+        AppError::Update(error) => return Notice::new(Tone::Attention, update_error(*error)),
+        AppError::Import(error) => return Notice::new(Tone::Attention, import_error(*error)),
         AppError::Flow(error) => return Notice::new(Tone::Attention, workflow_error(*error)),
         AppError::Suggestion(error) => return Notice::new(Tone::Attention, suggestion_error(*error)),
+        AppError::Goal(error) => return Notice::new(Tone::Attention, goal_error(*error)),
+        AppError::Vigil(error) => return Notice::new(Tone::Attention, vigil_error(*error)),
         AppError::NothingToPoint => {
             let text = "Tidak ada kontrol atau tulisan yang bisa ditunjuk dengan pasti. Buka jendela yang ingin \
                         dipakai, lalu coba lagi.";
@@ -396,7 +558,7 @@ pub fn store_error(error: &StoreError) -> &'static str {
         StoreError::PrerequisitesOpen => "Tugas ini menunggu tugas lain disetujui.",
         StoreError::DependencyLoop => "Prasyarat itu akan membuat tugas ini menunggu dirinya sendiri.",
         StoreError::InvalidText => {
-            "Teks ini tidak bisa dipakai. Pilih file .txt atau .md dalam UTF-8 sampai 5 MB, tanpa karakter tersembunyi."
+            "Teks ini tidak bisa dipakai. Isinya tidak boleh kosong, terlalu panjang, atau memuat karakter tersembunyi."
         }
         StoreError::InvalidExcerpt => {
             "Cuplikan tidak bisa dipakai. Pilih sampai 8 cuplikan, masing-masing paling panjang 8.000 karakter."
@@ -424,6 +586,7 @@ pub fn store_error(error: &StoreError) -> &'static str {
         }
         StoreError::Egress(refusal) => egress_refusal(*refusal),
         StoreError::Denied(denied) => self::denied(*denied),
+        StoreError::Barred(why) => barred(*why),
         StoreError::Plan(error) => plan_error(*error),
         StoreError::Rule(error) => rule_error(*error),
         StoreError::Crew(error) => crew_error(*error),
@@ -459,6 +622,13 @@ const fn crew_error(error: CrewError) -> &'static str {
     }
 }
 
+const NO_PRICE: &str = "Harga model ini belum diisi, jadi biayanya tidak bisa diperkirakan dan tidak ada yang dikirim. Isi harganya di \
+     Pengaturan, bagian Model cloud.";
+const DAILY_LIMIT: &str = "Batas biaya hari ini tidak cukup untuk permintaan ini, jadi tidak ada yang dikirim. Batasnya bisa diubah di \
+     Pengaturan, bagian Model cloud.";
+const MONTHLY_LIMIT: &str = "Batas biaya bulan ini tidak cukup untuk permintaan ini, jadi tidak ada yang dikirim. Batasnya bisa diubah di \
+     Pengaturan, bagian Model cloud.";
+
 const fn egress_refusal(refusal: EgressRefusal) -> &'static str {
     match refusal {
         EgressRefusal::CloudOff => {
@@ -472,6 +642,9 @@ const fn egress_refusal(refusal: EgressRefusal) -> &'static str {
         EgressRefusal::Forbidden => "Peran Anda di ruang kerja ini tidak lagi mengizinkan pengiriman.",
         EgressRefusal::ConnectionChanged => "Koneksi modelnya baru saja diputus atau diganti. Tinjau lagi.",
         EgressRefusal::NoCallsLeft => "Batas panggilan untuk pengerjaan ini sudah tercapai.",
+        EgressRefusal::NoPrice => NO_PRICE,
+        EgressRefusal::DailyLimit => DAILY_LIMIT,
+        EgressRefusal::MonthlyLimit => MONTHLY_LIMIT,
     }
 }
 
@@ -493,12 +666,43 @@ pub const fn control_kind(kind: ControlKind) -> &'static str {
         ControlKind::Text => "Teks",
         ControlKind::Button => "Tombol",
         ControlKind::CheckBox => "Kotak centang",
+        ControlKind::PopUp => "Daftar pilihan",
     }
 }
 
-/// Satu kalimat dari data langkahnya. Tidak pernah berasal dari model atau dari aplikasi tujuannya.
+pub const fn stroke(stroke: Stroke) -> &'static str {
+    match stroke {
+        Stroke::Tab => "Tab",
+        Stroke::BackTab => "Shift+Tab",
+        Stroke::Enter => "Enter",
+        Stroke::Escape => "Escape",
+    }
+}
+
+pub const fn shortcut(shortcut: Shortcut) -> &'static str {
+    match shortcut {
+        Shortcut::New => "Baru (⌘N)",
+        Shortcut::Open => "Buka (⌘O)",
+        Shortcut::Save => "Simpan (⌘S)",
+        Shortcut::Find => "Cari (⌘F)",
+        Shortcut::SelectAll => "Pilih semua (⌘A)",
+        Shortcut::Undo => "Urungkan (⌘Z)",
+        Shortcut::Redo => "Ulangi (⇧⌘Z)",
+    }
+}
+
+/// Nama, folder, dan ukuran sebuah berkas yang dipilih.
+pub fn file(file: &PickedFile) -> String {
+    let folder = file.path.strip_suffix(file.name()).unwrap_or_default();
+    format!("{} · {} · {}", spelled(file.name()), spelled(folder), kilobytes(file.bytes))
+}
+
+/// Satu kalimat dari data langkahnya. Tidak pernah berasal dari model atau dari aplikasi tujuannya. Situsnya selalu ikut
+/// disebut, karena di sana isinya akan sampai.
 pub fn deed(app: &str, action: &Action) -> String {
-    let app = spelled(app);
+    let origin = action.control().and_then(|control| control.origin.as_deref());
+    let site = origin.map(|origin| format!(", situs {}", spelled(origin))).unwrap_or_default();
+    let app = &*format!("{}{site}", spelled(app));
     match action {
         Action::Launch => format!("Membuka {app}"),
         Action::Focus { window: None } => format!("Menampilkan {app} di depan"),
@@ -519,6 +723,9 @@ pub fn deed(app: &str, action: &Action) -> String {
             format!("Mengetik {} tulisan {} di {app}", side(*place), spelled(&mark.text))
         }
         Action::ScreenPress { mark, .. } => format!("Menekan tulisan {} di {app}", spelled(&mark.text)),
+        Action::ScreenDrag { from, to, .. } => {
+            format!("Menarik tulisan {} ke {} di {app}", spelled(&from.text), spelled(&to.text))
+        }
         Action::ScreenScroll { window, pages, .. } => {
             let window = window.as_ref().map(|window| format!(", jendela {}", spelled(window)));
             format!("Menggulir dan membaca sampai {pages} layar {app}{}", window.unwrap_or_default())
@@ -530,7 +737,23 @@ pub fn deed(app: &str, action: &Action) -> String {
             format!("Membuka dan membaca {} percakapan di {app}", names.len())
         }
         Action::ScreenReply { name, .. } => format!("Mengirim balasan ke {} di {app}", spelled(name)),
+        Action::Select { control, choice } => {
+            format!("Memilih {} di {} di {app}", spelled(choice), control_name(control))
+        }
+        Action::Menu { path, .. } => format!("Memilih menu {} di {app}", menu(path)),
+        Action::Key { control, stroke: key, .. } => {
+            format!("Menekan {} di kolom {} di {app}", stroke(*key), control_name(control))
+        }
+        Action::Shortcut { shortcut: key, .. } => {
+            format!("Menjalankan pintasan {} di {app}", shortcut(*key))
+        }
+        Action::OpenFile { file } => format!("Membuka berkas {} di {app}", spelled(file.name())),
+        Action::OpenUrl { address } => format!("Membuka alamat {} di {app}", spelled(address)),
     }
+}
+
+pub fn menu(path: &[String]) -> String {
+    path.iter().map(|name| spelled(name)).collect::<Vec<_>>().join(" > ")
 }
 
 /// Letak kolom terhadap tulisannya.
@@ -568,9 +791,16 @@ pub const fn action_key(key: ActionKey) -> &'static str {
         ActionKey::ScreenRead => "Membaca dari layar",
         ActionKey::ScreenType => "Mengetik lewat layar",
         ActionKey::ScreenPress => "Menekan lewat layar",
+        ActionKey::ScreenDrag => "Menarik lewat layar",
         ActionKey::ScreenScroll => "Membaca sambil menggulir",
         ActionKey::ScreenTour => "Membuka dan membaca percakapan",
         ActionKey::ScreenReply => "Mengirim balasan",
+        ActionKey::Select => "Memilih dari daftar",
+        ActionKey::Menu => "Memilih menu",
+        ActionKey::Key => "Menekan Tab, Enter, atau Escape",
+        ActionKey::Shortcut => "Menjalankan pintasan",
+        ActionKey::OpenFile => "Membuka berkas",
+        ActionKey::OpenUrl => "Membuka alamat web",
         ActionKey::RunModel => "Menjalankan model",
     }
 }
@@ -681,6 +911,434 @@ pub fn step_status(status: StepStatus) -> Notice {
     Notice::new(tone, text)
 }
 
+/// Keadaan satu langkah yang dipilih AI.
+pub fn control_status(status: ControlStatus) -> Notice {
+    let (tone, text) = match status {
+        ControlStatus::Ready | ControlStatus::Allowed => (Tone::Info, "Segera dilakukan"),
+        ControlStatus::Waiting => (Tone::Attention, "Menunggu jawaban Anda"),
+        ControlStatus::Declined => (Tone::Info, "Tidak Anda izinkan"),
+        ControlStatus::Dispatching => (Tone::Good, "Sedang dilakukan"),
+        ControlStatus::Shown => (Tone::Attention, "Giliran Anda"),
+        ControlStatus::Done => (Tone::Good, "Selesai"),
+        ControlStatus::Unproven => (Tone::Attention, "Sudah dilakukan, hasilnya belum terbukti"),
+        ControlStatus::Failed => (Tone::Danger, "Tidak terjadi"),
+        ControlStatus::Refused => (Tone::Info, "Ditolak aturan COSMUS"),
+    };
+    Notice::new(tone, text)
+}
+
+/// Keadaan satu sesi Kendali AI.
+pub fn control_run(run: &ControlRun) -> Notice {
+    let has = |status| run.is_running && run.steps.iter().any(|step| step.status == status);
+    let (is_waiting, is_shown) = (has(ControlStatus::Waiting), has(ControlStatus::Shown));
+    match run.status {
+        RunStatus::Running if is_waiting => control_status(ControlStatus::Waiting),
+        RunStatus::Running if is_shown => control_status(ControlStatus::Shown),
+        RunStatus::Running => Notice::new(Tone::Good, "Sedang bekerja"),
+        RunStatus::Failed => Notice::new(Tone::Attention, "Berhenti"),
+        status => run_status(status),
+    }
+}
+
+/// Apakah agen coding ini sedang tersambung.
+pub fn guest_state(guest: &Guest, is_here: bool) -> Notice {
+    match guest.seen_at_ms {
+        _ if is_here => Notice::new(Tone::Good, "Tersambung"),
+        Some(at_ms) => Notice::new(Tone::Info, format!("Terakhir meminta {}", when(at_ms))),
+        None => Notice::new(Tone::Info, "Belum pernah tersambung"),
+    }
+}
+
+// Connectors
+
+pub fn tool_use(choice: ToolUse) -> &'static str {
+    match choice {
+        ToolUse::Off => "Mati",
+        ToolUse::Ask => "Tanya",
+        ToolUse::Runs => "Jalan sendiri",
+    }
+}
+
+/// Apakah connector ini bisa dipakai sekarang.
+pub fn connector_state(connector: &Connector) -> Notice {
+    let (tone, text) = match connector.trouble.as_deref() {
+        Some("CONNECTOR_SIGN_IN") => (Tone::Attention, "Perlu masuk lagi"),
+        Some(_) => (Tone::Attention, "Tidak bisa dipakai"),
+        None if connector.tools_at_ms.is_none() && connector.sign_in == SignIn::Browser => {
+            (Tone::Attention, "Belum masuk")
+        }
+        None if connector.tools_at_ms.is_none() => (Tone::Attention, "Alatnya belum dibaca"),
+        None if connector.tools.is_empty() => (Tone::Attention, "Tidak punya alat"),
+        None if !connector.is_ready() => (Tone::Attention, "Semua alatnya mati"),
+        None => (Tone::Good, "Siap dipakai"),
+    };
+    Notice::new(tone, text)
+}
+
+pub const fn service_error(error: ServiceError) -> &'static str {
+    match error {
+        ServiceError::SignIn => {
+            "Server connector itu tidak menerima tokennya. Masuk lagi di Pengaturan, bagian Connectors, atau lepaskan \
+             lalu hubungkan dengan token yang berlaku."
+        }
+        ServiceError::ClientNeeded => {
+            "Server connector itu tidak mendaftarkan COSMUS sendiri. Buat ID klien di layanan itu, lalu hubungkan lagi \
+             dengan ID klien tersebut."
+        }
+        ServiceError::Unavailable => {
+            "Server connector itu tidak bisa dihubungi. Periksa koneksi dan alamatnya, lalu coba lagi."
+        }
+        ServiceError::Unsupported => {
+            "Server connector itu memakai cara yang belum didukung COSMUS. Periksa alamatnya, yang biasanya berakhiran \
+             /mcp."
+        }
+        ServiceError::Refused => {
+            "Server connector itu menolak permintaannya. Periksa apakah akun atau tokennya berhak, lalu coba lagi."
+        }
+        ServiceError::AddressRefused => {
+            "Alamat connector itu, atau alamat masuk yang ditunjuknya, tidak berada di internet publik, jadi ditolak."
+        }
+    }
+}
+
+/// Kegagalan mengelola connector. Isian dan percobaan masuknya punya kalimat sendiri, karena aturannya lain dari model
+/// cloud dan bukan SSO-AUTH yang menjawab.
+pub fn service_failure(error: &AppError) -> Notice {
+    let text = match error {
+        AppError::InvalidKey => {
+            "Token, ID klien, dan rahasianya tidak boleh berisi spasi. Token harus 8 sampai 8.192 karakter, dan rahasia \
+             klien hanya berlaku bersama ID-nya."
+        }
+        AppError::InvalidAddress(AddressError::NotHttps) => "Alamat connector harus diawali https://.",
+        AppError::InvalidAddress(AddressError::NotPublic) => {
+            "Alamat connector harus memakai nama domain publik. Server di perangkat ini atau di jaringan lokal tidak \
+             bisa dipakai."
+        }
+        AppError::InvalidAddress(_) => {
+            "Bentuk alamat itu tidak bisa dipakai. Salin alamat MCP dari layanannya, tanpa tanda tanya, spasi, atau kunci."
+        }
+        AppError::Store(StoreError::AlreadyConnected) => "Alamat itu sudah terhubung sebagai connector.",
+        AppError::Session(SessionError::Login(error)) => match error {
+            LoginError::CallbackPortBusy => {
+                "Port untuk menerima jawaban browser sedang dipakai program lain. Tutup program itu, lalu coba lagi."
+            }
+            LoginError::TimedOut => "Waktu masuk 5 menit habis. Coba lagi.",
+            LoginError::TooManyCallbacks => {
+                "Terlalu banyak permintaan ke alamat masuknya, jadi percobaan ini dibatalkan. Coba lagi."
+            }
+            LoginError::TokenRejected | LoginError::UnexpectedAnswer => {
+                "Jawaban halaman masuknya tidak lolos pemeriksaan keamanan, jadi percobaan ini dibatalkan."
+            }
+            _ => return app_error(&AppError::Session(SessionError::Login(*error))),
+        },
+        error => return app_error(error),
+    };
+    Notice::new(Tone::Attention, text)
+}
+
+const fn mission_error(error: RejectedMission) -> &'static str {
+    match error {
+        RejectedMission::BadGoal => {
+            "Tujuannya harus diisi, paling panjang 2.000 karakter, tanpa karakter tersembunyi."
+        }
+        RejectedMission::BadDoors => "Pilih satu sampai tiga connector.",
+        RejectedMission::BadLimits => "Batas panggilan atau waktunya di luar yang diizinkan.",
+        RejectedMission::Unreadable => "Pekerjaan ini tidak bisa dibaca. Susun lagi dari awal.",
+    }
+}
+
+/// Mengapa sebuah panggilan connector tidak dikirim.
+/// Versi seperti yang ditulis orang: `0.2.0 (20270101.900)`.
+pub fn version(version: &str) -> String {
+    match version.split_once('+') {
+        Some((number, build)) => format!("{number} ({build})"),
+        None => version.to_owned(),
+    }
+}
+
+pub const fn update_error(error: UpdateError) -> &'static str {
+    match error {
+        UpdateError::NotAPackage => {
+            "Berkas ini bukan pembaruan COSMUS. Pilih berkas berakhiran .cosmusupdate dari penerbitnya."
+        }
+        UpdateError::Forged => {
+            "Tanda tangan berkas ini bukan milik penerbit COSMUS, jadi tidak dipasang. Jangan memakai berkas ini, dan \
+             minta lagi dari penerbitnya."
+        }
+        UpdateError::Damaged => "Isi berkas ini rusak atau terpotong. Unduh atau salin lagi, lalu coba lagi.",
+        UpdateError::OtherApp => {
+            "Berkas ini untuk aplikasi COSMUS yang lain, jadi tidak bisa menggantikan yang ini."
+        }
+        UpdateError::OtherMachine => {
+            "Berkas ini untuk jenis komputer yang lain. Pilih berkas untuk perangkat ini."
+        }
+        UpdateError::OldSystem => {
+            "Versi ini membutuhkan sistem operasi yang lebih baru. Perbarui dulu sistem perangkat ini."
+        }
+        UpdateError::NotNewer => {
+            "Berkas ini tidak lebih baru dari COSMUS yang terpasang. Tidak ada yang perlu dipasang."
+        }
+        UpdateError::OlderData => {
+            "Versi di berkas ini tidak bisa membuka data yang sekarang dipakai, jadi tidak dipasang. Minta berkas yang \
+             lebih baru."
+        }
+        UpdateError::NotReplaceable => {
+            "COSMUS tidak bisa mengganti dirinya di tempat ini. Pindahkan COSMUS ke folder Aplikasi lalu coba lagi, atau \
+             pasang versi baru dari paketnya."
+        }
+        UpdateError::OtherDisk => {
+            "COSMUS berada di disk yang berbeda dari datanya. Pindahkan COSMUS ke folder Aplikasi di disk utama, lalu \
+             coba lagi."
+        }
+        UpdateError::DiskFull => {
+            "Disk penuh. COSMUS yang terpasang tidak berubah. Kosongkan sebagian, lalu coba lagi."
+        }
+        UpdateError::OtherMaker => {
+            "Aplikasi di dalam berkas ini tidak ditandatangani pembuat yang sama dengan COSMUS ini, jadi tidak dipasang."
+        }
+        UpdateError::Busy => {
+            "Masih ada pekerjaan yang berjalan. Tunggu selesai atau batalkan, lalu pasang lagi."
+        }
+        UpdateError::Io => {
+            "Berkasnya tidak bisa dibaca atau disalin. COSMUS yang terpasang tidak berubah. Coba lagi."
+        }
+    }
+}
+
+pub const fn import_error(error: ImportError) -> &'static str {
+    match error {
+        ImportError::Kind => {
+            "Jenis berkas ini belum bisa diimpor. Pilih PDF, .docx, .xlsx, .md, atau .txt. Berkas .doc, .xls, dan yang \
+             berisi makro perlu disimpan ulang dulu sebagai .docx atau .xlsx."
+        }
+        ImportError::Unreadable => "Berkas ini sudah tidak ada atau tidak bisa dibuka.",
+        ImportError::TooLarge => {
+            "Berkas ini terlalu besar. Batasnya 25 MB untuk PDF, Word, dan Excel, serta 5 MB untuk teks."
+        }
+        ImportError::TooLong => {
+            "Isi dokumen ini terlalu panjang untuk satu sumber. Pecah menjadi beberapa berkas, lalu impor yang dibutuhkan."
+        }
+        ImportError::NotText => {
+            "Berkas ini bukan teks UTF-8. Simpan ulang sebagai teks UTF-8, lalu impor lagi."
+        }
+        ImportError::Damaged => {
+            "Berkas ini rusak, atau isinya bukan jenis yang tertulis di namanya. Buka di aplikasinya, simpan ulang, lalu \
+             impor lagi."
+        }
+        ImportError::Locked => {
+            "Dokumen ini dikunci kata sandi. Simpan salinannya tanpa kata sandi, lalu impor salinan itu."
+        }
+        ImportError::Barred => "Pembuat PDF ini melarang isinya disalin, jadi COSMUS tidak mengambilnya.",
+        ImportError::TooManyPages => {
+            "PDF ini lebih dari 500 halaman. Pecah dulu, lalu impor bagian yang dibutuhkan."
+        }
+        ImportError::TooManyScans => {
+            "Lebih dari 50 halaman PDF ini hanya berisi gambar, misalnya hasil pindai. Pecah dulu, lalu impor bagian yang \
+             dibutuhkan."
+        }
+        ImportError::ReaderNotReady => {
+            "PDF ini berisi halaman pindaian, dan pengenal tulisan macOS belum siap. Pastikan disk masih punya ruang, lalu \
+             coba lagi beberapa menit lagi."
+        }
+        ImportError::Empty => "Tidak ada tulisan yang bisa dibaca di berkas ini.",
+        ImportError::Unsupported => {
+            "PDF belum bisa dibaca COSMUS di perangkat ini. Simpan isinya sebagai .docx atau .txt, lalu impor lagi."
+        }
+    }
+}
+
+/// Yang terbaca dan yang tidak ikut dari sebuah dokumen. Kosong bila seluruhnya pasti terbaca.
+pub fn imported(notes: &ImportNotes) -> Option<Notice> {
+    let mut parts = Vec::new();
+    let mut is_whole = true;
+    if let Some(pages) = notes.pages {
+        parts.push(format!("{} halaman PDF terbaca.", number((pages.count - pages.blank) as i64)));
+        if pages.recognised > 0 {
+            is_whole = false;
+            parts.push(format!(
+                "{} di antaranya hasil pindai yang dibaca dari gambarnya, jadi periksa angka dan namanya.",
+                number(pages.recognised as i64)
+            ));
+        }
+        if pages.blank > 0 {
+            is_whole = false;
+            parts.push(format!("{} halaman tidak berisi tulisan.", number(pages.blank as i64)));
+        }
+    }
+    for part in &notes.left_out {
+        is_whole = false;
+        let (count, what) = match *part {
+            LeftOut::Pictures(count) => (count, "gambar"),
+            LeftOut::Notes(count) => (count, "catatan kaki"),
+            LeftOut::HiddenSheets(count) => (count, "lembar tersembunyi"),
+        };
+        parts.push(format!("{} {what} tidak ikut diimpor.", number(count as i64)));
+    }
+    let tone = if is_whole { Tone::Good } else { Tone::Attention };
+    (!parts.is_empty()).then(|| Notice::new(tone, parts.join(" ")))
+}
+
+/// Nama berkas dari sebuah judul, tanpa huruf yang ditolak salah satu OS.
+pub fn file_name(title: &str) -> String {
+    const LONGEST: usize = 80;
+    let is_plain = |c: char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | ',' | '(' | ')');
+    let name: String = title.chars().map(|c| if is_plain(c) { c } else { ' ' }).take(LONGEST).collect();
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = name.trim_matches(['.', ' ']);
+    if name.is_empty() { "hasil".to_owned() } else { name.to_owned() }
+}
+
+pub const fn barred(why: Barred) -> &'static str {
+    match why {
+        Barred::Stopped => "Otomasi sedang berhenti, jadi tidak ada yang dikirim ke connector.",
+        Barred::SessionNotFresh => either(
+            "Sesinya belum dibenarkan lagi oleh SSO-AUTH, jadi panggilannya tidak dikirim.",
+            "Lisensinya belum bisa diperiksa lagi, jadi panggilannya tidak dikirim.",
+        ),
+        Barred::SessionChanged => "Sesi yang menyetujuinya sudah berganti, jadi panggilannya tidak dikirim.",
+        Barred::ApproverNotAllowed => {
+            "Orang yang menyetujuinya tidak lagi berhak, jadi panggilannya tidak dikirim."
+        }
+        Barred::MissionChanged => "Pekerjaannya berubah sesudah disetujui, jadi panggilannya tidak dikirim.",
+        Barred::CallChanged => "Panggilannya berubah sesudah diusulkan, jadi tidak dikirim.",
+        Barred::ConnectorOff => "Connector ini sudah dilepas.",
+        Barred::ConnectorChanged => "Connector ini berubah sesudah disetujui. Tinjau lagi.",
+        Barred::ToolOff => {
+            "Alat ini mati, atau connectornya belum siap. Pilih alatnya di Pengaturan, bagian Connectors."
+        }
+        Barred::ToolChanged => {
+            "Alat ini berubah sejak Anda memilihnya. Baca lagi daftarnya di Pengaturan, bagian Connectors."
+        }
+        Barred::ToolForbidden => {
+            "Alat ini membayar, menghapus, atau mengubah akses, atau namanya menyebut perubahan. COSMUS tidak \
+             mengizinkan pilihan itu."
+        }
+        Barred::AnswerRequired => "Panggilan ini belum Anda izinkan, atau izinnya sudah terpakai.",
+        Barred::AnswerExpired => "Panggilan ini tidak dijawab dalam lima menit, jadi tidak dikirim.",
+        Barred::PresenceRequired => {
+            "Alat yang boleh jalan sendiri membutuhkan verifikasi Anda. Simpan lagi pilihannya."
+        }
+        Barred::AlreadySent => {
+            "Panggilan yang sama pernah dikirim dan hasilnya belum pasti, jadi tidak dikirim lagi."
+        }
+        Barred::LimitReached => "Batas panggilan atau waktu pekerjaan ini sudah habis.",
+    }
+}
+
+pub fn call_status(status: CallStatus) -> Notice {
+    let (tone, text) = match status {
+        CallStatus::Ready | CallStatus::Allowed => (Tone::Info, "Segera dikirim"),
+        CallStatus::Waiting => (Tone::Attention, "Menunggu jawaban Anda"),
+        CallStatus::Declined => (Tone::Info, "Tidak Anda izinkan"),
+        CallStatus::Sending => (Tone::Good, "Sedang dikirim"),
+        CallStatus::Done => (Tone::Good, "Dijawab servernya"),
+        CallStatus::Failed => (Tone::Danger, "Tidak terjadi"),
+        CallStatus::Unsure => (Tone::Attention, "Belum pasti"),
+        CallStatus::Refused => (Tone::Info, "Ditolak aturan COSMUS"),
+    };
+    Notice::new(tone, text)
+}
+
+/// Sebab akhir satu panggilan, dari kode yang tersimpan.
+pub fn call_end(code: &str) -> &'static str {
+    match code {
+        "CONNECTOR_TOOL_FAILED" => "Alatnya berjalan, tetapi melaporkan kegagalan. Baca jawabannya.",
+        "CONNECTOR_REFUSED" => "Servernya menolak permintaan ini.",
+        "CONNECTOR_SIGN_IN" => "Tokennya tidak diterima, jadi alatnya tidak berjalan.",
+        "CONNECTOR_UNAVAILABLE" => "Servernya tidak menjawab.",
+        "CONNECTOR_UNSUPPORTED" => "Jawaban servernya memakai bentuk yang belum didukung.",
+        "CONNECTOR_ADDRESS_REFUSED" => "Alamat servernya tidak berada di internet publik, jadi ditolak.",
+        "RATE_LIMITED" => "Servernya sedang membatasi jumlah permintaan.",
+        "ended" => "Pekerjaannya berhenti sebelum jawabannya diterima.",
+        _ => Barred::parse(code).map_or("Panggilan ini berakhir tanpa jawaban.", barred),
+    }
+}
+
+/// Keadaan satu pekerjaan dengan connector.
+pub fn mission_run(run: &MissionRun) -> Notice {
+    let is_waiting = run.calls.iter().any(|call| call.status == CallStatus::Waiting);
+    match run.status {
+        RunStatus::Running if is_waiting => call_status(CallStatus::Waiting),
+        RunStatus::Running => Notice::new(Tone::Good, "Sedang bekerja"),
+        RunStatus::Failed => Notice::new(Tone::Attention, "Berhenti"),
+        status => run_status(status),
+    }
+}
+
+/// Keadaan satu pantauan.
+pub fn vigil_status(vigil: &VigilRun) -> Notice {
+    let (tone, text) = match vigil.status {
+        VigilStatus::Watching if vigil.code.is_some() => (Tone::Attention, "Menunggu terlihat lagi"),
+        VigilStatus::Watching => (Tone::Good, "Sedang dipantau"),
+        VigilStatus::Met => (Tone::Good, "Terpenuhi"),
+        VigilStatus::Expired => (Tone::Attention, "Waktunya habis"),
+        VigilStatus::Stopped => (Tone::Info, "Berhenti"),
+    };
+    Notice::new(tone, text)
+}
+
+/// Mengapa pantauannya sedang tidak terlihat, atau mengapa berhenti.
+pub fn vigil_code(vigil: &VigilRun) -> Option<String> {
+    let code = vigil.code.as_deref()?;
+    Some(match (vigil.status, code) {
+        (VigilStatus::Stopped, "cancelled") => "Anda menghentikannya.".into(),
+        (VigilStatus::Stopped, "stopped") => "Otomasi dihentikan, jadi pantauannya ikut berakhir.".into(),
+        (VigilStatus::Stopped, "restarted") => {
+            "COSMUS atau ruang kerjanya ditutup, jadi yang muncul sesudahnya tidak diketahui. Mulai lagi bila masih \
+             diperlukan."
+                .into()
+        }
+        (VigilStatus::Stopped, "session_changed") => {
+            "Sesi yang menyetujuinya sudah berganti. Mulai lagi bila masih diperlukan.".into()
+        }
+        (VigilStatus::Stopped, "target_changed") => {
+            "Aplikasi atau izinnya berubah, jadi pantauannya berakhir. Mulai lagi bila masih diperlukan.".into()
+        }
+        (VigilStatus::Stopped, _) => flow_end(code).into(),
+        (_, "target_missing") => "Aplikasinya sedang tidak berjalan.".into(),
+        (_, "element_missing" | "unanswered" | "withdrawn") => "Tempatnya sedang tidak terlihat.".into(),
+        (_, "element_ambiguous") => "Ada lebih dari satu tempat yang cocok, jadi tidak ada yang dibaca.".into(),
+        (_, "device_locked") => "Layar komputernya terkunci, jadi tidak dibaca.".into(),
+        (_, code) => flow_end(code).into(),
+    })
+}
+
+/// Tempat yang dibaca sebuah pantauan.
+pub fn vigil_place(place: &Action) -> String {
+    match place {
+        Action::ScreenRead { window: None } => "Jendela yang sedang terbuka".into(),
+        Action::ScreenRead { window: Some(window) } => format!("Jendela {}", spelled(window)),
+        Action::Read { control } => {
+            let window = control.window.as_deref().map(|window| format!(" · {}", spelled(window)));
+            let kind = control_kind(control.kind);
+            format!("{} · {kind}{}", control_name(control), window.unwrap_or_default())
+        }
+        other => deed("aplikasinya", other),
+    }
+}
+
+/// Yang ditunggu sebuah pantauan.
+pub fn vigil_until(until: &Until) -> String {
+    let quoted = |text: &String| format!("“{}”", spelled(text));
+    match until {
+        Until::Appears { texts } => {
+            let texts: Vec<_> = texts.iter().map(quoted).collect();
+            format!("Muncul tulisan {}", texts.join(" atau "))
+        }
+        Until::Gone { text } => format!("Tulisan {} hilang", quoted(text)),
+        Until::Still { minutes } => format!("Isinya tidak berubah selama {}", span(*minutes)),
+    }
+}
+
+/// Lamanya dalam menit, dengan jam bila pas.
+pub fn span(minutes: u16) -> String {
+    if minutes >= 60 && minutes % 60 == 0 {
+        format!("{} jam", minutes / 60)
+    } else {
+        format!("{minutes} menit")
+    }
+}
+
 /// Alasan sebuah gerbang menolak.
 pub const fn denied(denied: StepDenied) -> &'static str {
     match denied {
@@ -728,6 +1386,9 @@ pub const fn denied(denied: StepDenied) -> &'static str {
             "Pesannya belum dikirim, dan tulisannya mungkin masih ada di kolom pesan. Periksa percakapannya, lalu \
              ajukan lagi."
         }
+        StepDenied::PersonActive => {
+            "Anda sedang memakai mouse atau papan ketik, jadi COSMUS berhenti. Ajukan lagi bila Anda sudah selesai."
+        }
         StepDenied::TargetBlocked => "Aplikasi ini tidak dapat diotomasi.",
         StepDenied::PermissionMissing => "COSMUS belum mendapat izin Aksesibilitas dari OS.",
         StepDenied::ScreenPermissionMissing => "COSMUS belum mendapat izin Perekaman Layar dari OS.",
@@ -752,6 +1413,13 @@ pub const fn denied(denied: StepDenied) -> &'static str {
         StepDenied::ImpactUnknown => {
             "COSMUS tidak bisa membaca apa yang akan dilakukan tombol ini, jadi tidak ditekan. Periksa aplikasinya, \
              lalu tekan sendiri bila sudah benar."
+        }
+        StepDenied::FileChanged => {
+            "Berkasnya sudah berubah, dipindahkan, atau dihapus sejak dipilih, jadi tidak dibuka. Pilih lagi berkasnya \
+             di workflow ini."
+        }
+        StepDenied::GuestRemoved => {
+            "Agen coding itu sudah tidak menunggu, atau sambungannya dicabut. Minta lagi dari agennya bila masih perlu."
         }
         StepDenied::RunActive => "Workflow lain sedang berjalan. Tunggu sampai selesai, atau batalkan dulu.",
         StepDenied::BudgetExceeded => "Batas 20 langkah atau 10 menit bekerja sudah terlewati.",
@@ -778,6 +1446,32 @@ pub fn flow_end(code: &str) -> &'static str {
              lengkapi atau hapus sendiri."
         }
         _ => StepDenied::parse(code).map_or("Run ini berhenti sebelum selesai.", denied),
+    }
+}
+
+/// Mengapa tahap berikutnya belum diajukan, dari kode yang tersimpan.
+pub fn stage_end(code: &str) -> &'static str {
+    let known = Stuck::ALL.into_iter().find(|why| why.as_str() == code);
+    known.map(stuck).or_else(|| StepDenied::parse(code).map(denied)).unwrap_or("Alasannya tidak dikenal.")
+}
+
+pub const fn value_kind(kind: ValueKind) -> &'static str {
+    match kind {
+        ValueKind::Code => "Kode atau nomor",
+        ValueKind::Number => "Angka",
+        ValueKind::Date => "Tanggal",
+        ValueKind::Text => "Baris teks",
+    }
+}
+
+pub const fn check(check: Check) -> &'static str {
+    match check {
+        Check::Is => "Sama dengan",
+        Check::IsNot => "Tidak sama dengan",
+        Check::Contains => "Memuat",
+        Check::Begins => "Diawali",
+        Check::AtLeast => "Paling sedikit",
+        Check::AtMost => "Paling banyak",
     }
 }
 
@@ -825,6 +1519,36 @@ const fn stuck(why: Stuck) -> &'static str {
     }
 }
 
+const fn goal_error(error: RejectedGoal) -> &'static str {
+    match error {
+        RejectedGoal::BadGoal => {
+            "Tulis tujuannya dulu, paling panjang 2.000 karakter dan tanpa karakter kendali."
+        }
+        RejectedGoal::BadLimits => "Batasnya 1 sampai 60 langkah dan 1 sampai 30 menit.",
+        RejectedGoal::Blocked => "Aplikasi ini tidak dapat diotomasi.",
+        RejectedGoal::Unreadable => {
+            "Nama aplikasi atau modelnya tidak bisa ditampilkan dengan aman, jadi tidak dipakai."
+        }
+    }
+}
+
+const fn vigil_error(error: RejectedVigil) -> &'static str {
+    match error {
+        RejectedVigil::BadText => {
+            "Tulis satu sampai tiga tulisan yang ditunggu, masing-masing paling sedikit dua huruf atau angka. Untuk \
+             tulisan yang hilang, tulis satu saja dalam satu baris."
+        }
+        RejectedVigil::BadTime => {
+            "Lamanya 1 menit sampai 8 jam, dan lebih lama dari waktu tanpa perubahan yang ditunggu."
+        }
+        RejectedVigil::BadPlace => "Yang bisa dipantau hanya satu jendela atau satu kolom yang boleh dibaca.",
+        RejectedVigil::Blocked => "Aplikasi ini tidak dapat diotomasi.",
+        RejectedVigil::Unreadable => {
+            "Nama aplikasinya tidak bisa ditampilkan dengan aman, jadi tidak dipantau."
+        }
+    }
+}
+
 /// Usulan yang tidak lolos pemeriksaan tidak pernah disimpan sebagai workflow.
 const fn suggestion_error(error: SuggestError) -> &'static str {
     match error {
@@ -846,7 +1570,7 @@ const fn suggestion_error(error: SuggestError) -> &'static str {
     }
 }
 
-const fn plan_error(error: RejectedPlan) -> &'static str {
+pub const fn plan_error(error: RejectedPlan) -> &'static str {
     match error {
         RejectedPlan::Unreadable => "Versi workflow ini rusak atau dibuat COSMUS yang lebih baru.",
         RejectedPlan::StepCount => "Workflow berisi 1 sampai 20 langkah.",
@@ -866,6 +1590,15 @@ const fn plan_error(error: RejectedPlan) -> &'static str {
         RejectedPlan::BadNames => "Sebutkan 1 sampai 10 nama percakapan yang berbeda, satu di tiap baris.",
         RejectedPlan::BadName => "Nama penerimanya terpotong atau tidak terbaca.",
         RejectedPlan::Blocked => denied(StepDenied::TargetBlocked),
+        RejectedPlan::BadFile => {
+            "Berkas ini tidak bisa dipakai. Pilih satu dokumen, tabel, teks, PDF, atau gambar, paling besar 50 MB."
+        }
+        RejectedPlan::BadAddress => {
+            "Alamat ini tidak bisa dibuka. Pakai alamat https yang lengkap dengan nama domainnya, misalnya \
+             https://contoh.id/pesanan. Cara termudah: salin dari bilah alamat browser."
+        }
+        RejectedPlan::BadOrigin => "Situsnya tidak dikenali. Buka halamannya, lalu periksa aplikasinya lagi.",
+        RejectedPlan::Secret => denied(StepDenied::SecretField),
     }
 }
 
@@ -1043,6 +1776,8 @@ pub fn duty(name: &str) -> &str {
         "monitor" => "Pengukuran beban",
         "schedule" => "Jadwal",
         "reader" => "Pemeriksaan pembaca layar",
+        "vigil" => "Pantau layar",
+        "guests" => "Agen coding",
         other => other,
     }
 }
@@ -1050,6 +1785,10 @@ pub fn duty(name: &str) -> &str {
 pub fn event_name(name: &str) -> &str {
     match name {
         "app.started" => "COSMUS dibuka",
+        "update.checked" => "Berkas pembaruan diterima",
+        "update.refused" => "Berkas pembaruan ditolak",
+        "update.installed" => "Pembaruan dipasang",
+        "update.failed" => "Pembaruan gagal dipasang",
         "part.crashed" => "Bagian yang gagal dan dimulai lagi",
         "run.started" => "Pengerjaan dimulai",
         "run.ended" => "Pengerjaan berakhir",
@@ -1057,6 +1796,7 @@ pub fn event_name(name: &str) -> &str {
         "run.unsaved" => "Jawaban belum bisa disimpan",
         "step.unsaved" => "Hasil sebuah langkah belum bisa dicatat",
         "report.unsaved" => "Laporan belum bisa disimpan",
+        "film.unsaved" => "Rekaman sesi tidak bisa disimpan",
         "copy.made" => "Membuat salinan harian",
         "copy.failed" => "Salinan harian gagal",
         "anchor.failed" => "Penanda keutuhan data gagal ditulis",
@@ -1128,6 +1868,9 @@ pub fn run_error(code: &str, route: Route) -> &'static str {
         "VERSION_CONFLICT" => "Pengaturan modelnya berubah sesudah tugas ini diminta. Jalankan lagi.",
         "STORAGE_UNAVAILABLE" => "Catatan pemakaiannya tidak bisa ditulis, jadi model tidak dipanggil.",
         "NETWORK_DISABLED" => "Pengiriman ke cloud sedang dimatikan, jadi tidak ada yang dikirim.",
+        "COST_UNKNOWN" => NO_PRICE,
+        "COST_DAILY_LIMIT" => DAILY_LIMIT,
+        "COST_MONTHLY_LIMIT" => MONTHLY_LIMIT,
         "ONLINE_VERIFICATION_REQUIRED" | "APP_LOCKED" => either(
             "Sesinya belum dibenarkan lagi oleh SSO-AUTH, jadi tidak ada yang dikirim. Tinjau lagi.",
             "Lisensinya belum bisa diperiksa lagi, jadi tidak ada yang dikirim. Tinjau lagi.",
@@ -1161,6 +1904,78 @@ pub fn run_error(code: &str, route: Route) -> &'static str {
         }
         "DISK_FULL" => FROZEN,
         "RATE_LIMITED" => "Provider sedang membatasi permintaan. Coba lagi nanti.",
+        "CONTROL_LIMIT" => {
+            "Sesi Kendali AI mencapai batas langkah, waktu, atau pertanyaannya sebelum tujuannya selesai. Lihat yang \
+             sudah dikerjakan, lalu mulai lagi untuk sisanya."
+        }
+        "CONTROL_REFUSED" => {
+            "Dua langkah yang dipilih AI ditolak aturan COSMUS atau tidak Anda izinkan, jadi sesinya berhenti."
+        }
+        "CONTROL_STALLED" => {
+            "AI mencoba langkah yang sama tiga kali dan layarnya tidak berubah, jadi sesinya berhenti. Perjelas \
+             tujuannya, atau pilih model lain."
+        }
+        "CONTROL_UNREADABLE" => {
+            "Dua jawaban model berturut-turut tidak bisa dipakai sebagai langkah. Pilih model yang lebih mampu, lalu \
+             mulai lagi."
+        }
+        "CONTROL_PERSON_ACTIVE" => {
+            "Anda memakai mouse atau papan ketik saat COSMUS bekerja, jadi sesinya berhenti. Mulai lagi bila Anda \
+             sudah selesai."
+        }
+        "CONTROL_AGENT_GONE" => {
+            "Agen codingnya tertutup, tidak menjawab selama lima menit, atau dicabut, jadi sesinya berhenti. Bila masih \
+             perlu, minta lagi dari agennya."
+        }
+        "CONTROL_UNANSWERED" => {
+            "Satu langkah tidak dijawab dalam lima menit, jadi langkah itu tidak dilakukan dan sesinya berhenti."
+        }
+        "AUTOMATION_PAUSED" => {
+            "Otomasi dihentikan, atau COSMUS terkunci, saat sesinya berjalan. Aktifkan otomasi, lalu mulai lagi."
+        }
+        "DEVICE_LOCKED" => {
+            "Komputer atau COSMUS terkunci saat sesinya berjalan. Buka kuncinya, lalu mulai lagi."
+        }
+        "PERMISSION_REQUIRED" => {
+            "Izin aplikasi atau connectornya tidak cukup, atau dicabut. Periksa aplikasinya di Workflow, atau \
+             connectornya di Pengaturan."
+        }
+        "CONNECTOR_CHANGED" => {
+            "Connector, alat, atau pekerjaannya berubah sesudah disetujui, jadi pekerjaannya berhenti. Periksa di \
+             Pengaturan, bagian Connectors, lalu mulai lagi."
+        }
+        "CONNECTOR_LIMIT" => {
+            "Pekerjaan ini mencapai batas panggilan, waktu, atau pertanyaannya sebelum tujuannya selesai. Lihat yang \
+             sudah dikerjakan, lalu mulai lagi untuk sisanya."
+        }
+        "CONNECTOR_DENIED" => {
+            "Dua panggilan yang dipilih AI ditolak aturan COSMUS atau tidak Anda izinkan, jadi pekerjaannya berhenti."
+        }
+        "CONNECTOR_STALLED" => {
+            "AI meminta panggilan yang sama tiga kali, jadi pekerjaannya berhenti. Perjelas tujuannya, atau pilih model \
+             lain."
+        }
+        "CONNECTOR_UNREADABLE" => {
+            "Dua jawaban model berturut-turut tidak bisa dipakai sebagai panggilan. Pilih model yang lebih mampu, lalu \
+             mulai lagi."
+        }
+        "CONNECTOR_UNANSWERED" => {
+            "Satu panggilan tidak dijawab dalam lima menit, jadi panggilan itu tidak dikirim dan pekerjaannya berhenti."
+        }
+        "CONNECTOR_SIGN_IN" => service_error(ServiceError::SignIn),
+        "CONNECTOR_CLIENT_NEEDED" => service_error(ServiceError::ClientNeeded),
+        "CONNECTOR_UNAVAILABLE" => service_error(ServiceError::Unavailable),
+        "CONNECTOR_UNSUPPORTED" => service_error(ServiceError::Unsupported),
+        "CONNECTOR_REFUSED" => service_error(ServiceError::Refused),
+        "CONNECTOR_ADDRESS_REFUSED" => service_error(ServiceError::AddressRefused),
+        "TARGET_CHANGED" => {
+            "Aplikasi atau jendelanya berubah, tertutup, atau tidak ditemukan. Buka aplikasinya, lalu mulai lagi."
+        }
+        "TARGET_BLOCKED" => "Aplikasi atau tombol itu tidak dapat diotomasi.",
+        "PRESENCE_REQUIRED" => {
+            "Bukti kehadiran untuk pekerjaan ini tidak cocok atau sudah lewat, jadi tidak ada yang dilanjutkan. Tinjau dan \
+             mulai lagi."
+        }
         "PROVIDER_REJECTED" => {
             "Provider menolak bentuk permintaannya. Model ini mungkin tidak menerima teks biasa."
         }
@@ -1180,6 +1995,10 @@ pub fn run_error(code: &str, route: Route) -> &'static str {
 /// Ukuran file dan disk, dalam satuan yang dipakai pengelola file dan Hugging Face.
 pub fn storage(bytes: u64) -> String {
     sized(bytes, 1_000)
+}
+
+fn kilobytes(bytes: u64) -> String {
+    if bytes < 1_000_000 { format!("{} KB", bytes.div_ceil(1_000)) } else { storage(bytes) }
 }
 
 /// Memori, dalam satuan yang dipakai spesifikasi perangkat: 8 GB berarti 8 × 1.024³ byte.
@@ -1538,6 +2357,8 @@ pub const fn category(category: Category) -> &'static str {
         Category::FlowDone => "Run selesai",
         Category::EventSoon => "Acara segera dimulai",
         Category::ReminderDue => "Pengingat jatuh tempo",
+        Category::VigilMet => "Pantauan terpenuhi",
+        Category::VigilEnded => "Pantauan berakhir sebelum terpenuhi",
     }
 }
 
@@ -1895,6 +2716,8 @@ pub fn audit_action(action: &str) -> &str {
         "schedule.fire" => "Jadwal memakai waktunya",
         "task.review" => "Meninjau hasil",
         "document.import" => "Mengimpor dokumen",
+        "document.learn" => "Menyimpan hasil sebagai pengetahuan",
+        "knowledge.recall" => "Mengubah rujukan pengetahuan otomatis",
         "document.delete" => "Menghapus dokumen",
         "workspace.delete" => "Menghapus ruang kerja",
         "usage.conflict" => "Menolak laporan pemakaian yang berbeda",
@@ -1902,6 +2725,8 @@ pub fn audit_action(action: &str) -> &str {
         "model.connect" => "Menghubungkan model cloud",
         "model.disconnect" => "Memutuskan model cloud",
         "model.check" => "Memeriksa model cloud",
+        "model.price" => "Mengubah harga model cloud",
+        "cost.limit" => "Mengubah batas biaya model cloud",
         "cloud.allow" => "Mengizinkan model cloud",
         "cloud.forbid" => "Melarang model cloud",
         "cloud.send" => "Mengirim ke model cloud",
@@ -1942,6 +2767,35 @@ pub fn audit_action(action: &str) -> &str {
         "flow.cancel" => "Membatalkan run workflow",
         "flow.resolve" => "Memastikan hasil langkah",
         "flow.end" => "Mengakhiri run workflow",
+        "film.set" | "film.on" | "film.off" => "Mengubah rekaman sesi Kendali AI",
+        "film.remove" => "Menghapus rekaman sesi Kendali AI",
+        "control.preview" => "Meninjau sesi Kendali AI",
+        "control.start" => "Memulai sesi Kendali AI",
+        "control.choose" => "AI memilih langkah di aplikasi",
+        "control.allow" => "Mengizinkan langkah pilihan AI",
+        "control.decline" => "Tidak mengizinkan langkah pilihan AI",
+        "control.follow" => "Melanjutkan panduan AI",
+        "control.step" => "Langkah pilihan AI berakhir",
+        "guest.add" => "Menghubungkan agen coding",
+        "guest.remove" => "Mencabut agen coding",
+        "guest.decline" => "Menolak permintaan agen coding",
+        "guest.hand_over" => "Menyerahkan tulisan di aplikasi ke agen coding",
+        "connector.add" => "Menghubungkan connector",
+        "connector.sign_in" => "Masuk ke connector lewat browser",
+        "connector.read" => "Membaca daftar alat connector",
+        "connector.tools" => "Memilih alat connector",
+        "connector.remove" => "Melepas connector",
+        "connector.preview" => "Meninjau pekerjaan dengan connector",
+        "connector.start" => "Memulai pekerjaan dengan connector",
+        "connector.choose" => "AI memilih panggilan connector",
+        "connector.allow" => "Mengizinkan panggilan connector",
+        "connector.decline" => "Tidak mengizinkan panggilan connector",
+        "connector.dispatch" => "Mengirim panggilan ke connector",
+        "connector.call" => "Panggilan connector berakhir",
+        "vigil.places" => "Mencari jendela untuk dipantau",
+        "vigil.preview" => "Meninjau pantauan layar",
+        "vigil.start" => "Memulai pantauan layar",
+        "vigil.stop" | "vigil.end" => "Mengakhiri pantauan layar",
         "approval.ask" => "Membuka persetujuan otomasi",
         "approval.approve" => "Menyetujui otomasi",
         "approval.reject" => "Menolak otomasi",
@@ -2004,6 +2858,7 @@ pub fn audit_action(action: &str) -> &str {
         "role.update" => "Mengubah peran agen",
         "role.archive" => "Mengarsipkan peran agen",
         "history.export" => "Mengekspor riwayat aktivitas",
+        "result.export" => "Menyimpan hasil ke file",
         other => other,
     }
 }

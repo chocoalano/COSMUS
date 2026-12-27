@@ -4,16 +4,18 @@
 use cosmus_domain::{
     address::BaseUrl,
     automation::Purpose,
+    cost::Price,
     new_id,
     work::{Ability, Provider, Region, Role, Route},
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 use crate::{
     Actor, CallEnd, Job, NewProof, Outcome, RunRequest, StoreError, Usage, Workspace,
     audit::Entry,
     automation::write_proof,
+    costs::{reserve, write_price},
     ledger::{call_row, is_constraint},
     word,
     work::{journal, read_job},
@@ -39,6 +41,7 @@ pub struct NewConnection<'a> {
     pub model_ref: &'a str,
     /// Nama entri di vault OS, bukan kuncinya.
     pub secret_ref: &'a str,
+    pub price: Price,
 }
 
 /// Alasan sebuah run tidak dikirim. Tidak ada yang keluar dari perangkat.
@@ -58,6 +61,12 @@ pub enum EgressRefusal {
     ConnectionChanged,
     #[error("batas panggilan run ini sudah tercapai")]
     NoCallsLeft,
+    #[error("harga modelnya belum diisi, jadi biayanya tidak bisa diperkirakan")]
+    NoPrice,
+    #[error("batas biaya hari ini tidak cukup untuk permintaan ini")]
+    DailyLimit,
+    #[error("batas biaya bulan ini tidak cukup untuk permintaan ini")]
+    MonthlyLimit,
 }
 
 // Koneksi
@@ -74,6 +83,7 @@ impl Workspace {
         if !is_known_shape || !new.provider.names(new.model_ref) || new.secret_ref.is_empty() {
             return Err(StoreError::InvalidConnection);
         }
+        let price = Price::new(new.price.input, new.price.output).ok_or(StoreError::InvalidConnection)?;
         let (region, base) = (new.region.map(Region::as_str), new.base.as_ref().map(ToString::to_string));
         // Bentuk permintaannya milik OpenAI. Yang membedakan layanannya adalah alamat dasarnya.
         let provider = if base.is_some() { Provider::OpenAi } else { new.provider };
@@ -95,8 +105,10 @@ impl Workspace {
              VALUES (?1, ?2, 'cloud', ?3, ?2, ?4, ?5, '{}', ?6, ?7, ?8)",
             params![id, new.model_ref, provider.as_str(), new.secret_ref, region, by.now_ms, base, proof_id],
         )?;
+        write_price(&tx, &id, price, &proof_id, by.now_ms)?;
         let details = json!({
             "provider": new.provider.as_str(), "region": region, "base": base, "method": proof.method,
+            "input": price.input, "output": price.output,
         });
         self.audit(&tx, Some(by), by.now_ms, about("model.connect", &id, Outcome::Allowed, details))?;
         tx.commit()?;
@@ -217,20 +229,58 @@ impl Workspace {
     /// Mengambil run cloud terlama milik peminta yang sedang masuk. Run orang lain menunggu orangnya. Dengan
     /// `only_from_chat`, yang disetujui di komputernya juga menunggu, karena aplikasinya sedang terkunci.
     pub fn claim_cloud_run(&self, by: &Actor<'_>, only_from_chat: bool) -> Result<Option<Job>, StoreError> {
-        self.claim(&[Route::Cloud], Some(by.principal_id), only_from_chat, by.now_ms)
+        self.claim(&[Route::Cloud], false, Some(by.principal_id), only_from_chat, by.now_ms)
     }
 
     /// Memeriksa semua syarat dan menandai panggilannya terkirim dalam satu transaksi. `digest` dihitung dari
-    /// permintaan yang benar-benar akan dikirim. Dengan `only_from_chat`, persetujuannya harus dari tombol di chat.
-    /// Mengembalikan ID panggilan.
+    /// permintaan yang benar-benar akan dikirim, dan `input_tokens` batas atas token masukannya. Dengan
+    /// `only_from_chat`, persetujuannya harus dari tombol di chat. Mengembalikan ID panggilan.
     pub fn dispatch_cloud_call(
         &self,
         by: &Actor<'_>,
         run_id: &str,
         digest: &str,
+        input_tokens: i64,
         only_from_chat: bool,
     ) -> Result<String, StoreError> {
         let tx = self.conn.unchecked_transaction()?;
+        let id = self.admit(&tx, by, (run_id, digest), input_tokens, only_from_chat)?;
+        tx.execute(
+            "UPDATE model_calls SET status = 'dispatched', dispatched_at_ms = ?2 WHERE id = ?1",
+            params![id, by.now_ms],
+        )?;
+        self.note_sent(&tx, by, run_id, &id, digest)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Satu-satunya jalan ke sebuah panggilan cloud. Semua syaratnya diperiksa, lalu panggilannya dicatat bersama
+    /// cadangan biayanya. `approved` harus digest yang disetujui orangnya.
+    pub(crate) fn admit(
+        &self,
+        tx: &Connection,
+        by: &Actor<'_>,
+        (run_id, approved): (&str, &str),
+        input_tokens: i64,
+        only_from_chat: bool,
+    ) -> Result<String, StoreError> {
+        if let Some(refusal) = self.egress_refusal(tx, by, run_id, approved, only_from_chat)? {
+            return Err(refusal.into());
+        }
+        let call = call_row(tx, run_id, None, by.now_ms)?;
+        reserve(tx, run_id, &call, input_tokens, by.now_ms)?;
+        Ok(call)
+    }
+
+    /// Syarat pertama yang tidak terpenuhi untuk satu pengiriman, selain biayanya.
+    fn egress_refusal(
+        &self,
+        tx: &Connection,
+        by: &Actor<'_>,
+        run_id: &str,
+        approved: &str,
+        only_from_chat: bool,
+    ) -> Result<Option<EgressRefusal>, StoreError> {
         let refusal = tx
             .query_row(
                 "SELECT r.egress_digest, w.egress_mode = 'cloud_allowed', m.active, m.role, \
@@ -249,7 +299,7 @@ impl Workspace {
                 |row| {
                     let is_member = row.get(2)? && word(row, 3, Role::parse)?.can(Ability::ChangeWork);
                     let checks = [
-                        (row.get::<_, String>(0)? == digest, EgressRefusal::Changed),
+                        (row.get::<_, String>(0)? == approved, EgressRefusal::Changed),
                         (row.get(1)?, EgressRefusal::CloudOff),
                         (is_member, EgressRefusal::Forbidden),
                         (row.get(4)?, EgressRefusal::ConnectionChanged),
@@ -262,24 +312,25 @@ impl Workspace {
             )
             .optional()?
             .ok_or(StoreError::InvalidState)?;
-        if let Some(refusal) = refusal {
-            return Err(StoreError::Egress(refusal));
-        }
-        let id = call_row(&tx, run_id, None, by.now_ms)?;
-        tx.execute(
-            "UPDATE model_calls SET status = 'dispatched', dispatched_at_ms = ?2 WHERE id = ?1",
-            params![id, by.now_ms],
-        )?;
+        Ok(refusal)
+    }
+
+    pub(crate) fn note_sent(
+        &self,
+        tx: &Connection,
+        by: &Actor<'_>,
+        run_id: &str,
+        id: &str,
+        digest: &str,
+    ) -> Result<(), StoreError> {
         let entry = Entry {
             action: "cloud.send",
             subject: ("run", Some(run_id)),
             outcome: Outcome::Allowed,
             details: json!({ "call_id": id, "egress_digest": digest }),
         };
-        self.audit(&tx, Some(by), by.now_ms, entry)?;
-        journal(&tx, ("run", run_id), "run.sent", &json!({ "call_id": id }), by.now_ms)?;
-        tx.commit()?;
-        Ok(id)
+        self.audit(tx, Some(by), by.now_ms, entry)?;
+        journal(tx, ("run", run_id), "run.sent", &json!({ "call_id": id }), by.now_ms)
     }
 
     /// Menutup panggilan cloud. Laporan yang tidak masuk akal atau ID jawaban yang sudah pernah dipakai membuat

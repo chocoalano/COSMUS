@@ -145,8 +145,13 @@ fn an_effect_that_cannot_be_known_holds_the_step() {
     }
     assert_eq!(press("Batal", None), None);
 
-    let control =
-        Control { kind: ControlKind::Button, identifier: Some("aksi".into()), label: None, window: None };
+    let control = Control {
+        kind: ControlKind::Button,
+        identifier: Some("aksi".into()),
+        label: None,
+        window: None,
+        origin: None,
+    };
     let mut nameless = World::of(Action::Invoke { control, expect: None });
     nameless.element.as_mut().unwrap().label = None;
     assert_eq!(nameless.authorize().unwrap_err(), Denied::ImpactUnknown);

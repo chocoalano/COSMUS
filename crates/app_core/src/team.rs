@@ -16,8 +16,8 @@ use cosmus_domain::{
 };
 use cosmus_platform_bridge::OsSession;
 use cosmus_storage_sqlite::{
-    Actor, Agent, FoundTask, Lack, ModelProfile, NewReview, RunRequest, StoreError, TaskDraft, Terms,
-    Workspace,
+    Actor, Agent, EgressRefusal, FoundTask, Lack, ModelProfile, NewReview, RunRequest, StoreError, TaskDraft,
+    Terms, Workspace,
 };
 use cosmus_telegram_bridge::{
     Command, Report, Team, Why, reference,
@@ -505,6 +505,9 @@ impl Served<'_> {
                 );
                 match blank.previewed(workspace, &self.by) {
                     Ok((preview, job)) => Team::Cloud(preview.question(&job)),
+                    Err(error) if cost_refusal(&error).is_some() => {
+                        news(TaskEvent::Failed, Some(error.code()))
+                    }
                     Err(AppError::Store(error)) => return Err(error),
                     Err(AppError::InputTooLong) => news(TaskEvent::Failed, Some("INPUT_TOO_LONG")),
                     Err(error) => news(TaskEvent::Failed, Some(error.code())),
@@ -648,7 +651,8 @@ impl Served<'_> {
         let now = match blank.previewed(workspace, &self.by) {
             Ok((preview, job)) if preview.question(&job) == *question => preview,
             Err(AppError::Store(error)) if error.is_storage_down() => return Err(error),
-            _ => return Ok(Why::Changed.into()),
+            Err(error) => return Ok(cost_refusal(&error).unwrap_or(Why::Changed).into()),
+            Ok(_) => return Ok(Why::Changed.into()),
         };
         workspace.start_cloud_from_chat(&self.by, &now.request(), data)?;
         self.app.wake_cloud.notify_one();
@@ -717,6 +721,17 @@ fn is_only_a_verdict(text: &str) -> bool {
     ];
     let said = text.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
     VERDICTS.contains(&said.as_str())
+}
+
+/// Pengiriman yang ditahan karena biayanya. Alasan lain bukan urusan biaya.
+fn cost_refusal(error: &AppError) -> Option<Why> {
+    match error {
+        AppError::Store(StoreError::Egress(EgressRefusal::NoPrice)) => Some(Why::NoPrice),
+        AppError::Store(StoreError::Egress(EgressRefusal::DailyLimit | EgressRefusal::MonthlyLimit)) => {
+            Some(Why::CostLimit)
+        }
+        _ => None,
+    }
 }
 
 /// Model cloud yang terakhir dipakai, atau yang pertama. Kosong bila cloud belum diizinkan.

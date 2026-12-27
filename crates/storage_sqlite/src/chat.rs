@@ -6,7 +6,7 @@
 
 use cosmus_approval::{Action, Denied, Plan};
 use cosmus_domain::{
-    automation::{FlowStatus, Purpose, Risk},
+    automation::{FlowStatus, Purpose, Risk, VigilStatus},
     crew::{Order, orders, stuck},
     errand::{ADDED, wants_reply},
     new_id,
@@ -30,8 +30,11 @@ use crate::{
     Actor, EgressRefusal, How, NewProof, NewReview, RunRequest, Source, StoreError, TaskDraft, Terms,
     Workspace,
     automation::{asking, write_proof},
+    connectors::GAVE_REPLIES,
+    control::GAVE_MATERIAL,
     crew::{BETWEEN, Checked, checked, staff},
     hex_digest,
+    orders::is_asked_instead,
     replies::{Draft, draft_of, is_reply},
     reports::{lack_of, unread_source},
     telegram::{Button, connection_of, live_chat, own_chat, queue},
@@ -182,7 +185,7 @@ impl Workspace {
             .prepare_cached(
                 "SELECT sequence, event_type, subject_id, payload_json, created_at_ms FROM event_journal \
                  WHERE sequence > ?1 AND event_type IN ('task.status_changed','step.dispatch','flow.end', \
-                 'agent.create','agent.pause','agent.resume','agent.dismiss','schedule.fire') \
+                 'agent.create','agent.pause','agent.resume','agent.dismiss','schedule.fire','vigil.end') \
                  ORDER BY sequence LIMIT ?2",
             )?
             .query_map(params![told, NEWS_READ], News::at)?
@@ -333,7 +336,7 @@ fn tell(tx: &Connection, chat: &str, news: &News, now_ms: i64) -> Result<bool, S
                 tx.query_row(step, [news.word("step_id")], |row| row.get(0)).optional()?;
             Team::Flow { run_id: id, event: FlowEvent::Step, code: number.map(|number| number.to_string()) }
         }
-        "flow.end" if age_ms < DAY_MS => {
+        "flow.end" if age_ms < DAY_MS && !is_asked_instead(tx, &id, news.word("code"))? => {
             let event = match FlowStatus::parse(news.word("status")) {
                 Some(FlowStatus::Succeeded) => FlowEvent::Done,
                 Some(FlowStatus::NeedsConfirmation) => FlowEvent::Unsure,
@@ -350,6 +353,15 @@ fn tell(tx: &Connection, chat: &str, news: &News, now_ms: i64) -> Result<bool, S
                 Some(FireOutcome::Drafted) => OfficeEvent::ScheduleDrafted,
                 // Yang berjalan sudah diceritakan tugas atau pertanyaannya.
                 _ => return Ok(false),
+            };
+            let code = news.payload["code"].as_str().map(str::to_owned);
+            Team::Office { event, subject_id: Some(id), code }
+        }
+        "vigil.end" if age_ms < DAY_MS && news.word("code") != "cancelled" => {
+            let event = if news.word("status") == VigilStatus::Met.as_str() {
+                OfficeEvent::VigilMet
+            } else {
+                OfficeEvent::VigilEnded
             };
             let code = news.payload["code"].as_str().map(str::to_owned);
             Team::Office { event, subject_id: Some(id), code }
@@ -454,15 +466,33 @@ pub(crate) fn is_plan(tx: &Connection, task_id: &str) -> Result<bool, StoreError
 
 /// Apakah bahan run ini pernah berasal dari aplikasi lain, juga lewat hasil tugas sebelumnya, revisinya, atau agen yang
 /// menugaskannya. Run yang isinya sudah dihapus tidak bisa ditelusuri lagi, jadi dianggap iya.
-pub(crate) fn is_from_an_app(tx: &Connection, run_id: &str) -> Result<bool, StoreError> {
-    let traced = "r.snapshot_json = '{}' OR EXISTS (SELECT 1 FROM flow_reports f WHERE f.task_id = r.task_id) \
-                  OR EXISTS (SELECT 1 FROM plan_offers o WHERE o.task_id = r.task_id)";
-    has_behind(tx, run_id, traced)
+fn is_from_an_app(tx: &Connection, run_id: &str) -> Result<bool, StoreError> {
+    has_behind(tx, run_id, &traced("true", "true"))
+}
+
+/// Seperti [`is_from_an_app`], tanpa sesi kendali dan pekerjaan dengan connector yang berhenti sebelum membaca apa pun.
+pub(crate) fn has_app_material(tx: &Connection, run_id: &str) -> Result<bool, StoreError> {
+    has_behind(tx, run_id, &traced(GAVE_MATERIAL, GAVE_REPLIES))
+}
+
+fn traced(session: &str, mission: &str) -> String {
+    format!(
+        "r.snapshot_json = '{{}}' OR EXISTS (SELECT 1 FROM flow_reports f WHERE f.task_id = r.task_id) \
+         OR EXISTS (SELECT 1 FROM plan_offers o WHERE o.task_id = r.task_id) \
+         OR EXISTS (SELECT 1 FROM control_sessions c JOIN task_runs k ON k.id = c.run_id \
+           WHERE k.task_id = r.task_id AND {session}) \
+         OR EXISTS (SELECT 1 FROM connector_missions c JOIN task_runs k ON k.id = c.run_id \
+           WHERE k.task_id = r.task_id AND {mission})"
+    )
 }
 
 /// Semua bacaan di belakang run ini diperintahkan orangnya dari chat ini, dan izin aplikasinya belum berubah.
 fn is_all_ordered(tx: &Connection, run_id: &str) -> Result<bool, StoreError> {
     let other = "r.snapshot_json = '{}' OR EXISTS (SELECT 1 FROM plan_offers o WHERE o.task_id = r.task_id) \
+                 OR EXISTS (SELECT 1 FROM control_sessions c JOIN task_runs k ON k.id = c.run_id \
+                   WHERE k.task_id = r.task_id) \
+                 OR EXISTS (SELECT 1 FROM connector_missions c JOIN task_runs k ON k.id = c.run_id \
+                   WHERE k.task_id = r.task_id) \
                  OR EXISTS (SELECT 1 FROM flow_reports f WHERE f.task_id = r.task_id \
                    AND f.run_id NOT IN (SELECT run_id FROM ordered_reads))";
     Ok(!has_behind(tx, run_id, other)?)
@@ -661,11 +691,14 @@ pub(crate) fn composed(
     }
 }
 
-/// Nama agen dengan perannya, atau judul jadwalnya. Kosong bila sudah tidak ada.
+/// Nama agen dengan perannya, judul jadwalnya, atau aplikasi yang dipantau. Kosong bila sudah tidak ada.
 fn named(tx: &Connection, event: OfficeEvent, id: &str) -> Result<Option<String>, StoreError> {
     let query = match event {
         OfficeEvent::ScheduleHeld | OfficeEvent::ScheduleDrafted => {
             "SELECT title FROM schedules WHERE id = ?1"
+        }
+        OfficeEvent::VigilMet | OfficeEvent::VigilEnded => {
+            "SELECT a.display_name FROM vigils g JOIN automation_targets a ON a.id = g.target_id WHERE g.id = ?1"
         }
         _ => {
             "SELECT a.display_name || coalesce(' · ' || r.display_name, '') FROM agents a \
@@ -969,7 +1002,7 @@ impl Workspace {
 // Tugas dari agen lain
 
 /// Yang diusulkan sebuah hasil, bersama ID agennya.
-fn orders_in(tx: &Connection, text: &str) -> Result<Vec<(String, Order)>, StoreError> {
+pub(crate) fn orders_in(tx: &Connection, text: &str) -> Result<Vec<(String, Order)>, StoreError> {
     let agents: Vec<(String, String)> = tx
         .prepare_cached(
             "SELECT id, display_name FROM agents WHERE active = 1 AND archived_at_ms IS NULL ORDER BY id",
@@ -1216,8 +1249,10 @@ impl Workspace {
              JOIN telegram_pairings p ON p.id = o.pairing_id AND p.principal_id = ?1 \
              JOIN telegram_outbox m ON m.pairing_id = o.pairing_id AND m.created_at_ms > ?2 \
                AND m.dedupe_key IN ('held:' || o.task_id || ':' || o.ordered_at_ms || ':which_chat', \
+                 'held:' || o.task_id || ':' || o.ordered_at_ms || ':chat_missing', \
                  'held:' || o.task_id || ':' || o.ordered_at_ms || ':many_chats') \
-             WHERE o.run_id IS NULL AND (?3 IS NULL OR t.agent_id = ?3) \
+             WHERE (o.run_id IS NULL OR EXISTS (SELECT 1 FROM workflow_runs w WHERE w.id = o.run_id \
+               AND w.status IN ('failed','blocked'))) AND (?3 IS NULL OR t.agent_id = ?3) \
              ORDER BY at_ms DESC, 1 DESC",
         )?;
         let rows = statement

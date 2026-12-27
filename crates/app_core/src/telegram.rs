@@ -911,7 +911,10 @@ impl Served<'_> {
 
     fn obey(&self, open: &mut Open, chat: &ChatPairing, said: &Said<'_>) -> Result<Reply, StoreError> {
         let workspace = &open.workspace;
-        let command = match Command::parse(said.text, &self.bot.name) {
+        // Yang tersimpan tidak pernah diawali garis miring, jadi frasa hanya bisa menjadi kalimat biasa.
+        let phrase = if chat.manages_team { workspace.phrase_for(said.text)? } else { None };
+        let text = phrase.as_ref().map_or(said.text, |phrase| &phrase.meaning);
+        let command = match Command::parse(text, &self.bot.name) {
             Ok(command) => command,
             Err(misread) => return Ok(misread.into()),
         };
@@ -1136,6 +1139,8 @@ pub(crate) fn explained_error<T>(done: Result<T, StoreError>) -> Result<Result<T
         Err(StoreError::Plan(_)) => Why::NeedsDesktop,
         Err(StoreError::Egress(EgressRefusal::Changed)) => Why::Changed,
         Err(StoreError::Egress(EgressRefusal::CloudOff)) => Why::NoModel,
+        Err(StoreError::Egress(EgressRefusal::NoPrice)) => Why::NoPrice,
+        Err(StoreError::Egress(EgressRefusal::DailyLimit | EgressRefusal::MonthlyLimit)) => Why::CostLimit,
         Err(StoreError::VersionConflict) => Why::WrongStage,
         Err(StoreError::InvalidText) => Why::BadText,
         Err(error) if error.is_storage_down() => return Err(error),

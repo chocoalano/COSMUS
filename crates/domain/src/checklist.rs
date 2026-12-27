@@ -117,6 +117,17 @@ pub fn spelled(text: &str) -> Cow<'_, str> {
     spelled.into()
 }
 
+/// Isi sebuah dokumen tanpa karakter yang tidak terlihat, yang bisa menyembunyikan perintah untuk model. Barisnya tetap,
+/// begitu juga penyambung yang dipakai emoji dan beberapa aksara.
+pub fn legible(text: &str) -> String {
+    let text = text.replace("\r\n", "\n").replace(['\r', '\u{B}', '\u{C}', '\u{2028}', '\u{2029}'], "\n");
+    let is_kept = |c: &char| match c {
+        '\n' | '\t' | '\u{200C}' | '\u{200D}' => true,
+        _ => !crate::is_misleading(*c) && !is_blank(*c),
+    };
+    text.chars().filter(is_kept).collect()
+}
+
 /// Teks satu baris tanpa karakter tersembunyi. Untuk teks dari luar yang hanya ditampilkan ringkasannya.
 pub fn plain(text: &str) -> String {
     let mut plain = String::new();

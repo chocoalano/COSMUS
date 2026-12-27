@@ -9,9 +9,10 @@ use cosmus_storage_sqlite::{
     TaskDraft, Terms, Workspace,
 };
 
-use crate::{AppError, AppService, Open, View, actor, import};
+use crate::{AppError, AppService, Imported, Open, Part, View, actor, import};
 
 const OUTPUT_TOKENS: i64 = 2_048;
+const IMPORT: &str = "document.import";
 
 /// Batas satu run lokal. Masukan dan keluaran bersama-sama tidak pernah melebihi konteks modelnya.
 pub fn local_limits(context_tokens: i64) -> Limits {
@@ -26,6 +27,20 @@ Produk: Kopi Susu Pagi.
 Harga: Rp18.000.
 Buka setiap hari pukul 07.00.
 ";
+
+/// Yang terjadi saat sebuah tugas dimulai dari luar halamannya.
+enum Begun {
+    Run(String),
+    Lacking,
+    NoModel,
+}
+
+/// Bahan pengerjaan terakhirnya, tanpa dokumen yang sudah dihapus.
+fn last_sources(workspace: &Workspace, task_id: &str) -> Result<Vec<Source>, StoreError> {
+    let last = workspace.task_detail(task_id)?.runs.into_iter().find(|run| !run.is_check);
+    let used = last.map(|run| run.sources).unwrap_or_default().into_iter();
+    Ok(used.filter(|used| !used.is_gone).map(|used| used.source).collect())
+}
 
 impl AppService {
     /// Menjalankan `body` bila role anggota mengizinkannya. Penolakan karena role ikut tercatat di audit.
@@ -198,6 +213,42 @@ impl AppService {
         started.ok_or(AppError::NoModel)
     }
 
+    /// Memulai tugas dari luar halamannya. Tanpa `sources`, bahannya sama dengan pengerjaan terakhirnya. `None` bila
+    /// isinya masih harus dibaca dari aplikasi lain, dan tidak ada yang dimulai.
+    pub fn start_ready(
+        &self,
+        task_id: &str,
+        expected_version: i64,
+        model_ref: Option<&str>,
+        sources: Option<&[Source]>,
+        request_key: &str,
+    ) -> Result<Option<String>, AppError> {
+        let started = self.change(Ability::ChangeWork, "run.start", |workspace, by| {
+            if self.offers(Part::Apps) && workspace.lack_of(task_id)?.is_some() {
+                return Ok(Begun::Lacking);
+            }
+            let last = match sources {
+                Some(_) => Vec::new(),
+                None => last_sources(workspace, task_id)?,
+            };
+            let kind = workspace.kind_of_task(task_id)?;
+            let Some(chosen) = self.on_device(workspace, kind, model_ref, by.now_ms)? else {
+                return Ok(Begun::NoModel);
+            };
+            let sources = sources.unwrap_or(&last);
+            let request = RunRequest { task_id, expected_version, how: chosen.how(), sources, request_key };
+            workspace.start_run(by, &request).map(Begun::Run)
+        })?;
+        match started {
+            Begun::Run(id) => {
+                self.wake.notify_one();
+                Ok(Some(id))
+            }
+            Begun::Lacking => Ok(None),
+            Begun::NoModel => Err(AppError::NoModel),
+        }
+    }
+
     /// Run yang antre langsung batal. Yang sedang berjalan diminta berhenti, dan statusnya menyusul.
     pub fn cancel_run(&self, run_id: &str) -> Result<(), AppError> {
         let cancel =
@@ -215,14 +266,31 @@ impl AppService {
 
     // Sumber
 
-    pub fn import_file(&self, project_id: &str, path: &Path, request_key: &str) -> Result<String, AppError> {
-        let file = import::read(path);
-        self.change(Ability::ChangeWork, "document.import", |workspace, by| {
-            let file = file.ok_or(StoreError::InvalidText)?;
-            let title: String = file.title.chars().take(TITLE_CHARS).collect();
-            let new = NewDocument { title: &title, kind: file.kind, text: &file.text };
+    /// Menyimpan tulisan sebuah berkas sebagai sumber. Berkasnya sendiri tidak disimpan.
+    pub fn import_file(
+        &self,
+        project_id: &str,
+        path: &Path,
+        request_key: &str,
+    ) -> Result<Imported, AppError> {
+        let file = self.read_for_import(path)?;
+        let title: String = file.title.chars().take(TITLE_CHARS).collect();
+        let new = NewDocument { title: &title, kind: file.kind, text: &file.text };
+        let id = self.change(Ability::ChangeWork, IMPORT, |workspace, by| {
             workspace.import_document(by, project_id, &new, request_key)
-        })
+        })?;
+        Ok(Imported { id, notes: file.notes })
+    }
+
+    /// Berkasnya baru dibuka sesudah hak orangnya pasti, dan ruang kerjanya tidak ikut menunggu selama dibaca.
+    fn read_for_import(&self, path: &Path) -> Result<import::Text, AppError> {
+        self.change(Ability::ChangeWork, IMPORT, |_, _| Ok(()))?;
+        Ok(import::read(path)?)
+    }
+
+    /// Mengizinkan atau melarang tugas baru merujuk hasil yang sudah disetujui. Hasilnya tetap disimpan.
+    pub fn set_recalls(&self, is_on: bool) -> Result<(), AppError> {
+        self.change(Ability::ChangeWork, "knowledge.recall", |workspace, by| workspace.set_recalls(by, is_on))
     }
 
     /// Menambah versi dari file. Versi lama dan cuplikan yang memakainya tidak berubah.
@@ -231,12 +299,12 @@ impl AppService {
         document_id: &str,
         expected_latest: i64,
         path: &Path,
-    ) -> Result<String, AppError> {
-        let file = import::read(path);
-        self.change(Ability::ChangeWork, "document.import", |workspace, by| {
-            let file = file.ok_or(StoreError::InvalidText)?;
+    ) -> Result<Imported, AppError> {
+        let file = self.read_for_import(path)?;
+        let id = self.change(Ability::ChangeWork, IMPORT, |workspace, by| {
             workspace.add_version(by, document_id, expected_latest, &file.text)
-        })
+        })?;
+        Ok(Imported { id, notes: file.notes })
     }
 
     /// Proyek contoh: brief, naskah, lalu checklist lokal. Permintaan yang terhenti dilanjutkan dengan kunci yang

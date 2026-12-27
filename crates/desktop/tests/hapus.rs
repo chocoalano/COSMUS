@@ -100,6 +100,26 @@ fn a_task_that_others_wait_for_names_them_first(cx: &mut TestAppContext) {
     becomes(&mut window, "terhapus", |board| board.tasks.is_empty());
 }
 
+/// Yang ikut hilang disebut sebelum tugasnya dihapus, juga pengetahuan yang berasal dari hasilnya.
+#[gpui::test]
+fn deleting_a_task_names_the_knowledge_that_goes_with_it(cx: &mut TestAppContext) {
+    let mut window = tasks(cx);
+    task(&mut window, "Brief", false);
+    window.click("tugas-0");
+    window.click("hapus-tugas");
+    window.wait_for("Hapus tugas Brief?");
+    window.assert_hidden("Pengetahuan dari hasilnya");
+    window.click("batal-hapus");
+    window.click("jalankan");
+    window.click("setujui");
+    window.wait_for("Hasilnya disetujui.");
+    assert_eq!(board(&window).documents.len(), 1);
+    window.click("hapus-tugas");
+    window.wait_for("Pengetahuan dari hasilnya juga ikut hilang.");
+    window.click("ya-hapus");
+    becomes(&mut window, "terhapus", |board| board.tasks.is_empty() && board.documents.is_empty());
+}
+
 /// Prasyarat yang sudah diarsipkan tetap terlihat di isian, jadi menyimpan ulang tidak melepasnya diam-diam.
 #[gpui::test]
 fn an_archived_prerequisite_stays_in_the_form(cx: &mut TestAppContext) {

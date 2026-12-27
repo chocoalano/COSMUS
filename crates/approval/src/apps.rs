@@ -1,15 +1,39 @@
 //! Aplikasi yang tidak pernah boleh dikendalikan. Tertanam di program dan tidak bisa dibuka lewat pengaturan.
 
-use cosmus_domain::automation::Platform;
+use cosmus_domain::automation::{ActionKey, Platform};
 
-use crate::App;
+use crate::{Action, App};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Standing {
     Allowed,
-    /// Browser. Isinya boleh dibaca, dan tidak ada yang boleh ditekan atau diisi.
-    ReadOnly,
+    /// Isinya boleh dibaca, dan satu alamat boleh dibuka. Yang diisi atau ditekan harus berada di dalam satu situs yang
+    /// disebut di langkahnya.
+    Browser,
     Blocked,
+}
+
+impl Standing {
+    pub fn lets(self, action: &Action) -> bool {
+        match self {
+            Self::Allowed => !matches!(action, Action::OpenUrl { .. }),
+            Self::Browser => {
+                action.risk().is_read_only()
+                    || action.is_on_site()
+                    || matches!(action, Action::OpenUrl { .. })
+            }
+            Self::Blocked => false,
+        }
+    }
+
+    /// Yang bisa diizinkan pada aplikasinya.
+    pub const fn grantable(self) -> &'static [ActionKey] {
+        match self {
+            Self::Allowed => ActionKey::PLANNABLE,
+            Self::Browser => ActionKey::IN_BROWSER,
+            Self::Blocked => &[],
+        }
+    }
 }
 
 /// Bundle ID ini dan semua turunannya, misalnya `com.google.Chrome` dan `com.google.Chrome.beta`.
@@ -164,7 +188,7 @@ pub fn standing(app: &App, is_developer_tool: bool) -> Standing {
         list.iter().any(|entry| id.strip_prefix(entry).is_some_and(|rest| rest.is_empty() || is_child(rest)))
     };
     if is_in(BROWSERS) {
-        Standing::ReadOnly
+        Standing::Browser
     } else if is_developer_tool || is_in(BLOCKED) {
         Standing::Blocked
     } else {

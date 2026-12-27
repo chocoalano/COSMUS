@@ -30,9 +30,13 @@ use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString};
 
 /// Argumen untuk proses yang hanya menampilkan jendelanya.
 pub const SHOW_ONLY: &str = "jendela";
+/// Argumen kedua, untuk menu samping yang lebar.
+pub const WIDE: &str = "lebar";
 const WIDTH: f64 = 1_200.;
 const HEIGHT: f64 = 800.;
 const BAR: f64 = 64.;
+/// Menu dengan nama di samping ikonnya. Seperenam lebar jendelanya jatuh di menu ini, bukan di daftarnya.
+const WIDE_BAR: f64 = 230.;
 const LIST: f64 = 336.;
 const ROW: f64 = 72.;
 const HEAD: f64 = 60.;
@@ -65,7 +69,7 @@ pub const CHATS: [(&str, &str, &str); 14] = [
     ("Warga RT 05 / RW 02", "Kamis", "Pak RT: iuran Rp50.000"),
     ("Koperasi Pegawai", "24/12/26", "Login pakai nomor anggota"),
     ("Toko Makmur", "23/12/26", "Nota menyusul"),
-    ("Sopir Malang", "21/12/26", "Sampai jam tiga sore"),
+    ("Sopir Malang 🚚", "21/12/26", "Sampai jam tiga sore"),
 ];
 
 struct Row {
@@ -166,6 +170,14 @@ fn on_board<T: Send + 'static>(ask: impl FnOnce(&Board) -> T + Send + 'static) -
         sender.send(ask(board.ivars())).expect("masih ditunggu");
     });
     answer.recv_timeout(Duration::from_secs(5)).expect("thread utama menjawab")
+}
+
+fn is_wide() -> bool {
+    env::args().nth(2).is_some_and(|word| word == WIDE)
+}
+
+fn bar() -> f64 {
+    if is_wide() { WIDE_BAR } else { BAR }
 }
 
 fn color(rgb: u32) -> Retained<NSColor> {
@@ -320,21 +332,25 @@ pub fn run(work: fn()) {
     window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
     let content = window.contentView().unwrap();
     paint(&content, content.bounds(), BACK, 0.);
-    paint(&content, frame(&content, 0., 0., BAR + LIST, size.height), PANEL, 0.);
+    paint(&content, frame(&content, 0., 0., bar() + LIST, size.height), PANEL, 0.);
     for (index, count) in ["9", "", "2", ""].iter().enumerate() {
         let top = 60. + index as f64 * 52.;
         paint(&content, frame(&content, 20., top, 24., 24.), DIM, 6.);
         write(&content, count, frame(&content, 42., top - 8., 14., 15.), 11., BRIGHT);
+        if is_wide() {
+            let name = ["Obrolan", "Pembaruan", "Panggilan", "Arsip"][index];
+            write(&content, name, frame(&content, 64., top + 2., 130., 19.), 14., BRIGHT);
+        }
     }
-    write(&content, "Chat", frame(&content, BAR + 16., 34., 120., 26.), 20., BRIGHT);
-    paint(&content, frame(&content, BAR + 12., 68., LIST - 24., 32.), THEIRS, 8.);
-    write(&content, "Cari", frame(&content, BAR + 44., 75., 120., 19.), 14., DIM);
+    write(&content, "Chat", frame(&content, bar() + 16., 34., 120., 26.), 20., BRIGHT);
+    paint(&content, frame(&content, bar() + 12., 68., LIST - 24., 32.), THEIRS, 8.);
+    write(&content, "Cari", frame(&content, bar() + 44., 75., 120., 19.), 14., DIM);
     for (text, x, width) in [("Semua", 14., 60.), ("Belum dibaca", 82., 104.), ("Grup", 194., 50.)] {
-        paint(&content, frame(&content, BAR + x, 110., width, 26.), THEIRS, 13.);
-        write(&content, text, frame(&content, BAR + x + 9., 114., width - 10., 18.), 13., DIM);
+        paint(&content, frame(&content, bar() + x, 110., width, 26.), THEIRS, 13.);
+        write(&content, text, frame(&content, bar() + x + 9., 114., width - 10., 18.), 13., DIM);
     }
 
-    let right = BAR + LIST;
+    let right = bar() + LIST;
     let wide = size.width - right;
     paint(&content, frame(&content, right, 0., wide, HEAD), THEIRS, 0.);
     paint(&content, frame(&content, right + 16., 10., 40., 40.), GREEN, 20.);
@@ -355,7 +371,7 @@ pub fn run(work: fn()) {
     content.addSubview(&composer);
     let talk_frame = frame(&content, right, HEAD, wide, size.height - HEAD - 58.);
     let talk = pane(&content, talk_frame, MESSAGES as f64 * BUBBLE, BACK);
-    let list_frame = frame(&content, BAR, 146., LIST, size.height - 146.);
+    let list_frame = frame(&content, bar(), 146., LIST, size.height - 146.);
     let list = pane(&content, list_frame, CHATS.len() as f64 * ROW, PANEL);
 
     let board = Board {

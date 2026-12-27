@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::{Finish, Outcome, Registry, StoreError, Workspace, connection, word};
 
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/pilot/0001_awal.sql")];
+pub(crate) const MIGRATIONS: &[&str] = &[include_str!("../migrations/pilot/0001_awal.sql")];
 
 pub struct PilotStore {
     conn: Connection,

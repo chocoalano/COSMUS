@@ -5,7 +5,7 @@ mod common;
 use std::time::Instant;
 
 use common::{World, plan, read, reply};
-use cosmus_approval::{Action, Denied, Mark, Place, Plan, PlanError, Spot, looks_same};
+use cosmus_approval::{Action, Around, Denied, Frame, Mark, Place, Plan, PlanError, Spot, looks_same};
 use cosmus_domain::automation::{ActionKey, Risk};
 
 fn mark(text: &str) -> Mark {
@@ -24,11 +24,15 @@ fn press(label: &str) -> Action {
     Action::ScreenPress { mark: mark(label), expect: Some("Tersimpan".into()) }
 }
 
+fn drag(from: &str, to: &str) -> Action {
+    Action::ScreenDrag { from: mark(from), to: mark(to), expect: Some("Selesai (1)".into()) }
+}
+
 /// T84: COSMUS tidak tahu arti tombol di sebuah gambar, juga bila tulisannya terdengar aman.
 #[test]
 fn every_click_through_the_screen_counts_as_sending() {
     assert_eq!(look().risk(), Risk::ReadOnly);
-    for action in [press("Simpan"), press("Batal"), type_at("Judul", "x")] {
+    for action in [press("Simpan"), press("Batal"), type_at("Judul", "x"), drag("Kartu", "Selesai")] {
         assert_eq!(action.risk(), Risk::ExternalSend, "{action:?}");
     }
     let keys = [look().key(), type_at("Judul", "x").key(), press("Simpan").key()];
@@ -108,6 +112,9 @@ fn every_part_of_a_screen_step_changes_its_digest() {
     let pressed = |text: &str, expect: Option<&str>| {
         plan(&[Action::ScreenPress { mark: mark(text), expect: expect.map(Into::into) }])
     };
+    let dragged = |from: &str, to: &str, expect: Option<&str>| {
+        plan(&[Action::ScreenDrag { from: mark(from), to: mark(to), expect: expect.map(Into::into) }])
+    };
     let all = [
         plan(&[look()]),
         plan(&[Action::ScreenRead { window: None }]),
@@ -120,6 +127,10 @@ fn every_part_of_a_screen_step_changes_its_digest() {
         pressed("Simpan", None),
         pressed("Simpan", Some("Tersimpan")),
         pressed("Simpan", Some("Terkirim")),
+        dragged("Kartu", "Selesai", None),
+        dragged("Selesai", "Kartu", None),
+        dragged("Kartu", "Arsip", None),
+        dragged("Kartu", "Selesai", Some("Selesai (1)")),
     ];
     for (index, one) in all.iter().enumerate() {
         assert_eq!(Plan::read(&one.to_json()), Ok(one.clone()));
@@ -165,9 +176,55 @@ fn a_reply_names_one_person_and_keeps_its_words() {
     }
 }
 
+/// T155: hanya dari satu tulisan ke tulisan lain di jendela yang sama, dan tidak pernah ke tempat sampah.
+#[test]
+fn a_drag_has_two_clear_places_and_never_ends_in_the_bin() {
+    let of = |action: Action| plan(&[action]).check();
+    assert_eq!(of(drag("Kartu stok", "Selesai")), Ok(()));
+    for (from, to) in [("", "Selesai"), ("Kartu", "?!"), ("Kartu", "Kartu"), ("Selesai", "Se1esai")] {
+        assert_eq!(of(drag(from, to)), Err(PlanError::VagueControl), "{from:?} {to:?}");
+    }
+    let elsewhere = Mark { window: Some("Lain".into()), ..mark("Selesai") };
+    let across = Action::ScreenDrag { from: mark("Kartu"), to: elsewhere, expect: None };
+    assert_eq!(of(across), Err(PlanError::VagueControl), "jendela lain");
+    for bin in ["Sampah", "Tempat Sampah", "Trash", "Tr\u{430}sh", "Bin", "Spam", "Hapus", "Bayar"] {
+        assert_eq!(of(drag("Kartu", bin)), Err(PlanError::Prohibited), "{bin}");
+    }
+    assert_eq!(of(drag("Hapus", "Selesai")), Err(PlanError::Prohibited));
+    assert_eq!(of(drag("Kartu", "Bin 12")), Ok(()), "rak gudang");
+    let blank = Action::ScreenDrag { from: mark("Kartu"), to: mark("Selesai"), expect: Some(" ".into()) };
+    assert_eq!(of(blank), Err(PlanError::BadValue));
+
+    let drag = drag("Kartu", "Selesai");
+    assert!(!drag.may_be_steered(), "model tidak pernah memilihnya");
+    assert!(ActionKey::PLANNABLE.contains(&drag.key()) && !ActionKey::IN_BROWSER.contains(&drag.key()));
+    let unproven = Action::ScreenDrag { from: mark("Kartu"), to: mark("Selesai"), expect: None };
+    assert!(unproven.lacks_proof() && !drag.lacks_proof());
+    let refused = |label: &str| {
+        let mut world = World::of(drag.clone());
+        world.element.as_mut().unwrap().label = Some(label.into());
+        world.authorize().err()
+    };
+    assert_eq!(refused("Kartu"), None);
+    assert_eq!(refused("Kartu lain"), Some(Denied::TargetChanged));
+    assert_eq!(refused("Hapus"), Some(Denied::Prohibited), "nama sebenarnya di salah satu ujungnya");
+    // Tarikan dinilai seperti tekanan: dari yang tertulis di sekitarnya.
+    let mut unread = World::of(drag.clone());
+    unread.element.as_mut().unwrap().around = None;
+    assert_eq!(unread.authorize().unwrap_err(), Denied::ImpactUnknown);
+    let mut asked = World::of(drag.clone());
+    let texts = vec!["Hapus semua kartu?".into()];
+    asked.element.as_mut().unwrap().around = Some(Around { frame: Frame::Dialog, texts });
+    assert_eq!(asked.authorize().unwrap_err(), Denied::ProhibitedHere);
+    let mut moved = World::of(drag.clone());
+    moved.asked_spot = Some(Spot { window: 7, size: (460, 380), at: (80, 120) });
+    moved.element.as_mut().unwrap().spot = Some(Spot { window: 7, size: (460, 380), at: (80, 220) });
+    assert_eq!(moved.authorize().unwrap_err(), Denied::TargetMoved);
+}
+
 #[test]
 fn the_screen_has_its_own_permission() {
-    for action in [press("Simpan"), type_at("Judul", "x"), look()] {
+    for action in [press("Simpan"), type_at("Judul", "x"), drag("Kartu", "Selesai"), look()] {
         let mut world = World::of(action.clone());
         let _ = world.authorize().unwrap();
         world.can_see_screen = false;
@@ -233,7 +290,9 @@ fn a_target_that_moved_since_the_question_is_not_touched() {
 fn a_read_only_app_can_be_seen_but_not_clicked() {
     let mut browser = common::app();
     browser.id = "com.google.Chrome".into();
-    for (action, denied) in [(look(), None), (press("Simpan"), Some(Denied::TargetBlocked))] {
+    let blocked = Some(Denied::TargetBlocked);
+    for (action, denied) in [(look(), None), (press("Simpan"), blocked), (drag("Kartu", "Selesai"), blocked)]
+    {
         let mut world = World::of(action.clone());
         if action == look() {
             world.case.plan = plan(&[read(), look()]);

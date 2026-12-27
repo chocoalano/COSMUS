@@ -25,7 +25,7 @@ Proses lain yang berjalan sebagai pengguna OS yang sama, administrator perangkat
 
 | Kemampuan | Owner | Admin | Operator | Reviewer | Viewer |
 | --- | --- | --- | --- | --- | --- |
-| Baca data workspace sesuai scope | Ya | Ya | Ya | Ya | Ya |
+| Baca data workspace sesuai scope, salin atau simpan hasilnya ke file | Ya | Ya | Ya | Ya | Ya |
 | Ubah tampilan kantor dan kurangi gerakan | Ya | Ya | Ya | Ya | Ya |
 | Buat/edit proyek dan tugas, tandai notifikasi, mulai/batal run yang diizinkan | Ya | Ya | Ya | — | — |
 | Setujui pengiriman ke model cloud untuk run sendiri | Ya | Ya | Ya | — | — |
@@ -46,9 +46,9 @@ Semua di luar tabel ditolak. `owner` terakhir harus tetap aktif. Role tidak pern
 ### Yang tidak pernah ada di COSMUS
 
 - Tidak ada shell, terminal, interpreter, `eval`, makro, plugin, atau aksi yang menerima perintah bebas. Daftar aksi tertutup pada sebelas `action_key` di [kontrak API](04-api-contract.md).
-- Tidak ada mode "setujui semua", "selalu izinkan", "ingat pilihan ini", atau persetujuan otomatis berdasarkan waktu, reputasi, atau skor model. Yang paling dekat adalah **Langsung baca**: tiap pembacaannya tetap berasal dari satu perintah orangnya, dan aturannya di bagian dengan nama itu.
+- Tidak ada mode "setujui semua", "selalu izinkan", "ingat pilihan ini", atau persetujuan otomatis berdasarkan waktu, reputasi, atau skor model. Yang paling dekat adalah **Langsung baca** dan **Kendali AI**. Tiap pembacaan **Langsung baca** tetap berasal dari satu perintah orangnya, dan tiap sesi **Kendali AI** hanya berlaku untuk satu tujuan, satu aplikasi, dan batas yang tampil saat disetujui. Aturannya di bagian dengan nama itu.
 - Tidak ada workflow yang berjalan tanpa orang yang memintanya. Jadwal, notifikasi, Telegram, dan model paling jauh menghasilkan draf atau run berstatus `pending_approval`. Yang boleh mulai tanpa orang hanya tugas di perangkat ini: aturan dan model lokal, tanpa jaringan dan tanpa menyentuh aplikasi lain.
-- Tidak ada tool yang bisa dipanggil model. Keluaran model adalah teks atau JSON yang divalidasi, disimpan sebagai hasil atau usulan.
+- Tidak ada tool yang bisa dipanggil model. Keluaran model adalah teks atau JSON yang divalidasi, disimpan sebagai hasil atau usulan. Di **Kendali AI** usulannya paling banyak tiga langkah dari daftar yang tertutup, dan kode yang memutuskan apakah masing-masing dijalankan, ditanyakan, atau ditolak.
 - Tidak ada argumen baris perintah, URL, atau file dari pengguna maupun model pada `app.launch`. File skrip dan pintasan ditolak.
 
 ### Selama pengguna pergi
@@ -69,9 +69,10 @@ Sesudah COSMUS dibuka lagi, kolom kiri berlanjut di balik layar yang terkunci ha
 | --- | --- | --- |
 | Rutinitas lokal | Triase, menyiapkan draf, menyusun preview, aktivitas agen | Aturan yang diaktifkan pemilik. Berhenti pada draf atau usulan. |
 | `read_only` | Membaca kontrol atau layar dari aplikasi terdaftar yang sudah terbuka | Satu persetujuan untuk snapshot rencana. Desktop secara bawaan. Telegram hanya bila pemilik mengaktifkannya untuk pairing itu. |
-| `ui_write` | Membuka atau memfokuskan aplikasi, mengisi field, menekan tombol, menggulir | Persetujuan rencana, **lalu** persetujuan per langkah. Di desktop bukti kehadirannya berlaku 5 menit untuk run yang sama. Di chat yang mengelola tim, tombol sekali pakai untuk langkah itu. |
-| `external_send` | Menerbitkan atau mengirim data ke luar, dan setiap klik atau ketikan lewat layar | Persetujuan rencana, **lalu** persetujuan per langkah. Di desktop dengan bukti kehadiran baru khusus langkah itu. Di chat yang mengelola tim, tombol sekali pakai untuk langkah itu. Satu balasan percakapan disetujui dengan satu tombol. |
+| `ui_write` | Membuka atau memfokuskan aplikasi, mengisi field, memilih dari daftar, menekan tombol, Tab, atau Escape, menggulir | Persetujuan rencana, **lalu** persetujuan per langkah. Di desktop bukti kehadirannya berlaku 5 menit untuk run yang sama. Di chat yang mengelola tim, tombol sekali pakai untuk langkah itu. |
+| `external_send` | Menerbitkan atau mengirim data ke luar, setiap klik atau ketikan lewat layar, setiap Enter, setiap perubahan di sebuah situs, dan membuka dokumen | Persetujuan rencana, **lalu** persetujuan per langkah. Di desktop dengan bukti kehadiran baru khusus langkah itu. Di chat yang mengelola tim, tombol sekali pakai untuk langkah itu. Satu balasan percakapan disetujui dengan satu tombol. |
 | Pengiriman ke model cloud | Run tugas dengan rute `cloud` | Persetujuan per run yang terikat pada isi persis yang akan dikirim. Workflow tidak bisa memanggil model sendiri. Laporan dari yang dibaca workflow menjadi tugas biasa, dan mulai sendiri hanya di model perangkat ini. |
+| **Kendali AI** | Satu tujuan di satu aplikasi, langkahnya dipilih model | Satu bukti kehadiran di desktop untuk tujuan, aplikasi, model, alamat, dan batasnya. Langkah yang mengirim ditanyakan satu per satu dengan bukti kehadiran baru. |
 
 Kelas risiko dihitung dari registry aksi dan parameter aktual. Bila ragu, naikkan kelasnya. Pemanggil, workflow, dan model tidak dapat menurunkannya.
 
@@ -112,9 +113,11 @@ Executor menjalankan semua pemeriksaan ini secara berurutan tepat sebelum setiap
 
 Gerbang 7, 8, 9, dan 12 juga dipaksakan trigger database. Di kode Rust, fungsi yang menghasilkan efek hanya menerima `ApprovedStep`, tipe tanpa konstruktor publik yang hanya keluar dari gerbang ini dan habis terpakai saat digunakan. Bentuknya ada di [arsitektur](02-architecture.md).
 
+Workflow bertahap tidak menambah jalan lain menuju efek. Nilai yang dibaca dari sebuah aplikasi hanya bisa mengisi satu kolom teks di langkah sesudahnya. Nilai itu tidak pernah memilih aplikasi, kontrol, aksi, atau jumlah pengulangan. Tahap berikutnya adalah run baru dengan rencana, digest, dan persetujuan sendiri, dan nilainya sudah tertulis di sana sebelum ditanyakan. Persetujuan tahap sebelumnya tidak berlaku untuknya. Nilai yang tidak ditemukan, yang cocok lebih dari satu, yang salah jenis, yang tidak memenuhi syarat, atau yang teksnya terpotong mengakhiri run tanpa usulan baru.
+
 Efek yang tidak pasti ditandai `needs_confirmation` dan tidak pernah diulang otomatis. Jeda antara gerbang 10 dan efek tidak bisa dibuat nol. Karena itu kontrolnya dibaca ulang tepat sebelum ditekan atau diisi, dan postcondition selalu diperiksa sesudahnya.
 
-`ApprovedStep` punya dua batas waktu. Langkahnya harus dimulai dalam 5 detik setelah gerbang. Setelah dimulai, waktunya 10 detik ditambah 15 milidetik untuk setiap satuan UTF-16 yang diketik, paling lama 40 detik. Selama langkah berjalan, penghentian, kunci, pembatalan, dan sesi diperiksa setiap 100 milidetik. Bila salah satunya berubah, sisanya tidak dikerjakan. Ketikan yang baru sebagian masuk dicatat `partial` dan berakhir **Perlu verifikasi**.
+`ApprovedStep` punya dua batas waktu. Langkahnya harus dimulai dalam 5 detik setelah gerbang. Setelah dimulai, waktunya 10 detik ditambah 15 milidetik untuk setiap satuan UTF-16 yang diketik, paling lama 40 detik. Membuka percakapan dan mengirim balasan punya batasnya sendiri, karena percakapannya mungkin harus dicari dulu: satu percakapan yang disebut orangnya mendapat tambahan 35 detik untuk menggulir daftarnya, satu langkah berisi beberapa percakapan paling lama 240 detik, dan satu balasan paling lama 95 detik. Selama langkah berjalan, penghentian, kunci, pembatalan, dan sesi diperiksa setiap 100 milidetik. Bila salah satunya berubah, sisanya tidak dikerjakan. Ketikan yang baru sebagian masuk dicatat `partial` dan berakhir **Perlu verifikasi**.
 
 ### Bukti kehadiran
 
@@ -140,7 +143,7 @@ Diperlukan untuk `ui_write`, `external_send`, mengaktifkan aplikasi target, meng
 
 ### Aplikasi yang tidak pernah boleh menjadi target
 
-COSMUS sendiri, terminal dan shell, IDE dengan terminal terpadu, pengelola password dan vault, pengaturan sistem dan dialog izin, installer dan toko aplikasi, layar login dan dialog autentikasi, klien desktop jarak jauh dan mesin virtual, pengelola file, serta aplikasi yang berjalan dengan hak lebih tinggi. Browser hanya boleh `ui.read` dan `screen.read` pada rilis awal. Daftar ini tertanam di aplikasi, ditandai `blocked`, dan tidak bisa dibuka lewat pengaturan. Field password ditolak untuk dibaca maupun diisi di aplikasi mana pun.
+COSMUS sendiri, terminal dan shell, IDE dengan terminal terpadu, pengelola password dan vault, pengaturan sistem dan dialog izin, installer dan toko aplikasi, layar login dan dialog autentikasi, klien desktop jarak jauh dan mesin virtual, pengelola file, serta aplikasi yang berjalan dengan hak lebih tinggi. Browser hanya boleh dibaca, kecuali kontrol di dalam halaman yang alamatnya disebut langkahnya, menurut bagian "Papan ketik, menu, berkas, dan situs". Daftar ini tertanam di aplikasi, ditandai `blocked`, dan tidak bisa dibuka lewat pengaturan. Field password ditolak untuk dibaca maupun diisi di aplikasi mana pun.
 
 Aplikasi dikenali dari penanda tangan binari, bukan nama atau judul jendela: Team ID dan bundle ID di macOS, penerbit Authenticode di Windows, dan path milik root beserta hash di Linux. Aplikasi tanpa identitas yang dapat diverifikasi tidak dapat diaktifkan. Pembaruan aplikasi target dengan penanda tangan yang sama tetap berlaku. Hash yang berubah di Linux meminta grant baru. Nama hanya dipakai untuk ditampilkan dan untuk mencocokkan kata di perintah orangnya. Karakter tak terlihat di kedua ujungnya dibuang, karena WhatsApp di macOS memakainya. Nama yang memuatnya di tengah tidak ditampilkan dan diganti ID aplikasinya.
 
@@ -148,11 +151,11 @@ Aplikasi dikenali dari penanda tangan binari, bukan nama atau judul jendela: Tea
 
 Klik di sebuah gambar tidak menyebut artinya, jadi aturannya lebih ketat daripada kontrol aksesibilitas.
 
-- Yang ditangkap hanya satu jendela milik aplikasi yang diizinkan memakai `screen.read` dan lolos pemeriksaan penanda tangan. Tangkapan hanya terjadi setelah tombol ditekan orang, untuk langkah yang disetujui, atau untuk tugas dari chat yang mengelola tim yang menyebut aplikasi itu sebagai sumbernya. Tidak ada tangkapan berkala atau seluruh layar.
-- Gambarnya hanya ada di memori proses COSMUS, dibaca oleh pengenal teks milik OS, dan dilepas sebelum tulisannya dipakai. Gambarnya tidak pernah ditulis ke disk, log, database, atau jaringan, dan tidak pernah dikirim ke model.
+- Yang ditangkap hanya satu jendela milik aplikasi yang diizinkan memakai `screen.read` dan lolos pemeriksaan penanda tangan. Tangkapan hanya terjadi setelah tombol ditekan orang, untuk langkah yang disetujui, atau untuk tugas dari chat yang mengelola tim yang menyebut aplikasi itu sebagai sumbernya. Tidak ada tangkapan seluruh layar. Tangkapan berkala hanya untuk rekaman yang tertulis di persetujuan sebuah sesi, menurut bagian "Rekam layar".
+- Gambarnya hanya ada di memori proses COSMUS, dibaca oleh pengenal teks milik OS, dan dilepas sebelum tulisannya dipakai. Gambarnya tidak pernah ditulis ke disk, log, database, atau jaringan, dan tidak pernah dikirim ke model. Rekaman punya jalannya sendiri, menurut bagian "Rekam layar".
 - Tulisannya adalah data dari luar. Yang dipakai untuk menyusun rencana disimpan di database terenkripsi sebagai bahan tugas, tampil utuh di tugas itu, dan untuk model cloud tampil lagi di pratinjau pengiriman.
 - `screen.type`, `screen.press`, dan `screen.tour` selalu berkelas `external_send`, sehingga setiap klik dan ketikan memerlukan persetujuan sendiri. Database menolak kelas lain.
-- `screen.scroll` berkelas `ui_write` dan hanya menggeser. Sebelum tiap geseran, penghentian diperiksa, jendelanya harus sama dan teratas, dan titiknya bukan kontrol yang nilainya bisa bergeser. `screen.tour` hanya mengklik nama percakapan yang tertulis di langkahnya, dan pertanyaannya menyebut bahwa pengirim bisa melihat pesannya sudah dibaca. Isinya hanya dibaca sesudah judul percakapannya terbukti. Emoji sering terbaca lain di daftar dan di judul, jadi judul yang hampir sama diterima bila tidak sama dekatnya dengan percakapan lain di daftar itu. Baris yang tidak boleh diklik dilewati. Sesudah satu klik yang tidak terbukti, tidak ada lagi yang diklik, dan laporannya menyebut percakapan mana yang tidak terbaca.
+- `screen.scroll` berkelas `ui_write` dan hanya menggeser. Sebelum tiap geseran, penghentian diperiksa, jendelanya harus sama dan teratas, dan titiknya bukan kontrol yang nilainya bisa bergeser. `screen.tour` hanya mengklik nama percakapan yang tertulis di langkahnya, dan menggulir daftar percakapannya untuk mencari yang belum tampil, dan pertanyaannya menyebut bahwa pengirim bisa melihat pesannya sudah dibaca. Isinya hanya dibaca sesudah judul percakapannya terbukti. Emoji sering terbaca lain di daftar dan di judul, jadi judul yang hampir sama diterima bila tidak sama dekatnya dengan percakapan lain di daftar itu. Baris yang tidak boleh diklik dilewati. Sesudah satu klik yang tidak terbukti, tidak ada lagi yang diklik, dan laporannya menyebut percakapan mana yang tidak terbaca.
 - Teks yang dibaca bisa menjadi bahan laporan seorang agen. Laporannya hanya mulai sendiri di model perangkat ini. Ke model cloud tetap lewat pratinjau dan persetujuan per run.
 - Gerbang 10 memerlukan izin Perekaman Layar, tepat satu tulisan yang cocok, dan tempat klik yang kosong dari tulisan lain. Bila aksesibilitas masih bisa menyebutkan yang ada di titik itu, kolom rahasia dan tombol terlarang ditolak dari namanya yang sebenarnya.
 - Tepat sebelum klik, layarnya dibaca lagi, umur bacaannya diperiksa, letaknya dibandingkan dengan yang disetujui, dan OS harus membenarkan jendela teratas di titik itu.
@@ -160,6 +163,126 @@ Klik di sebuah gambar tidak menyebut artinya, jadi aturannya lebih ketat daripad
 - Tanda berhasil dibandingkan sebaris penuh, bukan sebagian. "Belum terkirim" tidak membuktikan "Terkirim". Tandanya juga harus baru muncul sesudah klik, di jendela yang diklik, di jendela yang baru terbuka, atau di jendela lain bila yang diklik sudah tertutup.
 - Teks yang diketik dibuktikan dari isi kolomnya, bukan dari gambar.
 - Yang diketik satu baris tanpa karakter kendali, sehingga tidak pernah menjadi Enter, Tab, atau pintasan. Satu pengecualian: `screen.reply` menekan Enter satu kali, menurut bagian "Membalas percakapan".
+
+### Papan ketik, menu, berkas, dan situs
+
+Aksi ini hanya bisa disusun orangnya di desktop. Model tidak pernah ditawari, baik di Kendali AI maupun di **Rencanakan dengan AI**, dan gerbangnya menolak lagi bila muncul di sana. Izin aplikasi yang sudah ada tidak ikut memuatnya.
+
+- **Enter** menekan tombol utama jendelanya. Karena itu nama tombol itu yang dinilai, dengan aturan yang sama seperti menekannya langsung. Bila aplikasinya tidak menyebutkan tombol utama, seperti di halaman web, Enter dinilai seperti tombol **OK**: ditolak bila di sekitarnya ada kolom sandi, formulir uang, atau kata yang merusak, dan ditahan bila tidak ada yang terbaca. Kelasnya selalu `external_send`. Penilaiannya diulang tepat sebelum tombolnya dikirim.
+- **Tombol papan ketik** hanya Tab, Shift+Tab, Enter, dan Escape. Tombolnya hanya dikirim ke proses aplikasi itu, sesudah perangkatnya tidak dipakai orangnya, kolomnya terbukti memegang fokus, dan tidak ada masukan rahasia yang aktif.
+- **Menu** dicari dari namanya di setiap tingkat, dan harus tepat satu yang cocok dan aktif. Menu Apple, Layanan, makro, dan skrip ditolak. "Hapus › Semua" ditolak karena setiap nama di jalurnya dinilai.
+- **Pintasan** adalah daftar tertutup. COSMUS tidak mengirim kombinasi tombolnya, tetapi mencari butir menu yang memakainya lalu menilai nama butir itu. Pintasan yang di aplikasinya berarti lain ditolak.
+- **Pilihan** hanya dipilih bila tepat satu yang namanya sama. Daftar yang tidak memuatnya ditutup lagi, dan nama pilihan yang terlarang tidak dipilih.
+- **Dokumen** dipilih orangnya di dialog OS. Persetujuannya mengikat jalur, ukuran, dan SHA-256. Ketiganya dihitung ulang sebelum dibuka, dan yang berubah mengakhiri run dengan `file_changed`. Tautan simbolik, folder, program, skrip, arsip, halaman web, dan dokumen bermakro ditolak.
+- **Situs** dikenali dari alamat halaman yang memuat elemennya, bukan dari judul jendela. Hanya `https`, dengan host dan port yang persis sama. Bingkai dari situs lain di dalam halaman itu tidak cocok. Bilah alamat, tab, dan menu browser hanya bisa dibaca. Alamatnya dibaca lagi tepat sebelum mengisi atau menekan. Kolom yang namanya menyebut sandi, OTP, PIN, atau kartu ditolak, dan setiap perubahan ditanyakan satu per satu dengan bukti kehadirannya sendiri.
+- **Alamat web** hanya dibuka di browser, dan hanya yang ditulis orangnya. Bentuknya `https` dengan nama domain publik. Alamat IP, nama jaringan lokal, nama pengguna di dalam alamat, segmen `..`, dan karakter yang dibaca berbeda oleh browser ditolak, sehingga yang tampil di persetujuan persis yang dibuka. Tiap pembukaan ditanyakan sendiri, karena membuka sebuah alamat bisa langsung menjalankan sesuatu dengan akun yang sedang masuk. Model tidak bisa memilihnya, dan nilai dari langkah lain tidak bisa disisipkan ke dalamnya. COSMUS tidak menghubungi situsnya. Yang terbuka dibuktikan dari alamat yang disebut jendela browsernya.
+- **Tarikan** hanya di dalam satu jendela, dari satu tulisan ke tulisan lain, dan masing-masing harus tepat satu yang cocok. Keduanya dinilai seperti tombol, dan tempat sampah ditolak sebagai tujuan. Sekali tombol mousenya ditekan, tombol itu selalu dilepas lagi: di tujuannya, atau kembali di tempat asalnya bila orangnya menyentuh perangkat atau otomasi dihentikan.
+
+### Kendali AI
+
+Pemilik memutuskan pada 27 Desember 2026 bahwa satu persetujuan cukup untuk satu tujuan di satu aplikasi. Orangnya menulis tujuannya, memilih aplikasi yang sudah diizinkan, agen, model, batas langkah, dan batas waktu. Persetujuannya menampilkan semua itu, aksi yang boleh dipakai, alamat modelnya, dan isi putaran pertama yang persis akan dikirim. Hanya owner dan admin yang bisa memulainya, hanya di desktop, dan hanya dengan bukti kehadiran.
+
+Tiap putaran COSMUS membaca jendela aplikasinya, memberi model daftar bernomor, menerima paling banyak tiga langkah sebagai JSON, lalu menilai dan menjalankannya satu per satu.
+
+| Golongan | Langkah | Yang terjadi |
+| --- | --- | --- |
+| Biasa | Membuka aplikasinya, membaca, menggulir, membuka percakapan, mengisi kolom biasa, dan menekan tombol yang namanya dan sekitarnya tidak menyebut pengiriman | Berjalan |
+| Ditanya | Membalas percakapan, tombol yang mengirim, menerbitkan, menyimpan, atau membagikan, dan jawaban atas sebuah dialog selain menutupnya | Menunggu satu jawaban di desktop dengan bukti kehadiran baru untuk langkah itu, paling lama 5 menit |
+| Ditolak | Membayar, menghapus, login, perubahan pengamanan, kolom rahasia, dan tombol yang akibatnya tidak bisa diketahui | Tidak pernah terjadi, juga bila orangnya mengizinkannya |
+
+- **Penilaiannya** dilakukan kode dari kontrol yang ditemukan ulang tepat sebelum efek, bukan dari kata-kata model. Penilaian yang sama diulang di gerbang. Yang berubah dari biasa menjadi ditanya di antaranya ditolak.
+- **Tenang sebelum bertindak**, mati di awal, menandai tempat tiap langkah yang mengubah sesuatu selama dua detik. Jeda itu bukan persetujuan: sesudahnya kontrolnya dicari lagi, dinilai lagi, dan semua gerbang dilewati seperti biasa.
+- **Gerbangnya** sama dengan dua belas gerbang di atas, dengan tiga perbedaan. Gerbang 5 dan 6 menghitung ulang digest tujuan dan digest langkahnya. Gerbang 7 dan 8 memeriksa bukti untuk sesinya, dan bukti sendiri untuk langkah yang ditanyakan. Gerbang 11 memakai batas sesinya: bawaannya 25 langkah dan 10 menit, paling banyak 60 langkah dan 30 menit. Menunggu jawaban orangnya tidak mengurangi waktu kerja, dan tidak pernah memperpanjang 30 menit itu. Trigger database memeriksa peran, bukti, epoch, versi izin aplikasi, dan jumlah langkahnya sendiri.
+- **Yang dikirim ke model** hanya tujuan, nama aplikasi, nama kontrol, tulisan di layar, tulisan yang dibaca di langkah sebelumnya, dan akhir tiap langkah. Gambar tidak pernah diberikan ke model mana pun, di perangkat ini maupun di cloud. Untuk model cloud, bukti yang sama menyetujui pengiriman ke satu alamat, untuk satu sesi, paling banyak 20 putaran. Isi putaran berikutnya belum ada saat disetujui, dan persetujuannya menyebut hal itu. Tiap putaran dicatat persis seperti yang dikirim, sebelum dikirim, dan bisa dibuka orangnya. Izin cloud, koneksi, alamat, dan sisa putaran diperiksa lagi setiap kali.
+- **Tulisan dari aplikasi** masuk sebagai blok bahan dengan tanda yang tidak bisa ditebak. Ia bisa memengaruhi langkah yang diusulkan model, jadi pengamannya bukan modelnya: aplikasinya tetap satu, aksinya dari daftar yang tertutup, yang terlarang tidak punya nomor, dan yang mengirim ditanyakan.
+- **Sesinya berakhir** saat model menyatakannya selesai atau tidak bisa melanjutkan, pada batasnya, pada penolakan kedua, pada jawaban kedua berturut-turut yang tidak bisa dibaca, dan pada percobaan ketiga dari langkah yang sama di layar yang sama. Orangnya mengakhirinya dengan menyentuh mouse atau papan ketik selagi COSMUS mengetik atau menekan, dengan **Hentikan otomasi**, dengan membatalkannya, atau dengan mengunci COSMUS atau komputernya. Izin aplikasi yang berubah juga mengakhirinya. COSMUS yang terkunci karena menganggur termasuk di sini.
+- **Satu per satu.** Hanya satu sesi yang berjalan di sebuah ruang kerja. Workflow menunggu sampai sesinya berakhir. Sesi yang terputus karena COSMUS tertutup tidak pernah dilanjutkan.
+- **Hasilnya** laporan modelnya, ditambah hitungan langkah yang dibuat COSMUS sendiri supaya pembacanya tidak bergantung pada pengakuan model. Laporannya ditinjau orangnya seperti hasil tugas lain.
+
+Risikonya diterima dengan sadar: langkah biasa di aplikasi itu terjadi tanpa ditanyakan, dan tombol yang akibatnya tidak tertulis di namanya atau di sekitarnya bisa salah digolongkan sebagai biasa.
+
+#### Mode penunjuk
+
+Orangnya bisa memilih **Tunjukkan saja, saya yang menekan** untuk sesi yang sama. COSMUS membaca jendelanya, model memilih satu langkah, dan COSMUS menandai tempatnya dengan bingkai. Orangnya yang menekan, mengisi, atau menggulir.
+
+- **Tidak ada izin.** Gerbangnya menolak membuat `ApprovedStep` untuk sesi seperti ini, apa pun jawaban orangnya. Database juga menolak langkahnya berstatus selain ditunjukkan, sehingga tidak ada jalan dari petunjuk ke efek. Izin membaca aplikasinya sudah cukup.
+- **Yang ditunjukkan** dinilai dengan aturan yang sama. Membayar, menghapus, login, perubahan pengamanan, kolom rahasia, dan tombol yang akibatnya tidak diketahui tidak pernah ditunjukkan, supaya tulisan di layar tidak bisa memakai COSMUS untuk menyuruh orangnya.
+- **Kata-katanya** milik COSMUS. Bingkainya hanya berisi kalimat tetap seperti "Tekan ini", dan panel serta halamannya menyebut langkahnya dari datanya. Alasan yang ditulis model tidak ditampilkan sebagai petunjuk.
+- **Langkah berikutnya** disusun sesudah layarnya berubah lalu diam, atau sesudah orangnya menekan **Lanjut**. Mouse dan papan ketik boleh dipakai, karena memang orangnya yang bekerja.
+- **Pengirimannya** ke model cloud, batasnya, dan cara mengakhirinya sama dengan sesi biasa.
+
+#### Panel melayang
+
+Selama COSMUS bekerja di aplikasi lain, satu panel kecil tampil di atas semua jendela: apa yang sedang dikerjakan, langkah ke berapa, dan tombol **Hentikan**. Panelnya tidak mengambil fokus. Ia tidak pernah memuat tombol setuju. **Tinjau** hanya membuka persetujuannya di jendela COSMUS, yang harus dibaca seperti biasa. Bila **Hentikan** gagal mengakhiri satu pekerjaan, semua otomasi dihentikan. Panel yang menutupi tempat yang akan ditekan pindah ke sisi layar yang lain, lalu tempatnya diperiksa lagi.
+
+### Pantau layar
+
+Satu bukti kehadiran memantau satu tempat: satu jendela, atau satu kolom di jendela itu. Persetujuannya memuat aplikasinya dan versi izinnya, tempatnya, syaratnya, dan lamanya, paling lama 8 jam.
+
+- Setiap kali melihat, gerbangnya membaca ulang catatannya: orangnya tidak menghentikan otomasi sejak itu, sesinya sama dan segar, yang menyetujui masih berhak, digest-nya cocok, izin aplikasinya masih menyala dan tidak berubah, aplikasinya masih bertanda tangan sama, tempatnya tepat satu dan bukan kolom rahasia, dan waktunya belum habis.
+- Aksinya hanya `ui.read` atau `screen.read`. Gerbang ini tidak pernah memberi izin untuk aksi lain, apa pun isi catatannya.
+- Kunci aplikasi tidak menghentikannya, karena yang dilakukan hanya membaca dan orangnya sudah membuktikan kehadirannya. Layar komputer yang terkunci menundanya, dan **Hentikan otomasi** mengakhirinya.
+- Yang disimpan hanya baris yang cocok, selama tujuh hari. Audit mencatat mulai dan akhirnya beserta jumlah melihatnya, bukan setiap kali melihat.
+- Pantauan yang terpenuhi hanya mengabarkan. Tidak ada tugas, workflow, langkah, atau panggilan model yang dimulai olehnya.
+
+### Connectors
+
+Pemilik memutuskan pada 27 Desember 2026 bahwa COSMUS mendukung connectors, dengan satu izin per connector dan per alat, dan alat yang mengubah sesuatu ditanyakan. Satu pekerjaan dengan connector disetujui satu kali untuk satu tujuan, paling banyak tiga connector, satu model, dan batas panggilan serta waktu yang tampil. Hanya owner dan admin yang bisa menambah connector dan memulainya, hanya di desktop, dan hanya dengan bukti kehadiran.
+
+| Golongan | Panggilan | Yang terjadi |
+| --- | --- | --- |
+| Jalan sendiri | Alat yang dipilih orangnya untuk jalan sendiri, selama belum ada isi dari connector lain di pekerjaan ini | Berjalan |
+| Ditanya | Alat lain yang tidak mati, dan setiap panggilan ke connector lain sesudah isi satu connector dibaca | Menunggu satu jawaban di desktop dengan bukti kehadiran baru, dengan alat dan seluruh isiannya terlihat, paling lama 5 menit |
+| Ditolak | Alat yang mati, yang muncul atau berubah sesudah daftar pertama dan belum dipilih, dan alat yang membayar, menghapus, atau mengubah akses | Tidak pernah dikirim |
+
+- **Pengakuan server tidak dipercaya.** Keterangan "hanya membaca" datang dari servernya, jadi hanya menjadi syarat, bukan keputusan. Yang memilih **Jalan sendiri** orangnya, untuk tiap alat. Nama alat yang menyebut pengiriman, perubahan, penghapusan, atau pembayaran tidak bisa memilikinya.
+- **Yang disetujui terikat.** Izin satu alat terikat pada sidik nama, keterangan, dan bentuk isiannya. Izin satu panggilan terikat pada connector, alamat, alat, isian, dan pekerjaannya, dan habis saat dipakai.
+- **Gerbangnya** memeriksa ulang sebelum setiap panggilan: tidak dihentikan, sesi sama dan segar, yang menyetujui masih berhak, digest pekerjaannya cocok, connector dan alatnya masih diizinkan dan tidak berubah, jawabannya bila perlu, dan sisa batasnya. Kunci aplikasi tidak menghentikan panggilan yang jalan sendiri, dan yang ditanyakan tetap menunggu orangnya. Layar komputer yang terkunci mengakhiri pekerjaannya.
+- **Daftar alat dibaca lagi** setiap pekerjaan dimulai. Alat yang berubah sesudah dipilih mati sebelum modelnya melihat apa pun.
+- **Tidak diulang.** Panggilan yang jawabannya tidak diterima dicatat **Belum pasti**. COSMUS tidak pernah mengirimnya lagi sendiri.
+- **Jaringannya** memakai aturan yang sama dengan model cloud: `https`, nama domain publik, alamat IP publik, tanpa redirect, dan tanpa proxy. Aturan itu juga berlaku untuk alamat masuk, token, dan metadata yang ditunjuk servernya. Token hanya dikirim ke alamat connector itu.
+- **Isi dari connector** masuk ke model sebagai blok bahan dengan tanda acak. Hanya teks yang dibaca, paling banyak 20.000 karakter untuk satu panggilan. Bila modelnya di cloud, persetujuannya menyebut bahwa isi itu dikirim ke alamatnya, dan setiap putaran disimpan persis sebelum dikirim.
+
+### Agen coding
+
+Pemilik memutuskan pada 27 Desember 2026 bahwa agen coding seperti Claude Code dan Codex boleh memakai COSMUS lewat MCP saja. Agen itu menggantikan model yang memilih langkah di Kendali AI. Ia tidak menggantikan orangnya: setiap sesinya disetujui di desktop dengan bukti kehadiran, dan setiap langkahnya melewati penilaian serta gerbang yang sama.
+
+- **Yang bisa dilakukan jalurnya** hanya enam permintaan: daftar aplikasi, minta sesi, pilih langkah, tanya keadaan, lihat langkah yang sudah terjadi, dan berhenti. Tidak ada pesan yang menyetujui, mengubah izin, membaca ruang kerja, atau memulai tugas. Isian yang tidak dikenal ditolak.
+- **Pintunya** satu soket di folder data dengan izin berkas `0600`, jadi hanya akun OS yang sama yang bisa membukanya. Tidak ada port jaringan. Soketnya hanya ada selama ruang kerjanya terbuka dan ada agen yang terhubung. Berkas biasa di tempat itu tidak pernah ditimpa.
+- **ID sambungan bukan rahasia.** Program lain di akun OS yang sama bisa membacanya dan meminta dengan nama agen itu. Yang menjaga adalah persetujuannya: tidak ada yang dibaca, dan tidak ada yang diserahkan, sebelum orangnya menyetujui satu tujuan.
+- **Persetujuannya** menyebut nama agennya, tujuan yang ditulis agen itu di dalam bingkai, aplikasinya, batas langkah dan waktu, dan isi pertama yang persis akan diserahkan. Batas yang diminta agennya tidak bisa melampaui batas Kendali AI. Yang disetujui terikat pada permintaan itu, jadi permintaan yang ditarik, kedaluwarsa, atau diganti tidak bisa dimulai.
+- **Gerbangnya** memeriksa ulang sebelum setiap langkah bahwa sambungannya belum dicabut dan sesinya milik sambungan yang masih terbuka. Mencabut sambungan mengakhiri permintaan dan sesinya. Agen yang tertutup, atau diam selama lima menit, juga mengakhirinya.
+- **Isinya** hanya tulisan dan daftar kontrol, tidak pernah gambar. COSMUS tidak bisa mengatur ke mana agen itu mengirimnya, dan persetujuannya mengatakan hal itu. Tiap penyerahan dicatat persis sebelum diserahkan. Yang gagal dicatat tidak diserahkan.
+- **Banyaknya** dibatasi: lima agen, delapan sambungan terbuka, satu permintaan untuk tiap sambungan, pesan paling besar 64 KiB, lima menit untuk dijawab, dan 30 detik jeda sesudah ditolak.
+- **COSMUS yang terkunci** tidak menerima permintaan baru dan tidak menyerahkan apa pun.
+
+`cosmus-mcp`, program yang dibuka agennya, hanya meneruskan baris. Ia tidak memuat penyimpanan, vault, egress, atau `platform_bridge`, dan `scripts/check.sh policy` gagal bila itu berubah.
+
+### Rekam layar
+
+Pemilik memutuskan pada 27 Desember 2026 bahwa pekerjaan agen boleh direkam di perangkat ini, hanya saat orangnya menyalakannya. Sebelumnya gambar layar tidak pernah disimpan. Sakelar **Rekam sesi Kendali AI** mati di awal, berlaku untuk seluruh ruang kerja, dan hanya bisa diubah owner dan admin.
+
+- **Yang disetujui.** Persetujuan tiap sesi menyebut apakah sesi itu direkam, dan hal itu ikut dalam digest yang disetujui serta disebut di dialog bukti kehadiran. Menyalakan sakelarnya sesudah sebuah sesi disetujui tidak membuat sesi itu direkam. Mematikannya menghentikan rekaman yang sedang berjalan. Agen coding tidak bisa meminta, mematikan, atau membuka rekaman.
+- **Yang diambil.** Satu gambar setiap dua detik dari jendela terbesar milik aplikasi yang disetujui, dan hanya yang berbeda dari sebelumnya. Aplikasinya harus boleh dibaca dari layarnya, dan izin Perekaman Layar harus ada. Tidak pernah seluruh layar, jendela aplikasi lain, atau suara. Workflow, pantauan, dan **Langsung baca** tidak direkam.
+- **Kapan tidak.** Sebelum dan sesudah tiap gambar, semua elemen di semua jendela aplikasi itu diperiksa. Gambarnya dibuang bila ada kolom kata sandi, bila ada bagian yang tidak terbaca atau milik proses lain yang tidak dikenali, bila tidak ada satu pun elemen yang disebutkan, atau bila masukan rahasia sedang aktif di komputer itu. Penghentian, kunci layar, izin aplikasi, dan sakelarnya juga diperiksa sebelum dan sesudah gambarnya diambil. Di luar sesi yang sedang berjalan, database menolak barisnya.
+- **Tempatnya.** Tiap gambar disegel dengan kunci ruang kerjanya sebelum ditulis, seperti artefak. Tidak ikut cadangan dan salinan otomatis, tidak pernah menjadi pengetahuan, dan tidak pernah diberikan ke model, Telegram, connector, atau agen coding.
+- **Menontonnya** hanya di halaman sesinya, satu gambar terbuka setiap kali. Tidak ada cara mengekspornya, karena berkas video tidak lagi terenkripsi.
+- **Batasnya** 900 gambar, 512 KB untuk satu gambar, dan 64 MB untuk satu sesi. Rekaman yang penuh atau gagal disimpan berhenti sendiri, dan pekerjaannya tetap berjalan. Semuanya dihapus tujuh hari sesudah gambar terakhirnya, saat tugasnya dihapus, atau saat owner atau admin menekan **Hapus rekaman**.
+
+Risikonya diterima dengan sadar: yang tampil di jendela itu, termasuk nama dan pesan orang lain, tersimpan sampai tujuh hari dan bisa dibuka siapa pun yang bisa membuka ruang kerjanya. Aplikasi yang tidak menandai kolom rahasianya sebagai kolom rahasia tidak bisa dikenali.
+
+### Suara
+
+Pemilik memutuskan pada 27 Desember 2026 bahwa orang bisa memberi tugas dengan bicara dan mendengar jawabannya, dengan pengenalan di perangkat, tanpa rekaman, dan tanpa bisa menyetujui.
+
+- **Kapan mikrofonnya menyala.** Hanya sesudah **Bicara** ditekan, dan hanya selama **Selesai bicara** terlihat. Halaman yang berganti, isian yang ditutup, jendela lain di depan, kunci aplikasi atau layar, ketikan di kolomnya, 8 detik tanpa kata baru, dan 2 menit semuanya mematikannya. Tidak ada kata pemicu dan tidak ada yang mendengarkan di belakang.
+- **Yang bisa dilakukannya.** Hasilnya hanya menjadi tulisan di satu kolom: instruksi tugas, catatan untuk hasil, dan tujuan untuk Kendali AI, connector, atau rencana. Tidak ada kata yang menekan tombol. Kolom lain menolak tulisan dari suara, dan kolom PIN serta frasa sandi menolaknya tanpa bisa dibuka. Menyimpan, menjalankan, dan menyetujui tetap lewat jalurnya sendiri.
+- **Ke mana suaranya.** Dikenali `DictationTranscriber` milik macOS di Mac ini. Tidak ada jalur pengganti lewat server: tanpa paket bahasa Indonesia, mikrofonnya tidak dibuka. Suaranya hanya ada di memori dan tidak pernah ditulis. Hasil diktenya tidak masuk log, jurnal, atau audit, dan baru tersimpan bila orangnya menyimpan isian itu.
+- **Izinnya** hanya diminta lewat **Siapkan** di Pengaturan. Paket yang tidak menyebut keterangan izin Mikrofon, seperti profil uji coba, tidak bisa memintanya.
+- **Paket bahasanya** diambil macOS dari Apple, bukan oleh COSMUS, sesudah **Siapkan** ditekan. Yang disebut COSMUS hanya bahasanya.
+- **Membacakan** hanya untuk hasil tugas yang ditekan **Bacakan**. Yang otomatis mati di awal, dan hanya untuk tugas yang instruksinya didikte sejak COSMUS dibuka. Kunci aplikasi atau layar menghentikannya dan melupakan yang masih ditunggu. Alamat web dibacakan sebagai "tautan". Mikrofon dan pembaca tidak pernah menyala bersamaan, sehingga hasil yang dibacakan tidak bisa menjadi perintah.
+
+Risiko yang diterima: suara orang lain di ruangan itu ikut tertulis selama mikrofonnya menyala, dan hasil yang dibacakan bisa terdengar orang lain.
 
 ### Hentikan otomasi
 
@@ -176,7 +299,10 @@ Dokumen, notifikasi, pesan Telegram, keluaran model, metadata GGUF, teks dan tul
 - Teks tersebut diletakkan di blok terpisah berlabel sumber saat dikirim ke model. Penanda awal dan akhir blok memuat ID run yang acak, sehingga dokumen tidak bisa menulis akhir bloknya sendiri. Ini mengurangi, bukan mencegah, prompt injection. Pencegahnya adalah gerbang di atas, yang tetap berlaku ketika model sepenuhnya dikuasai penyerang.
 - Usulan workflow dari model masuk sebagai versi `model_suggestion` dan harus ditinjau orang sebelum bisa diaktifkan. Model hanya bisa menunjuk nomor dari daftar yang diberikan COSMUS, bukan menulis nama kontrol, letak, atau aksi sendiri. Tampilan tinjauan menonjolkan aplikasi, tujuan, dan nilai.
 - Markdown dirender tanpa HTML, gambar jarak jauh, atau pemuatan otomatis. Tautan menampilkan alamat aslinya dan dibuka hanya lewat klik, dengan skema `https` saja. Ini menutup kebocoran data lewat alamat gambar.
-- Validasi UUID, enum, JSON schema, limit halaman, dependensi DAG, ekstensi, dan magic bytes. Impor awal menerima file `.txt` dan `.md` berisi teks UTF-8 hingga 5 MiB. Impor dan pemulihan cadangan hanya membaca file biasa, karena membaca pipa atau perangkat bisa menggantung. Satu cuplikan paling banyak 8.000 Unicode scalar, delapan rujukan per run, judul 160, dan teks tugas 16.000 Unicode scalar.
+- Validasi UUID, enum, JSON schema, limit halaman, dependensi DAG, ekstensi, dan magic bytes. Impor menerima `.txt` dan `.md` berisi teks UTF-8 hingga 5 MiB, serta PDF, `.docx`, dan `.xlsx` hingga 25 MiB yang tulisannya paling banyak 5 MiB. Berkas dengan makro dan format Office lama ditolak. Impor dan pemulihan cadangan hanya membaca file biasa, karena membaca pipa atau perangkat bisa menggantung. Satu cuplikan paling banyak 8.000 Unicode scalar, delapan rujukan per run, judul 160, dan teks tugas 16.000 Unicode scalar.
+- Dokumen Word dan Excel dibaca crate `documents` yang tidak punya akses berkas, jaringan, atau OS. Bagiannya dicari dengan nama yang pasti, tidak ada yang ditulis ke disk, dan isi yang mengembang dihentikan di 32 MiB per bagian dan 64 MiB seluruhnya. Dua bagian bernama sama, susunan yang terlalu dalam, dan DTD ditolak. Makro, rumus, tautan, dan objek tidak dijalankan. Lembar tersembunyi, tulisan yang sudah dihapus, dan karakter yang tidak terlihat tidak ikut, karena orangnya tidak melihatnya saat memilih berkasnya.
+- PDF dibaca PDFKit, paling banyak 500 halaman, dan 50 di antaranya dari gambarnya. Gambar halamannya hanya di memori, dan hanya pengenal yang teliti yang dipakai. Bila pengenalnya belum siap, impornya ditolak, bukan disimpan dengan halaman yang hilang. PDF yang dikunci atau yang melarang penyalinan tidak diambil isinya.
+- Hasil yang disimpan ke file keluar dari perlindungan COSMUS, sama seperti teks yang disalin. Karena itu tidak memerlukan bukti kehadiran, tetapi selalu lewat dialog milik OS dan tercatat di audit. Sel CSV yang diawali tanda rumus dijadikan teks.
 - SQL selalu berparameter. Path dibentuk dari UUID, dibuka relatif terhadap folder workspace tanpa mengikuti symlink atau reparse point. Path absolut dari payload ditolak. [OWASP Prompt Injection Prevention](https://cheatsheetseries.owasp.org/cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.html)
 
 ## Data tersimpan dan kunci
@@ -205,7 +331,7 @@ Hasil pemulihan tidak membawa wewenang: semua target otomasi, workflow aktif, at
 
 ## Jaringan
 
-Semua koneksi keluar melewati crate `egress`. Crate lain dilarang membuat klien HTTP atau socket, dan CI memeriksanya. Pengecualiannya hanya listener callback di `sso_client`.
+Semua koneksi keluar melewati crate `egress`. Crate lain dilarang membuat klien HTTP atau socket, dan CI memeriksanya. Pengecualiannya hanya listener callback di `sso_client`. Paket bahasa untuk mengenali suara diambil macOS sendiri dari Apple, menurut bagian "Suara".
 
 | Tujuan | Kapan | Syarat |
 | --- | --- | --- |
@@ -220,6 +346,7 @@ Semua koneksi keluar melewati crate `egress`. Crate lain dilarang membuat klien 
 - HTTPS dengan verifikasi sertifikat lewat trust store OS. Tidak ada pilihan melewati kesalahan sertifikat. Redirect ke mana pun tidak diikuti untuk provider dan ESAS. Untuk Hugging Face, redirect hanya diikuti ke host di tabel. Proxy dari environment atau OS tidak dipakai untuk provider, karena proxy memilih alamat akhirnya sendiri di luar pemeriksaan ini. Alamat privat, loopback, dan link-local ditolak setelah resolusi DNS untuk semua tujuan eksternal, kecuali issuer ESAS yang tertanam karena ESAS dapat dipasang di jaringan kantor.
 - Alamat provider yang dikenal berasal dari adapter. Hanya koneksi **Kompatibel OpenAI** yang alamatnya diisi pengguna, dan alamat itu tidak bisa menunjuk provider yang dikenal, alamat IP, atau nama lokal. Alamatnya tetap selama koneksi itu ada, tampil lengkap di daftar koneksi dan di setiap pratinjau, dan ikut dihitung di `egress_digest`.
 - `OPENAI_API_KEY` dan `OPENAI_API_BASE` dari environment hanya mengisi kolom setelah tombolnya ditekan. Nilainya tidak ditampilkan, tidak dicatat, dan baru masuk vault saat pengguna menghubungkan koneksinya.
+- Konfigurasi terminal hanya dibaca sesudah pengguna memilih filenya. COSMUS menampilkan nama file yang ada tanpa membuka isinya, membacanya sebagai teks, dan tidak pernah menjalankannya. Nilai seperti `$(cat kunci)` ditolak. Yang diambil hanya kunci dan alamat dasarnya.
 - Kredensial tidak pernah berada di query string. Token bot berada di path URL Telegram, sehingga URL itu disensor di semua log dan error.
 - `local_only` adalah bawaan. `COSMUS_FORCE_OFFLINE` menutup semua tujuan eksternal, termasuk ESAS, sehingga aplikasi mengikuti batas masa tenggang.
 - Tidak ada telemetri atau laporan crash otomatis pada rilis awal.
@@ -235,6 +362,20 @@ Pratinjau menampilkan provider, model, region, alamat, petunjuk untuk model, set
 - Setelah izin cloud dimatikan atau koneksinya diputus, yang masih menunggu tidak bisa dikirim lagi dan pengiriman yang sedang berjalan diputus. Isi yang sudah sampai ke provider tidak bisa ditarik kembali.
 - Menghubungkan provider juga memerlukan bukti kehadiran untuk provider, region, alamat, dan model itu. Izin ruang kerja, atau bukti untuk koneksi lain, tidak berlaku. Trigger database menolak koneksi dan persetujuan pengiriman tanpa bukti yang cocok.
 - Kunci API disimpan di vault dengan nama acak. Saat koneksi diputus, kuncinya dihapus dari vault lebih dulu.
+
+### Batas biaya
+
+Setiap permintaan ke model cloud melewati satu gerbang yang sama, baik dari tugas, dari tombol di Telegram, maupun dari putaran Kendali AI.
+
+- Harga tiap koneksi diisi orangnya dari halaman harga provider. Tanpa harga, biayanya tidak bisa diperkirakan, jadi tidak ada yang dikirim. COSMUS tidak menebak harga dan tidak mengambilnya dari internet.
+- Biaya terbesar satu permintaan dihitung dari seluruh isinya dalam byte ditambah batas token jawabannya. Angka itu dicadangkan dalam transaksi yang sama dengan izin mengirimnya. Dua pengerjaan yang berjalan bersamaan karena itu tidak bisa memakai sisa batas yang sama.
+- Laporan pemakaian dari provider menggantikan cadangannya satu kali, juga bila jawabannya terpotong. Bila provider tidak melaporkannya, cadangannya tetap dihitung, termasuk saat permintaannya ditolak atau koneksinya gagal. Perkiraannya bisa lebih tinggi dari tagihan, tidak pernah dianggap nol.
+- Harga disalin ke tiap panggilan, sehingga mengubahnya tidak mengubah yang sudah lewat.
+- Mengubah harga atau batas memerlukan bukti kehadiran yang terikat pada angka yang baru, dan hanya untuk Owner dan Admin. Database menolak perubahan tanpa bukti yang cocok, dan menolak panggilan cloud tanpa baris biaya.
+- Hari dan bulan mengikuti zona waktu perangkat. Batas ikut di cadangan dan tetap berlaku setelah dipulihkan.
+- Batas harian dan bulanan boleh dikosongkan. Tanpa batas, setiap pengiriman tetap menunggu persetujuan dan biaya terbesarnya tetap tampil.
+
+Yang menentukan tetap tagihan provider. Harga yang salah diisi, pajak, dan pemakaian kunci yang sama di luar COSMUS tidak terhitung di sini. Batas belanja di akun provider tetap perlu dipasang.
 
 ## Runtime GGUF
 
@@ -324,11 +465,11 @@ Tugas dari chat yang mengelola tim selalu melewati perencana, pelaksana, lalu pe
 
 ### Membalas percakapan
 
-Pemilik memutuskan pada 27 Desember 2026 bahwa sebuah balasan dikirim dengan satu tombol, juga selagi COSMUS terkunci. Alurnya: orangnya meminta balasan di chat yang mengelola tim, COSMUS membaca percakapannya, pelaksananya menulis isi balasan, pemeriksanya memeriksa, lalu bot menampilkannya dengan **Kirim** dan **Jangan kirim**. Keduanya berlaku 24 jam. Mengubah isinya cukup dengan membalas pesan itu, dan tombol lamanya langsung tidak berlaku.
+Pemilik memutuskan pada 27 Desember 2026 bahwa sebuah balasan dikirim dengan satu tombol, juga selagi COSMUS terkunci. Alurnya: orangnya meminta balasan di chat yang mengelola tim, COSMUS membaca percakapannya, pelaksananya menulis isi balasan, pemeriksanya memeriksa, lalu bot menampilkannya dengan **Kirim** dan **Jangan kirim**. Keduanya berlaku 24 jam. Mengubah isinya cukup dengan membalas pesan itu, dan tombol lamanya langsung tidak berlaku. Percakapan yang tidak ketemu, atau yang lebih dari satu cocok, ditanyakan satu kali di chat itu dan tidak dicari berulang-ulang. Baru sesudah orangnya menjawab, perintahnya dimulai lagi dengan kata-katanya.
 
 - **Penerimanya** hanya dari kata-kata perintah orangnya, dicocokkan dengan nama percakapan. Bila yang cocok tidak ada atau lebih dari satu, tidak ada yang dibuka dan orangnya ditanya. Model, isi percakapan, dan nama yang disebut di balasan tidak pernah memilih penerima.
 - **Isinya** adalah jawaban agen sesudah tanda `BALASAN:`, satu paragraf dan paling banyak 1.000 karakter. Yang tampil di chat sama persis dengan yang diketik.
-- **Aksinya** `screen.reply`, selalu `external_send`, dan hanya untuk aplikasi yang diizinkan dengan **Mengirim balasan** di desktop dengan bukti kehadiran. Aksi ini tidak ada di penyusun workflow dan tidak bisa diusulkan model.
+- **Aksinya** `screen.reply`, selalu `external_send`, dan hanya untuk aplikasi yang diizinkan dengan **Mengirim balasan** di desktop dengan bukti kehadiran. Aksi ini tidak ada di penyusun workflow. Model hanya bisa mengusulkannya di **Kendali AI**, dan di sana tiap balasan ditanyakan di desktop dengan bukti kehadiran.
 - **Tombolnya** menyetujui rencana dan langkahnya sekaligus. Run-nya baru dibuat saat tombolnya ditekan, berisi tepat satu langkah, dan digest langkahnya harus sama dengan digest di tombolnya. Karena itu penerima, jendela, dan isi yang terkirim tidak bisa berbeda dari yang tampil. Langkahnya harus mulai dalam lima menit sesudah ditekan. Tabel `chat_replies` dan view `button_replies` memeriksa hal yang sama di database. Setiap run lain tetap ditanyakan per langkah.
 - **Tepat sebelum mengirim**, percakapannya dibuka dari daftarnya, dan judulnya harus sama huruf demi huruf dengan yang disetujui. Kolom pesannya harus dikenali aksesibilitas, bukan kolom rahasia, dan kosong. Pesan yang sedang ditulis orangnya tidak pernah ditimpa. Sesudah diketik, isi kolomnya harus sama dengan yang disetujui, dan judulnya diperiksa sekali lagi. Baru sesudah itu Enter ditekan satu kali.
 - **Berhasil** berarti kolomnya kosong lagi dan pesannya terlihat di percakapan itu. Selain itu hasilnya **Perlu verifikasi**, orangnya diminta memeriksa percakapannya, dan COSMUS tidak pernah mengirimnya lagi sendiri. Yang pasti tidak terkirim ditampilkan lagi bersama alasannya dan tombol yang baru.
@@ -361,7 +502,20 @@ Berlaku hanya untuk build dengan fitur `pilot`. Kedua belas gerbang, peran, audi
 - `Cargo.lock` di-commit dan build memakai `--locked`. `cargo deny` memeriksa advisory, lisensi, sumber, dan batas crate pada setiap perubahan. Advisory yang dikecualikan ditulis di `deny.toml` beserta alasannya. Dependensi baru ditinjau orang.
 - Lint menolak `std::process::Command`, klien HTTP, dan `unsafe` di luar crate yang diizinkan.
 - Binari ditandatangani di tiga platform, dan dinotarisasi di macOS dengan hardened runtime. Publikasikan hash dan SBOM. Kunci penandatanganan tidak berada di mesin pengembang.
-- Rilis awal tidak memperbarui dirinya. Pengguna memasang versi baru dari paket bertanda tangan. Data dari skema lebih baru menolak dibuka oleh versi lama.
+- Data dari skema lebih baru menolak dibuka oleh versi lama.
+
+### Pembaruan
+
+COSMUS tidak mencari atau mengunduh versi baru, jadi tidak ada tujuan jaringan untuk itu. Pengguna memilih berkas `.cosmusupdate` yang diterimanya, dan pemeriksaannya berjalan di perangkat itu.
+
+- Berkasnya harus ditandatangani dengan **kunci rilis** Ed25519. Kunci publiknya ditanam saat merakit, dan kunci rahasianya hanya ada di Keychain pemilik produk. Kunci ini bukan kunci penerbit lisensi dan bukan sertifikat Apple.
+- Yang ditolak: tanda tangan yang tidak sah, isi yang tidak cocok dengan sidik jarinya, build lain, prosesor atau sistem yang tidak didukung, versi yang sama atau lebih lama, dan versi yang tidak bisa membuka data di perangkat ini.
+- Aplikasi di dalamnya harus menyebut pengenal dan versi yang sama dengan keterangannya, dan tanda tangan kodenya utuh. Bila yang terpasang ditandatangani dengan Developer ID, versi barunya harus dari pemegang yang sama.
+- Berkasnya disalin dan dibuka di folder data berizin `0700`. Sesudah diperiksa, berkas pilihan pengguna tidak dibaca lagi.
+- Aplikasinya ditukar dengan satu operasi sistem berkas. Versi sebelumnya disimpan di `pembaruan/bundel` sampai pembaruan berikutnya diterima.
+- Memasang tidak bisa dilakukan selama COSMUS terkunci atau ada tugas yang berjalan. Tidak ada bukti kehadiran, karena isinya sudah dibatasi oleh kunci rilis.
+- Tidak ada yang bisa memasang pembaruan lewat Telegram, connector, agen, atau agen coding.
+- Kunci rilis yang bocor ditangani seperti kunci penerbit: buat kunci baru, dan bagikan paket `.dmg` baru lewat kanal yang sudah dikenal peserta. Build yang lama tetap memercayai kunci yang bocor sampai diganti dari paket itu.
 
 ## Penanganan insiden
 

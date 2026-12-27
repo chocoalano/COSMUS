@@ -230,6 +230,8 @@ pub const NOTE_CHARS: usize = 4_000;
 pub const EXCERPT_CHARS: usize = 8_000;
 pub const EXCERPTS_PER_RUN: usize = 8;
 pub const IMPORT_BYTES: usize = 5 * 1024 * 1024;
+/// Berkas PDF, Word, atau Excel. Gambar di dalamnya ikut terhitung, dan tulisannya tetap paling banyak `IMPORT_BYTES`.
+pub const DOCUMENT_BYTES: usize = 25 * 1024 * 1024;
 
 /// Potongan teks menurut nomor karakter, awal inklusif dan akhir eksklusif. `None` bila kosong, terbalik, di luar
 /// teks, atau lebih panjang dari [`EXCERPT_CHARS`].

@@ -2,6 +2,7 @@
 //! disetujui diserahkan ke `platform_bridge`. Aturannya di `docs/06-security.md`.
 
 use std::{
+    path::PathBuf,
     pin::pin,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -11,8 +12,8 @@ use std::{
 };
 
 use cosmus_approval::{
-    Action, App, ApprovedStep, Case, Denied, Frame, Live, Lock, Plan, SeenApp, SeenElement, Session, Spot,
-    Standing, Step, StepScope, Stop, Target, authorize, judge_press, standing,
+    Action, App, ApprovedStep, Case, Denied, Document, Frame, Live, Lock, Plan, PlanError, SeenApp,
+    SeenElement, Session, Spot, Standing, Step, StepScope, Stop, Target, authorize, judge, standing,
 };
 use cosmus_domain::{
     SessionState,
@@ -21,7 +22,7 @@ use cosmus_domain::{
     is_readable, trimmed,
     work::{Ability, ExecutionKind, Role},
 };
-use cosmus_platform_bridge::{BridgeError, Desktop, FoundApp, OsSession, Outcome, Permission};
+use cosmus_platform_bridge::{BridgeError, Desktop, FoundApp, OsSession, Outcome, Permission, picked_file};
 use cosmus_presence::Act;
 use cosmus_sso_client::{Confirmation, Need};
 use cosmus_storage_sqlite::{
@@ -34,6 +35,8 @@ use tokio::{select, task::spawn_blocking, time::sleep};
 use crate::{AppError, AppService, Look, Open, schedules::OnDevice};
 
 const LOOK_AGAIN: Duration = Duration::from_millis(200);
+/// Lamanya mencari yang dipilih modelnya dari layar yang baru saja dilihat.
+const FIND_FOR: Duration = Duration::from_secs(2);
 /// Seberapa sering izin sebuah langkah yang sedang berjalan diperiksa lagi.
 const RECHECK: Duration = Duration::from_millis(100);
 
@@ -138,8 +141,25 @@ impl AppService {
     /// disimpan. Hanya cara yang diizinkan untuk aplikasi ini yang dipakai.
     pub async fn inspect_app(&self, id: &str) -> Result<Look, AppError> {
         let grant = self.grant(Ability::Automate, "target.inspect", id)?;
-        let may = |key| grant.is_enabled && grant.allowed.contains(&key);
-        let (may_read, may_see) = (may(ActionKey::Read), may(ActionKey::ScreenRead));
+        let allowed = if grant.is_enabled { &grant.allowed[..] } else { &[] };
+        let look = self.look_at(&grant.app, allowed).await?;
+        self.change(Ability::Automate, "target.inspect", |workspace, by| {
+            workspace.record_inspection(by, id, look.controls.len() + look.marks.len())
+        })?;
+        Ok(look)
+    }
+
+    /// Berkas yang baru dipilih orangnya, untuk langkah yang membukanya. Isinya hanya dibaca untuk sidiknya.
+    pub async fn pick_file(&self, path: PathBuf) -> Result<Document, AppError> {
+        self.sessions.authorize(Need::Local)?;
+        let picked = spawn_blocking(move || picked_file(&path)).await.ok().flatten();
+        Ok(picked.ok_or(FlowError::Plan(PlanError::BadFile))?)
+    }
+
+    /// Melihat jendela sebuah aplikasi sejauh izinnya. Identitas aplikasinya diperiksa lebih dulu.
+    pub(crate) async fn look_at(&self, app: &App, allowed: &[ActionKey]) -> Result<Look, AppError> {
+        let (may_read, may_see) =
+            (allowed.contains(&ActionKey::Read), allowed.contains(&ActionKey::ScreenRead));
         if !may_read && !may_see {
             return Err(Denied::TargetDisabled.into());
         }
@@ -149,10 +169,11 @@ impl AppService {
             let missing = if may_see { Denied::ScreenPermissionMissing } else { Denied::PermissionMissing };
             return Err(missing.into());
         }
-        self.verified_app(&grant.app).await?;
+        self.verified_app(app).await?;
+        let app = app.clone();
         let (controls, marks) = self
             .on_desktop(move |desktop| {
-                (reads.then(|| desktop.controls(&grant.app)), sees.then(|| desktop.marks(&grant.app)))
+                (reads.then(|| desktop.controls(&app)), sees.then(|| desktop.marks(&app)))
             })
             .await?;
         if let Some(Err(error)) = &marks {
@@ -160,18 +181,14 @@ impl AppService {
         }
         // Aplikasi yang tidak menyebutkan kontrolnya masih bisa dibaca dari layarnya, dan sebaliknya.
         let has_controls = matches!(&controls, Some(Ok(controls)) if !controls.is_empty());
-        let look = match (controls, marks) {
-            (Some(Err(error)), None) => return Err(unseen(error).into()),
-            (_, Some(Err(error))) if !has_controls => return Err(unseen(error).into()),
-            (controls, marks) => Look {
+        match (controls, marks) {
+            (Some(Err(error)), None) => Err(unseen(error).into()),
+            (_, Some(Err(error))) if !has_controls => Err(unseen(error).into()),
+            (controls, marks) => Ok(Look {
                 controls: controls.and_then(Result::ok).unwrap_or_default(),
                 marks: marks.and_then(Result::ok).unwrap_or_default(),
-            },
-        };
-        self.change(Ability::Automate, "target.inspect", |workspace, by| {
-            workspace.record_inspection(by, id, look.controls.len() + look.marks.len())
-        })?;
-        Ok(look)
+            }),
+        }
     }
 
     pub fn create_workflow(
@@ -339,7 +356,9 @@ impl AppService {
     /// Mulai mengingat letak target pertanyaan ini.
     pub(crate) fn keep_in_sight(&self, ask: &Ask) {
         let step = ask.ordinal.and_then(|ordinal| ask.plan.step(ordinal));
-        *self.asked() = step.filter(|step| !matches!(step.action, Action::Launch)).map(|step| Asked {
+        // Yang membuka sesuatu tidak menunjuk tempat apa pun di layar.
+        let has_place = |step: &&Step| !step.action.opens();
+        *self.asked() = step.filter(has_place).map(|step| Asked {
             ask_id: ask.id.clone(),
             step: step.clone(),
             sight: Sighting::Waiting,
@@ -602,20 +621,22 @@ pub enum Scene {
 
 /// Yang terlihat di OS untuk satu langkah.
 #[derive(Default)]
-struct Seen {
-    app: Option<SeenApp>,
-    element: Option<SeenElement>,
+pub(crate) struct Seen {
+    pub(crate) app: Option<SeenApp>,
+    pub(crate) element: Option<SeenElement>,
 }
 
 impl Seen {
     fn of(desktop: &dyn Desktop, Step { target, action, .. }: &Step) -> Self {
         let app = desktop.app(&target.app);
         let is_running = app.as_ref().is_some_and(|app| app.copies == 1);
-        let element = if is_running && !matches!(action, Action::Launch) {
-            desktop.element(&target.app, action)
-        } else {
-            None
+        // Berkasnya diperiksa di disk, juga ketika aplikasinya belum berjalan.
+        let has_target = match action {
+            Action::Launch | Action::OpenUrl { .. } => false,
+            Action::OpenFile { .. } => true,
+            _ => is_running,
         };
+        let element = if has_target { desktop.element(&target.app, action) } else { None };
         Self { app, element }
     }
 
@@ -623,7 +644,7 @@ impl Seen {
     fn is_settled(&self, action: &Action) -> bool {
         let Some(app) = &self.app else { return true };
         let is_there = self.element.as_ref().is_some_and(|element| element.matches > 0 && element.can_do);
-        matches!(action, Action::Launch) || app.signer.is_none() || app.copies > 1 || is_there
+        action.opens() || app.signer.is_none() || app.copies > 1 || is_there
     }
 }
 
@@ -632,6 +653,10 @@ impl AppService {
     pub(crate) async fn drive_once(&self, on_change: impl Fn()) -> bool {
         self.settle();
         if !self.settle_steps() {
+            return false;
+        }
+        // Selama sebuah sesi kendali berjalan, workflow menunggu gilirannya.
+        if self.is_controlled() {
             return false;
         }
         if self.note_spot().await {
@@ -655,22 +680,8 @@ impl AppService {
         self.keep_anchors().await;
 
         let step_id = permit.scope().step_run_id.clone();
-        let (registry, epoch, is_ordered) = (self.registry.clone(), case.epoch, case.follows_the_chat());
-        let is_withdrawn = Arc::new(AtomicBool::new(false));
-        let withdrawn = is_withdrawn.clone();
-        let may_go_on =
-            move || !withdrawn.load(Ordering::Acquire) && is_running(&registry, epoch, is_ordered);
-        let mut performing = pin!(self.on_desktop(move |desktop| desktop.perform(permit, &may_go_on)));
-        // Ketikan panjang berlangsung beberapa detik. Run yang dibatalkan atau layar yang terkunci menghentikannya.
-        let outcome = loop {
-            select! {
-                // Bila pelaksananya gagal di tengah jalan, tidak ada yang tahu apakah efeknya sudah terjadi.
-                outcome = &mut performing => break outcome.unwrap_or(Outcome::Uncertain),
-                () = sleep(RECHECK) => if !self.is_still_allowed(&workspace_id, &step_id, &case) {
-                    is_withdrawn.store(true, Ordering::Release);
-                },
-            }
-        };
+        let is_allowed = || self.is_still_allowed(&workspace_id, &step_id, &case);
+        let outcome = self.carry_to_end(permit, case.epoch, case.follows_the_chat(), &is_allowed).await;
         if let Outcome::NotDone(error) = outcome {
             self.note_unreadable(error);
         }
@@ -680,6 +691,50 @@ impl AppService {
             self.journal.failure(self.now_ms(), "step.unsaved", "STORAGE_UNAVAILABLE");
         }
         true
+    }
+
+    /// Menjalankan satu izin sampai akhirnya. Ketikan panjang berlangsung beberapa detik, dan berhenti begitu otomasinya
+    /// dihentikan atau `is_allowed` tidak lagi benar.
+    pub(crate) async fn carry_to_end(
+        &self,
+        permit: ApprovedStep,
+        epoch: i64,
+        is_ordered: bool,
+        is_allowed: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Outcome {
+        let registry = self.registry.clone();
+        let is_withdrawn = Arc::new(AtomicBool::new(false));
+        let withdrawn = is_withdrawn.clone();
+        let may_go_on =
+            move || !withdrawn.load(Ordering::Acquire) && is_running(&registry, epoch, is_ordered);
+        let mut performing = pin!(self.on_desktop(move |desktop| desktop.perform(permit, &may_go_on)));
+        loop {
+            select! {
+                // Bila pelaksananya gagal di tengah jalan, tidak ada yang tahu apakah efeknya sudah terjadi.
+                outcome = &mut performing => break outcome.unwrap_or(Outcome::Uncertain),
+                () = sleep(RECHECK) => if !is_allowed() {
+                    is_withdrawn.store(true, Ordering::Release);
+                },
+            }
+        }
+    }
+
+    fn is_controlled(&self) -> bool {
+        self.open().as_ref().is_some_and(|open| open.workspace.is_controlled().unwrap_or(true))
+    }
+
+    /// Yang terlihat untuk satu langkah kendali. Ditunggu sebentar saja, karena langkahnya disusun dari layar ini.
+    pub(crate) async fn find(&self, step: &Step) -> Seen {
+        let since = Instant::now();
+        loop {
+            let wanted = step.clone();
+            let seen = self.on_desktop(move |desktop| Seen::of(desktop, &wanted)).await.unwrap_or_default();
+            let is_late = since.elapsed() >= FIND_FOR;
+            if seen.is_settled(&step.action) || self.is_blind(&step.action) || is_late {
+                return seen;
+            }
+            sleep(LOOK_AGAIN).await;
+        }
     }
 
     fn unsettled(&self) -> MutexGuard<'_, Vec<Unsettled>> {
@@ -738,10 +793,8 @@ impl AppService {
             Sighting::Done(None) => return Some(Scene::Unseen),
             Sighting::Done(Some(element)) => element,
         };
-        let around = element.around.as_ref();
-        let refused = asked.step.action.is_press();
-        let refused = refused.then(|| judge_press(element.label.as_deref(), around).err()).flatten();
-        let dialog = around.filter(|around| around.frame == Frame::Dialog);
+        let refused = judge(&asked.step.action, element).err();
+        let dialog = element.around.as_ref().filter(|around| around.frame == Frame::Dialog);
         Some(Scene::Seen {
             window: element.window.clone().unwrap_or_default(),
             question: dialog.map(|dialog| dialog.texts.clone()).unwrap_or_default(),
@@ -814,6 +867,10 @@ impl AppService {
         let now_ms = self.sessions.now_ms();
         let mut open = self.open();
         let open = open.as_mut().filter(|open| open.info.id == workspace_id)?;
+        // Sesi kendali yang baru mulai didahulukan. Workflow ini mencoba lagi sesudahnya.
+        if open.workspace.is_controlled().unwrap_or(true) {
+            return None;
+        }
         // Selama mencari kontrol, run-nya bisa dibatalkan atau dihentikan.
         let case = open.workspace.flow_case().ok().flatten();
         let case = case.filter(|case| case.step_run_id == expected.step_run_id)?;
@@ -824,7 +881,15 @@ impl AppService {
             Sighting::Waiting => None,
             Sighting::Done(element) => element?.spot,
         });
-        let room = Room { app: self, workspace: &open.workspace, run_id: &run_id, seen, asked_spot, now_ms };
+        let room = Room {
+            app: self,
+            workspace: &open.workspace,
+            run_id: &run_id,
+            seen,
+            asked_spot,
+            now_ms,
+            holder: Holder::Flow,
+        };
         let permit = authorize(case, &room);
         if let Err(denied) = permit {
             let _ = open.workspace.block_flow(&run_id, denied, now_ms);
@@ -835,13 +900,25 @@ impl AppService {
 }
 
 /// Sumber jawaban untuk gerbang, dibaca pada saat yang sama dengan pemakaian persetujuannya.
-struct Room<'a> {
-    app: &'a AppService,
-    workspace: &'a Workspace,
-    run_id: &'a str,
-    seen: Seen,
-    asked_spot: Option<Spot>,
-    now_ms: i64,
+pub(crate) struct Room<'a> {
+    pub(crate) app: &'a AppService,
+    pub(crate) workspace: &'a Workspace,
+    pub(crate) run_id: &'a str,
+    pub(crate) seen: Seen,
+    pub(crate) asked_spot: Option<Spot>,
+    pub(crate) now_ms: i64,
+    pub(crate) holder: Holder,
+}
+
+/// Yang meminta izinnya.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Holder {
+    /// Langkah workflow.
+    Flow,
+    /// Langkah sebuah sesi kendali.
+    Control,
+    /// Sekali melihat untuk sebuah pantauan.
+    Vigil,
 }
 
 impl Live for Room<'_> {
@@ -894,11 +971,24 @@ impl Live for Room<'_> {
     }
 
     fn other_runs(&self) -> usize {
-        self.workspace.other_started_flows(self.run_id).unwrap_or(usize::MAX)
+        let others = match self.holder {
+            Holder::Flow => self.workspace.other_started_flows(self.run_id),
+            // Workflow yang menunggu persetujuan tidak menghalangi sesi kendali, karena ia tidak maju selama sesinya
+            // berjalan.
+            Holder::Control => self.workspace.other_hands(self.run_id),
+            // Membaca tidak mengganggu yang lain.
+            Holder::Vigil => Ok(0),
+        };
+        others.unwrap_or(usize::MAX)
     }
 
     fn consume(&self, scope: &StepScope) -> Result<(), Denied> {
-        self.workspace.dispatch_step(scope, self.now_ms).map_err(|_| Denied::ApprovalRequired)
+        let dispatched = match self.holder {
+            Holder::Flow => self.workspace.dispatch_step(scope, self.now_ms),
+            Holder::Control => self.workspace.dispatch_control_step(scope, self.now_ms),
+            Holder::Vigil => self.workspace.look_vigil(scope, self.now_ms),
+        };
+        dispatched.map_err(|_| Denied::ApprovalRequired)
     }
 }
 
@@ -915,7 +1005,7 @@ pub(crate) fn unseen(error: BridgeError) -> Denied {
 }
 
 /// Mengapa langkahnya dibatalkan sebelum ada efek, supaya orangnya tahu apa yang harus diperbaiki.
-fn undone(error: BridgeError) -> &'static str {
+pub(crate) fn undone(error: BridgeError) -> &'static str {
     match error {
         BridgeError::NotFound => Denied::ElementMissing,
         BridgeError::Ambiguous => Denied::ElementAmbiguous,
@@ -926,8 +1016,10 @@ fn undone(error: BridgeError) -> &'static str {
         BridgeError::Occupied => Denied::FieldOccupied,
         BridgeError::Altered => Denied::TextAltered,
         BridgeError::Unsent => Denied::NotSent,
+        BridgeError::PersonActive => Denied::PersonActive,
         BridgeError::Refused => Denied::ProhibitedHere,
         BridgeError::AppChanged => Denied::TargetChanged,
+        BridgeError::FileChanged => Denied::FileChanged,
         BridgeError::Forbidden => Denied::TargetBlocked,
         BridgeError::PermissionMissing => Denied::PermissionMissing,
         BridgeError::ScreenPermissionMissing => Denied::ScreenPermissionMissing,

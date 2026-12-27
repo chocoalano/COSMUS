@@ -91,7 +91,7 @@ impl Area {
         self.x < other.right() && other.x < self.right() && self.y < other.bottom() && other.y < self.bottom()
     }
 
-    fn is_beside(self, other: Self) -> bool {
+    pub fn is_beside(self, other: Self) -> bool {
         (self.middle() - other.middle()).abs() < self.height.max(other.height) / 2.
     }
 }
@@ -147,8 +147,25 @@ impl Sight {
         self.find(name).into_iter().filter(|line| self.is_in_list(line)).collect()
     }
 
+    /// Seperti `listed`. Bila tidak ada, baris yang hanya berbeda simbolnya juga diterima, karena orang jarang mengetik
+    /// emoji di sebuah nama. Huruf dan angkanya tetap harus sama seluruhnya.
+    pub fn called(&self, name: &str) -> Vec<&Line> {
+        let same = self.listed(name);
+        if same.is_empty() { self.list().filter(|line| is_exactly(&line.text, name)).collect() } else { same }
+    }
+
     pub fn list(&self) -> impl Iterator<Item = &Line> {
         self.lines.iter().filter(|line| self.is_in_list(line))
+    }
+
+    /// Titik di atas daftar percakapannya, tempat daftar itu bisa digulir. Menu di sebelah kirinya bisa lebih lebar dari
+    /// daftarnya sendiri dan tidak ikut bergulir, jadi letaknya diambil dari nama dan waktu yang terbaca di sana.
+    pub fn over_list(&self) -> Option<(f64, f64)> {
+        let (rows, edge) = self.timed()?;
+        let from = rows.iter().map(|row| row.area.x).min_by(f64::total_cmp)?;
+        let far = |row: &Line| (row.area.middle() - self.area.middle()).abs();
+        let row = rows.iter().min_by(|one, other| far(one).total_cmp(&far(other)))?;
+        Some((f64::midpoint(from, edge), row.area.middle()))
     }
 
     /// Judul percakapan itu, bila sedang terbuka di sebelah kanan daftarnya.
@@ -490,6 +507,31 @@ mod tests {
         ]
     }
 
+    /// Menu lebar di sebelah kiri tidak bergulir bersama daftarnya. Ukurannya seperti jendela yang dikeluhkan pada 27
+    /// Desember 2026: menu 210, daftar 380, dan percakapannya di sisa 1200.
+    #[test]
+    fn the_list_is_scrolled_where_its_rows_are() {
+        let area = Area { x: 0., y: 34., width: 1200., height: 800. };
+        let line = |text: &str, x: f64, y: f64, width: f64| Line {
+            text: text.into(),
+            area: Area { x, y, width, height: 16. },
+        };
+        let menu = ["Obrolan", "Panggilan", "Arsip"].into_iter().zip([90., 140., 190.]);
+        let mut lines: Vec<_> = menu.map(|(name, y)| line(name, 52., y, 90.)).collect();
+        for (name, y) in [("Tim Toko", 200.), ("Budi", 272.), ("Citra", 344.), ("Warga RT 05", 416.)] {
+            lines.extend([line(name, 284., y, 90.), line("14.05", 540., y, 34.)]);
+        }
+        lines.extend([
+            line("Budi", 660., 50., 40.),
+            line("Sampai besok", 640., 500., 90.),
+            line("09.02", 1100., 500., 34.),
+        ]);
+        let (x, y) = Sight::new(area, lines).over_list().unwrap();
+        assert!((284. ..574.).contains(&x), "{x}");
+        assert!((416. ..432.).contains(&y), "baris yang paling dekat ke tengah jendela: {y}");
+        assert!(sight(vec![line("Simpan", 300., 200., 40.)]).over_list().is_none());
+    }
+
     #[test]
     fn talks_are_the_named_rows_of_the_list() {
         let names = |windows: &[(String, Sight)]| {
@@ -664,6 +706,24 @@ mod tests {
         assert!(opened("Toko Makmur Jaya").exact_heading("Toko Makmur…").is_none());
         let twins = talk("Tim A", &[("Tim A", 200.), ("Tim A 🎉", 270.), ("Tim B", 340.)]);
         assert_eq!((twins.namesakes("Tim A"), twins.namesakes("Tim B"), twins.namesakes("Tim C")), (2, 1, 0));
+    }
+
+    #[test]
+    fn a_name_typed_without_its_emoji_is_still_that_talk() {
+        let list = [("Tim Gudang", 60.), ("Koala Biru 🐨", 100.), ("Koala Biru 2", 140.), ("Koala", 180.)];
+        let sight = talk("Tim Gudang", &list);
+        let called = |name: &str| sight.called(name).iter().map(|line| line.text.clone()).collect::<Vec<_>>();
+        assert_eq!(called("koala biru"), ["Koala Biru 🐨"]);
+        assert_eq!(called("koala biru 2"), ["Koala Biru 2"]);
+        assert_eq!(called("koala"), ["Koala"]);
+        for other in ["koala bir", "koala biru 3", "biru", "🐨"] {
+            assert!(called(other).is_empty(), "{other}");
+        }
+        // Yang sama persis didahulukan, dan yang sama-sama cocok tidak dipilihkan.
+        let twins =
+            talk("Tim Gudang", &[("Tim A 🎉", 60.), ("Tim A 🚚", 100.), ("Tim B", 140.), ("Tim B 🎉", 180.)]);
+        assert_eq!((twins.called("tim a").len(), twins.called("tim b").len()), (2, 1));
+        assert_eq!(twins.called("tim b")[0].text, "Tim B");
     }
 
     #[test]

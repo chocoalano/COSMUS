@@ -1,10 +1,11 @@
 //! Halaman Pengetahuan: dokumen proyek, pencarian, dan pemilihan cuplikan.
 
-use cosmus_app_core::{Board, Reading, shown};
+use cosmus_app_core::{AppService, Board, Reading, rules::Ability, shown};
 use gpui::{AnyElement, Context, Div, Role, div, prelude::*};
 
 use crate::{
     desk::Desk,
+    preferences::switch,
     removal::Target,
     shell::{Page, Shell},
     text,
@@ -40,15 +41,34 @@ impl Shell {
                 )
                 .into_any_element();
         };
+        let recalls = if board.recalls {
+            "Tugas yang dimulai tanpa cuplikan merujuknya sendiri."
+        } else {
+            "Model hanya menerima cuplikan yang Anda pilih."
+        };
         let about = format!(
-            "Dokumen di proyek {}. Isinya hanya data. Model hanya menerima cuplikan yang Anda pilih.",
+            "Dokumen di proyek {}. Isinya hanya data. Hasil yang Anda setujui tersimpan di sini. {recalls}",
             project.name
+        );
+        let (is_on, may) = (board.recalls, self.busy.is_none() && self.may(Ability::ChangeWork));
+        let recalling = switch(
+            "rujuk-hasil",
+            "Rujuk hasil yang sudah disetujui",
+            "Paling banyak tiga cuplikan yang membahas hal yang sama. Yang disertakan tampil di tugasnya dan di pratinjau \
+             cloud. Berlaku untuk semua proyek di ruang kerja ini.",
+            is_on,
+            may,
+            cx.listener(move |shell, _, window, cx| {
+                let work = move |app: &AppService| app.set_recalls(!is_on);
+                shell.act("Menyimpan…", work, |_, (), _, _| {}, window, cx);
+            }),
         );
         let main = match &board.reading {
             Some(reading) => self.reader(desk, reading, cx),
             None => panel().child(muted("tanpa-bacaan", "Pilih dokumen untuk membacanya.")),
         };
         page.child(muted("tentang", about))
+            .child(panel().child(recalling))
             .child(columns(self.width, self.shelf(desk, board, cx), main))
             .into_any_element()
     }
@@ -63,13 +83,14 @@ impl Shell {
             .child(
                 button(
                     "impor",
-                    "Impor file .txt atau .md",
+                    "Impor dokumen",
                     Look::Primary,
                     is_ready,
                     cx.listener(|shell, _, window, cx| shell.import(window, cx)),
                 )
                 .w_full(),
             )
+            .child(muted("impor-bantuan", "PDF, Word, Excel, Markdown, atau teks. Dibaca di perangkat ini."))
             .child(desk.query.clone());
         if !board.view.query.trim().is_empty() {
             let hits = board.hits.iter().enumerate().map(|(index, hit)| {
@@ -111,7 +132,8 @@ impl Shell {
         let documents = board.documents.iter().enumerate().map(|(index, document)| {
             let id = document.id.clone();
             let about = format!(
-                "Versi {} · {} karakter",
+                "{}Versi {} · {} karakter",
+                if document.is_learned { "Dari hasil tugas · " } else { "" },
                 document.latest.number,
                 text::number(document.latest.chars as i64)
             );

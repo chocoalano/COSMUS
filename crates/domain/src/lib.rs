@@ -6,19 +6,24 @@ mod keyed;
 pub mod address;
 pub mod automation;
 mod checklist;
+pub mod connector;
+pub mod cost;
 pub mod crew;
 pub mod errand;
+pub mod film;
+pub mod guest;
 pub mod inbox;
 mod letters;
 pub mod model;
+pub mod phrase;
 pub mod schedule;
 pub mod telegram;
 pub mod work;
 
 use uuid::{Uuid, uuid};
 
-pub use checklist::{Material, checklist, plain, shown, spelled};
-pub use letters::latin_look;
+pub use checklist::{Material, checklist, legible, plain, shown, spelled};
+pub use letters::{in_latin, latin_look};
 
 /// Verifikasi yang lebih lama dari ini tidak lagi disebut segar.
 pub const FRESH_MS: i64 = 90_000;

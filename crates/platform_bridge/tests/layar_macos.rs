@@ -7,8 +7,13 @@ fn main() {}
 
 #[cfg(target_os = "macos")]
 fn main() {
-    macos::run();
+    if terbuka::is_open("layar_macos") {
+        macos::run();
+    }
 }
+
+#[cfg(target_os = "macos")]
+mod terbuka;
 
 #[cfg(target_os = "macos")]
 #[path = "../../approval/tests/common/mod.rs"]

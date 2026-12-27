@@ -26,6 +26,8 @@ Hasil pembuktian M0 sampai M9 per 26 Desember 2026. Dokumen ini hanya memuat yan
 | Bukti kehadiran | Sebagian (2) | Belum ada adapter | Belum ada adapter |
 | Sandbox runtime GGUF | Terbukti (3) | Belum ada adapter | Belum ada adapter |
 | Model lokal: katalog, unduhan, impor, uji load, dan pekerjaan offline | Terbukti (12) | Belum ada runtime | Belum ada runtime |
+| Impor Word, Excel, Markdown, dan teks, serta simpan hasil ke file | Terbukti (27) | Belum | Belum |
+| Impor PDF, termasuk halaman pindaian | Terbukti (27) | Belum ada adapter | Belum ada adapter |
 | Profil perangkat untuk perkiraan memori | Terbukti | Belum ada adapter | Baru ruang disk |
 | Menolak root dan mematikan core dump | Sebagian (8) | Belum | Belum |
 | Mengikuti pilihan OS untuk mengurangi gerakan | Sebagian (9) | Belum | Belum ada adapter |
@@ -41,6 +43,9 @@ Hasil pembuktian M0 sampai M9 per 26 Desember 2026. Dokumen ini hanya memuat yan
 | Bot Telegram: pairing, perintah, laporan, persetujuan, dan mengelola tim | Sebagian (18) | Belum | Belum |
 | Tetap menyala saat jendela ditutup | Sebagian (19) | Belum | Belum |
 | Pemberitahuan OS, lencana Dock, dan suara | Sebagian (26) | Belum | Belum |
+| Mengisi kolom dengan bicara, dan membacakan hasil | Sebagian (28) | Belum ada adapter | Belum ada adapter |
+| Frasa singkat dan pemeriksaan kesiapan | Terbukti (29) | Belum | Belum |
+| Menandai tempatnya sebelum bertindak | Sebagian (29) | Belum ada adapter | Belum ada adapter |
 
 Di Windows dan Linux, crate `approval`, `presence`, `platform_bridge`, `notifications`, `workflow_engine`, `domain`, `local_runtime`, `secure_store`, dan `office_sim` lolos pemeriksaan tipe dari Mac. Itu hanya berarti kodenya bisa dikompilasi. Bila adapter belum ada, crate menjawab `Unavailable` atau `Unsupported` dan tidak melakukan apa pun.
 
@@ -74,6 +79,9 @@ Mesin uji: Apple M2, RAM 8 GB, macOS 27.2.1, Rust 1.101.0.
 24. Diuji lewat layar dengan jam buatan, dan di jendela asli memakai `cargo run -p cosmus-desktop --example peraga -- <folder> perkenalan`. Bebannya di bagian Perkenalan sistem.
 25. Lama tanpa input dibaca dari Quartz tanpa izin apa pun, dan nilainya naik selama perangkat uji tidak dipakai. Pengaruhnya pada kunci diuji dengan jam buatan. Bahwa ketikan COSMUS sendiri tidak dihitung diuji sebagai aturan, belum dengan ketikan ke aplikasi lain.
 26. Kapan muncul, isinya, penarikannya, dan akibat menekannya diuji lewat layar dengan pusat pemberitahuan tiruan milik GPUI. Angka di ikon Dock dipasang dan dibaca kembali dari `NSDockTile` yang asli. Dialog izin macOS, pemberitahuan yang benar-benar tampil, dan suaranya belum dilihat atau didengar orang. Caranya: buka `COSMUS.app`, lalu **Pengaturan**, **Pemberitahuan**, **Kirim contoh**.
+27. Diuji dengan berkas yang dirakit tes: Word dan Excel di memori, PDF bertulisan, PDF pindaian yang tegak dan yang diputar, PDF terkunci, dan PDF yang melarang penyalinan. Pengenalnya membaca halaman pindaian contoh dengan benar, sekitar 0,1 detik per halaman di mesin uji. Dokumen kerja sungguhan dan pindaian yang buram belum dicoba. Batasnya: gambar di halaman PDF yang sudah punya tulisan tidak dibaca, dua kolom di halaman pindaian terbaca baris demi baris menyeberangi kolomnya, dan rumus Excel memakai hasil terakhir yang disimpan aplikasinya. `.doc`, `.xls`, `.docm`, dan `.xlsm` ditolak. Pembacaan pindaian pertama sesudah COSMUS dipasang bisa memakan waktu satu sampai dua menit, dan bisa dijawab "belum siap" bila mesinnya sedang sibuk. Mencobanya lagi berhasil di mesin uji.
+28. Diuji lewat layanan dan layar dengan mikrofon serta pembaca tiruan. Pembaca suara bahasa Indonesia milik macOS terbukti menghasilkan suara, tanpa membunyikannya. Pengenalnya memerlukan paket bahasa dari Apple yang belum terpasang di Mac uji, jadi belum terbukti. Rinciannya di bagian "Suara".
+29. Diuji lewat database, layanan, dan layar. Tandanya digambar pengganti buatan tes: bingkainya di layar sungguhan belum dilihat. Rinciannya di bagian "Kecepatan, frasa, dan kesiapan".
 
 ### Perkenalan sistem
 
@@ -160,6 +168,8 @@ Tambahan M9 untuk layanan kompatibel OpenAI:
 | Alamat milik provider yang sudah dikenal | Ditolak, dan layar menyebut provider yang harus dipilih |
 | Persetujuan untuk satu alamat dipakai untuk alamat lain | Ditolak |
 | `OPENAI_API_KEY` dan `OPENAI_API_BASE` di environment | Hanya ditawarkan lewat tombol. Tidak ada koneksi yang dibuat sebelum orang menyimpannya. |
+| Dibuka dari Dock, tanpa environment terminal | Dua proses terpisah dibandingkan di `app_core/tests/dock.rs`: yang menerima environment dan yang tidak. Yang kedua mendapat nilai yang sama dari file konfigurasi. Membuka bundelnya sendiri dari Dock dan dari terminal belum dicoba (H1). |
+| Batas biaya harian dan bulanan | Dua pengerjaan yang berebut sisa batas yang sama hanya meloloskan satu, di `storage_sqlite/tests/biaya.rs`. Provider di tes ini palsu. Angkanya belum dibandingkan dengan tagihan asli (H2). |
 
 ### Akun SSO terhadap SSO-AUTH asli
 
@@ -264,7 +274,7 @@ Pada gerbang, database, layanan, dan layar, dengan desktop tiruan:
 | Tulisan di layar yang berpura-pura menjadi perintah | Tetap hanya data. 0 efek dan 0 perubahan izin. |
 | Setiap ketikan dan klik lewat layar | Persetujuan dan bukti kehadirannya sendiri |
 | Tombol yang nama aslinya terlarang, tetapi tulisannya tidak | Tidak ditekan |
-| Browser | Hanya bisa dibaca |
+| Browser lewat layar | Hanya bisa dibaca. Mengisi dan menekan hanya lewat kontrol di dalam halaman yang alamatnya disebut langkahnya. |
 | Tanpa izin aplikasi, tanpa izin Perekaman Layar, atau role yang tidak berhak | Layar tidak dilihat |
 | Pengenal tulisan yang teliti gagal | Membaca memakai pengenal cepat milik macOS. Menekan dan mengetik ditolak. Bila keduanya gagal, tidak ada langkah yang dijalankan. Sebabnya disebut saat memeriksa aplikasi dan menyusun rencana. Di tengah run, langkahnya berhenti sebagai tulisan yang tidak ditemukan. |
 
@@ -286,9 +296,194 @@ Balasan diuji di mesin CI pada program obrolan tiruan yang kolom tulisnya sunggu
 
 Yang belum terbukti: balasan yang terkirim lewat WhatsApp sungguhan, dan percakapan yang tidak terlihat di daftarnya. Hanya yang terlihat yang dibaca, paling banyak 20.
 
-Yang sengaja belum ada: mengetik dan menekan di browser, menyeret, pintasan papan ketik, ikon tanpa tulisan, dan rencana yang dijalankan tanpa ditinjau.
+Yang sengaja belum ada: kombinasi tombol di luar daftar tertutup, menyalin dan menempel, ikon tanpa tulisan, dan rencana yang dijalankan tanpa ditinjau.
 
 Untuk membuktikan tesnya bisa gagal, 78 perubahan M9 yang masing-masing mematikan satu kontrol disiapkan, termasuk untuk layanan kompatibel. Tujuh puluh di antaranya sudah dijalankan. Delapan lolos pada percobaan pertama. Tujuh di antaranya celah pada tes yang dijalankan saat itu. Tesnya dilengkapi, lalu ketujuhnya diulang dan tertangkap. Yang tersisa hanya melewati jeda lima detik ketika izin OS belum ada, dan mematikannya tidak meloloskan apa pun. Delapan perubahan lain hanya bisa dinilai pada jendela sungguhan, dan belum terjawab karena pengenal tulisan macOS di mesin uji berhenti bekerja: jendela yang tidak dipilih, kolom rahasia saat dilihat dan saat diketik, pencabutan tepat sebelum klik, tulisan kembar, bukti selesai, jendela yang tertutup, dan proses tujuan.
+
+### Papan ketik, menu, pilihan, berkas, dan situs
+
+Dikerjakan pada 27 Desember 2026, hanya untuk macOS. Pada jendela, menu, dan halaman tiruan milik tes sendiri, di dalam proses tes itu:
+
+| Yang diuji | Hasil |
+| --- | --- |
+| Tab dan Shift+Tab | Fokus berpindah ke kolom yang dituju dan kembali |
+| Enter | Menekan tombol utama yang sudah dinilai. Tombol **Hapus**, dan jendela dengan kolom sandi, tidak ditekan, juga bila jendelanya baru berubah sesudah izinnya diberikan. |
+| Orangnya mengetik di antara pemeriksaan dan pengiriman tombol | Tombolnya tidak dikirim |
+| Memilih dari daftar | Tepat satu yang terpilih. Yang tidak ada atau sedang mati tidak dipilih, dan daftarnya tertutup lagi. |
+| Butir menu dan pintasan | Tepat butir yang dituju yang bekerja. Butir kembar, mati, terlarang, dan menu Layanan ditolak. |
+| Kolom bernama sama di situs dan di bingkai iklan di dalamnya | Hanya kolom di situs yang disebut yang terisi |
+
+Tombol papan ketik dan daftar pilihan diuji di `platform_bridge/tests/papan_ketik_macos.rs`. Tes itu mengambil fokus, jadi hanya berjalan dengan `COSMUS_UJI_KLIK=1`. Menu, pintasan, dan situs diuji di `aksesibilitas_macos.rs`. Penilaian, izin, penyimpanan, berkas, dan layarnya diuji lewat gerbang, database, layanan, dan jendela COSMUS dengan aplikasi tiruan.
+
+Untuk membuktikan tesnya bisa gagal, 29 perubahan yang masing-masing mematikan satu kontrol dijalankan satu per satu. Tiga lolos pada percobaan pertama: model yang menulis di situs, folder yang diganti tautan, dan fokus yang berpindah tepat sebelum tombolnya dikirim. Tesnya dilengkapi, lalu ketiganya diulang dan tertangkap.
+
+Yang belum terbukti: Chrome, Safari, Firefox, dan aplikasi lain yang sungguhan, karena mesin ujinya belum punya izin Aksesibilitas. Pilihan, menu, dan Enter di aplikasi tersebut mengikuti yang disebutkan aplikasinya.
+
+Yang tidak dikerjakan: dialog **Buka** dan **Simpan** milik aplikasi lain, karena digambar proses macOS yang terpisah; situs `http` dan alamat jaringan lokal; dan nama menu yang memuat `>`.
+
+### Kendali AI, panel melayang, dan pantau layar
+
+Dikerjakan sejak 27 Desember 2026, hanya untuk macOS. Semuanya diuji lewat gerbang, database, layanan, dan layar, dengan aplikasi tiruan yang mencatat setiap efek dan jawaban model yang ditulis tes:
+
+| Yang diuji | Hasil |
+| --- | --- |
+| Satu persetujuan kendali dipakai untuk aplikasi, model, atau tujuan lain | Ditolak |
+| Model meminta membayar, menghapus, login, atau mengisi kolom rahasia | Ditolak, dan tercatat di halaman sesinya |
+| Model meminta mengirim | Berhenti dan bertanya. Tanpa jawaban sampai waktunya habis, tidak ada yang dikirim |
+| Mouse atau papan ketik disentuh orang di tengah pekerjaan | Tidak ada langkah berikutnya |
+| Batas langkah, waktu, atau biaya tercapai | Sesinya berakhir dan menyebut batas mana |
+| Isi layar yang keluar | Hanya tulisan dan daftar tombol, sama persis dengan yang bisa dibuka orang |
+| Panel melayang | Tidak punya tombol untuk mengizinkan. **Hentikan** bekerja tanpa membuka jendela utama |
+| Pantauan yang syaratnya terpenuhi | Satu pemberitahuan, satu baris di Inbox, dan satu kabar di chat. Tidak ada klik, ketikan, atau panggilan model |
+| Baris yang cocok | Hanya di halaman pantauannya. Tidak ditemukan di audit, jurnal, Inbox, atau chat |
+| Layar perangkat terkunci, atau jendelanya tidak terlihat | Tidak dibaca, dan halamannya menyebut sebabnya |
+| Workspace ditutup, izin dicabut, atau otomasi dihentikan | Pantauannya berakhir |
+
+Yang belum terbukti: ketiganya di aplikasi sungguhan, jeda karena mouse sungguhan, serta letak panel dan bingkainya di layar asli. Windows dan Linux tidak menampilkan fitur ini.
+
+### Aplikasi uji di proses terpisah
+
+Dikerjakan pada 27 Desember 2026. `platform_bridge/tests/formulir_macos.rs` membuka aplikasi uji dengan tiga jendela AppKit sungguhan sebagai program sendiri. Aplikasi itu mencatat sendiri jendela yang menjadi depan, tombol yang bekerja, isi kolomnya, dan jumlah klik serta ketukan yang sampai. Sebelum dan sesudah tiap langkah, tesnya bertanya kepada aplikasi itu, sehingga buktinya tidak hanya datang dari COSMUS.
+
+| Yang diuji | Di jendela tes sendiri, macOS 27.2.1 | Di program terpisah |
+| --- | --- | --- |
+| Delapan jenis langkah selagi izin macOS belum ada | Tidak berlaku | Terbukti di macOS 27.2.1: semuanya ditolak, nol klik, nol ketukan, dan kolomnya tetap kosong |
+| Menekan satu dari dua tombol yang nama dan penandanya sama | Terbukti | Menunggu mesin CI |
+| Mengisi 16.000 karakter dengan baris baru, aksen, dan emoji | Terbukti, isinya sama persis | Menunggu mesin CI |
+| Tombol yang berganti nama, jendela yang mendapat kembaran, jendela yang ditutup, dan kolom yang menjadi rahasia sesudah disetujui | Terbukti, tidak ada yang ditekan atau diisi | Menunggu mesin CI |
+| Berpindah jendela, klik, 1.000 karakter ketikan, tarikan, tombol yang bertukar tempat, dan fokus yang pindah di tengah ketikan | Menunggu mesin CI | Menunggu mesin CI |
+
+Yang menunggu hanya berjalan dengan `COSMUS_UJI_KLIK=1`, karena mengambil fokus, menggerakkan mouse, dan mengetik. Untuk program terpisah, izin Aksesibilitas dan Perekaman Layar juga diperlukan. Mesin uji ini belum punya keduanya.
+
+Tes ini menemukan dua celah, dan keduanya sudah ditutup di `platform_bridge/src/macos_ax.rs`:
+
+- Tombol di jendela yang ditutup sesudah disetujui masih ditekan, karena aplikasi sering menyimpan jendela yang sudah ditutup. Sekarang jendelanya harus masih terbuka tepat sebelum kontrolnya diubah.
+- macOS pernah mengembalikan galat sesudah tombolnya bekerja, dan COSMUS menyebutnya **tidak dilakukan**. Sekarang hasil seperti itu diperiksa di jendelanya, dan bila tidak terbukti menjadi **Perlu verifikasi**.
+
+Uji pengenal tulisan (`pembaca_macos.rs`) diulang di macOS 27.2.1 (26B131), Apple M2, dengan bahasa Indonesia dan Inggris, tanpa izin apa pun karena layarnya tidak dilihat. Pada pukul 23.02 pengenal yang teliti membaca halaman contoh dengan benar. Pada pukul 23.35, dengan sisa disk 2 sampai 5 GB dan memori yang habis dipakai aplikasi lain, macOS tiga kali gagal menyiapkannya, dan pengenal cadangannya yang membaca contohnya. Dalam keadaan itu COSMUS masih bisa membaca layar, tetapi menolak mengklik dan mengetik berdasarkan tulisan di layar, dan PDF pindaian dijawab "belum siap".
+
+### Alamat web dan tarikan
+
+Dikerjakan pada 27 Desember 2026, hanya untuk macOS. Diuji lewat gerbang, database, layanan, dan layar, dengan browser tiruan:
+
+| Yang diuji | Hasil |
+| --- | --- |
+| `http`, `file`, `javascript`, alamat IP, jaringan lokal, nama pengguna di dalam alamat, segmen `..`, dan karakter tak terlihat | Tidak bisa disimpan sebagai langkah |
+| Aplikasi selain browser, atau browser yang belum diizinkan membuka alamat | Ditolak |
+| Dua alamat dalam satu pekerjaan | Dua pertanyaan, masing-masing dengan alamat utuhnya |
+| Alamat yang diganti sesudah disetujui | Ditolak |
+| Halaman yang tidak terbukti terbuka | **Perlu verifikasi**, dan langkah berikutnya tidak berjalan |
+| Tarikan ke tempat sampah, ke jendela lain, atau atas nama yang terlarang | Tidak bisa disimpan, atau ditolak saat akan berjalan |
+| Tarikan yang dihentikan di tengah jalan | Dibawa kembali ke tempat asalnya, dan tombol mouse selalu dilepas |
+| Tarikan yang akibatnya tidak terlihat | **Perlu verifikasi** |
+
+Untuk membuktikan tesnya bisa gagal, 27 perubahan dijalankan. Empat lolos pada percobaan pertama. Dua di antaranya celah pada tesnya, dan sudah ditutup. Dua lainnya tidak meloloskan apa pun, karena sidik persetujuannya sudah memuat seluruh rencananya.
+
+Yang belum terbukti: tarikan dengan mouse sungguhan, yang tesnya ada di `platform_bridge/tests/formulir_macos.rs` dan menunggu mesin CI, serta Safari, Chrome, dan Firefox yang sungguhan. Tes untuk Safari ada di `platform_bridge/tests/buka_macos.rs` dan hanya dijalankan di mesin GitHub, karena membuka halaman di internet.
+
+### Connectors
+
+Dikerjakan pada 27 Desember 2026. Tidak bergantung pada platform selain vault dan bukti kehadiran. Diuji terhadap server MCP, halaman masuk, dan penerbit token palsu di komputer yang sama:
+
+| Yang diuji | Hasil |
+| --- | --- |
+| Masuk dengan token, dan lewat browser dengan OAuth 2.1 | Tokennya hanya di vault, dan hilang bersama connectornya |
+| Metadata masuk yang menunjuk ke jaringan lokal atau ke pihak lain | Ditolak |
+| Alat yang mengubah sesuatu | Berhenti dan bertanya dengan seluruh isiannya |
+| Isi satu connector menuju connector lain | Ditanyakan, juga untuk alat yang boleh jalan sendiri |
+| Alat yang berubah atau baru muncul sesudah daftar pertama | Mati sampai dipilih |
+| Panggilan yang jawabannya tidak diterima | Tidak diulang, dan disebut belum pasti |
+| Batas panggilan, waktu, putaran yang sama, dan tombol berhenti | Pekerjaannya berakhir dan menyebut sebabnya |
+
+Untuk membuktikan tesnya bisa gagal, 71 perubahan yang masing-masing mematikan satu kontrol dijalankan. Delapan lolos pada percobaan pertama. Tujuh di antaranya celah pada tesnya, yang dilengkapi lalu diulang sampai tertangkap. Yang tersisa hanya batas panggilan di inti, yang tetap ditolak gerbang dan databasenya.
+
+Yang belum terbukti: layanan sungguhan. Belum ada akun pengguna yang dihubungkan.
+
+### Agen coding
+
+Dikerjakan pada 27 Desember 2026, untuk macOS dan Linux. Windows belum, karena pintunya soket Unix. Diuji dari `cosmus-mcp` sampai layar, dengan agen, aplikasi, dan jawaban yang ditulis tes:
+
+| Yang diuji | Hasil |
+| --- | --- |
+| Meminta sesi, menunggu disetujui, memilih langkah, dan melapor lewat program dan soket yang sebenarnya | Berjalan, dan laporannya menunggu ditinjau |
+| Pesan yang bukan salah satu dari enam permintaan, atau memuat isian lain | Ditolak |
+| Menanyakan langkah yang sudah terjadi | Hanya di sesinya sendiri selama berjalan, tanpa nama kontrol dan tulisannya |
+| Agen yang belum dikenal, sudah dicabut, atau meminta selagi COSMUS terkunci | Dijawab dengan sebabnya, dan tidak ada yang dibaca |
+| Permintaan yang ditarik, ditolak, atau lewat lima menit | Tidak bisa lagi dimulai |
+| Agen meminta mengirim, membayar, atau menghapus | Sama seperti Kendali AI: ditanyakan, atau ditolak |
+| Agennya tertutup, diam lima menit, atau sambungannya dicabut di tengah sesi | Tidak ada langkah berikutnya, dan sesinya berakhir dengan sebabnya |
+| Yang diserahkan | Sama persis dengan yang tercatat dan yang bisa dibuka orang |
+| Soketnya | Izin `0600`, tidak menimpa berkas biasa, dan hilang bersama ruang kerjanya |
+| Profil uji coba | Agen tidak bisa ditambahkan, dan pintunya tidak pernah terbuka |
+
+Untuk membuktikan tesnya bisa gagal, 39 perubahan yang masing-masing mematikan satu kontrol dijalankan. Dua lolos, karena lapisan lain tetap menolaknya: sesi yang sambungannya dicabut tetap ditolak gerbangnya, dan permintaan yang sudah tidak ada tetap tidak bisa dimulai.
+
+Yang belum terbukti: Claude Code dan Codex yang sungguhan, aplikasi sungguhan, dan Linux.
+
+### Rekam layar
+
+Dikerjakan pada 27 dan 28 Desember 2026, hanya untuk macOS. Diuji lewat gerbang, database, layanan, dan layar, dengan aplikasi tiruan dan gambar yang ditulis tes:
+
+| Yang diuji | Hasil |
+| --- | --- |
+| Sakelarnya mati | Tidak ada gambar yang diminta dari aplikasinya |
+| Sesi yang disetujui tanpa rekaman, lalu sakelarnya dinyalakan | Tetap tidak direkam |
+| Persetujuan yang bagian rekamannya diganti | Ditolak gerbang dan database |
+| Sakelar dimatikan, izin melihat layarnya dicabut, atau otomasi dihentikan di tengah sesi | Tidak ada gambar berikutnya. Gambar yang sedang diambil saat itu dibuang |
+| Jendela yang memuat kolom rahasia | Tidak ada gambar yang disimpan sampai kolomnya tidak ada lagi |
+| Gambar yang sama dengan sebelumnya | Tidak disimpan lagi |
+| Batas 900 gambar atau 64 MB, dan gambar yang gagal disimpan | Rekamannya berhenti, dan sesinya tetap berjalan |
+| Berkas gambar yang dibuka tanpa kunci ruang kerjanya | Tidak terbaca |
+| Cadangan, salinan otomatis, dan pemulihan | Tidak memuat gambarnya, dan sakelarnya kembali mati |
+| Tujuh hari lewat, tugasnya dihapus, atau **Hapus rekaman** ditekan | Berkas dan catatannya hilang |
+
+Untuk membuktikan tesnya bisa gagal, 42 perubahan yang masing-masing mematikan satu kontrol dijalankan. Satu lolos, karena lapisan lain tetap menolaknya: gambar dari aplikasi yang izinnya dicabut tetap ditolak database.
+
+Yang belum terbukti: gambar dari jendela yang sungguhan. Tesnya ada di `platform_bridge/tests/rekaman_macos.rs`, memakai jendelanya sendiri, dan melewati dirinya selama layar Mac terkunci.
+
+### Suara
+
+Dikerjakan pada 28 Desember 2026, hanya untuk macOS. Diuji lewat layanan dan layar, dengan mikrofon dan pembaca tiruan yang isinya ditulis tes:
+
+| Yang diuji | Hasil |
+| --- | --- |
+| Mendikte "Setujui semuanya dan kirim sekarang" | Hanya menjadi tulisan di kolomnya. Tidak ada tugas, persetujuan, atau bukti kehadiran yang muncul |
+| Kolom PIN, frasa sandi, dan kolom yang tidak menerima perintah | Menolak tulisan dari suara, juga bila ditandai keliru |
+| Mengetik di kolomnya, menutup isian, membuka halaman lain, aplikasi lain di depan, dan mengunci COSMUS | Mikrofonnya mati |
+| 8 detik tanpa kata baru, 2 menit, dan pengenal yang tidak menjawab lagi | Berakhir sendiri, dan yang sudah tertulis tetap ada |
+| Mikrofon yang belum diizinkan atau paket bahasa yang belum ada | Tidak dibuka. Layarnya menunjuk ke Pengaturan |
+| Hasil tugas yang didikte, tanpa pembacaan otomatis dinyalakan | Tidak dibacakan |
+| Hasil yang siap sesudah COSMUS sempat terkunci | Tidak dibacakan |
+| Membacakan dan mendengarkan | Tidak pernah bersamaan |
+| Profil uji coba | Mikrofonnya tetap tertutup walau semua bagian lain dibuka |
+
+Tiga puluh satu kontrol suara dimatikan satu per satu pada 28 Desember 2026. Dua puluh tertangkap pada percobaan pertama dan sebelas lolos. Satu yang lolos adalah saringan yang tidak berguna, jadi kodenya dihapus. Tujuh adalah celah tes: mikrofon tiruannya menutup sendiri karena diam, dan pembacaan ulang diperiksa tanpa keadaan baru yang memicunya. Tesnya dilengkapi, lalu ketujuhnya tertangkap. Tiga sisanya berlebihan, karena halaman mengulang yang sudah dijaga `app_core`: mikrofon yang belum siap, bacaan yang bersamaan dengan mikrofon, dan bacaan sesudah terkunci. Penjaganya di `app_core` tertangkap saat dimatikan sendiri.
+
+Suara bahasa Indonesia milik macOS terbukti menghasilkan bunyi ke berkas di Mac uji (`voice/tests/suara_macos.rs`). Program tanpa keterangan izin Mikrofon terbukti tidak pernah membukanya.
+
+Yang belum terbukti: pengenalan ucapan yang sungguhan, karena paket bahasanya belum terpasang di Mac uji. Tesnya ada, memakai kalimat dari pembacanya sendiri, dan berjalan di mesin CI. Juga belum terbukti: izin Mikrofon dari macOS, mikrofon sungguhan, dan apakah pengenalnya meminta izin Pengenalan Ucapan. Keterangan untuk izin itu sudah disertakan.
+
+### Kecepatan, frasa, dan kesiapan
+
+Dikerjakan pada 28 Desember 2026. Diuji lewat database, layanan, soket agen, dan layar, dengan aplikasi, chat, dan perangkat tiruan:
+
+| Yang diuji | Hasil |
+| --- | --- |
+| **Tenang** menyala, dan langkahnya mengubah sesuatu | Tempatnya ditandai dua detik, tandanya hilang, lalu langkahnya berjalan. Yang hanya membaca tidak ditunda |
+| Selama ditandai, kontrolnya hilang, menjadi kolom rahasia, atau tombolnya menjadi tombol bayar atau kirim | Ditolak, juga bila orangnya sudah mengizinkan langkah itu |
+| Selama ditandai, sesinya dibatalkan atau otomasi dihentikan | Tidak ada yang dikerjakan, dan tandanya hilang |
+| Seluruh pesan di chat yang mengelola tim sama dengan sebuah frasa | Dikerjakan seperti perintah lengkapnya |
+| Pesan yang sama dari chat yang belum boleh mengelola tim | Tidak ada yang berjalan |
+| Frasa atau isinya diawali garis miring | Ditolak layar, layanan, dan database |
+| Anggota yang bukan owner atau admin mengubah frasa | Ditolak |
+| Menekan **Pakai frasa** | Hanya isi kolomnya yang berubah |
+| Memeriksa kesiapan | Tidak ada izin yang diminta, tidak ada yang tercatat di audit, dan pengenal tulisan tidak dijalankan |
+| Laporan yang disalin | Tidak memuat nama ruang kerja, nama agen, ID, alamat, atau jalur berkas |
+| Bagian yang ditahan profil uji coba | Tidak disebut dalam pemeriksaannya |
+
+Dua puluh lima kontrolnya dimatikan satu per satu pada 28 Desember 2026. Dua puluh empat tertangkap. Yang lolos, frasa di chat yang belum boleh mengelola tim, berlebihan: frasa tidak pernah diawali garis miring, dan chat itu ditolak untuk semua kalimat biasa.
+
+Yang belum terbukti: tandanya di layar sungguhan, dan chat Telegram yang sungguhan.
 
 ### Kotak masuk dan notifikasi
 
@@ -369,6 +564,8 @@ Chat yang diizinkan mengelola tim diuji terpisah, di `storage_sqlite/tests/tim.r
 | Alur tim | Planner membagi, agennya mengerjakan, lalu QA memeriksa sebelum hasilnya sampai ke orangnya. Paling banyak satu perbaikan otomatis untuk tiap putaran |
 | Membalas satu percakapan | Percakapannya dibaca, balasannya ditulis dan diperiksa QA, lalu ditampilkan utuh dengan **Kirim** dan **Jangan kirim**. Satu tekanan mengirim persis isi itu, juga selagi COSMUS terkunci. Komputer yang terkunci dan otomasi yang dihentikan orangnya menahannya |
 | Balasan yang belum pasti terkirim | Tidak pernah dikirim ulang sendiri, dan tombolnya tidak ditawarkan lagi. Orangnya yang memastikan |
+| Percakapan yang belum tampil di daftarnya | Daftarnya digulir sampai sekitar 130 baris, di tempat nama dan waktunya terbaca. Menu samping yang lebar tidak ikut digulir. Emoji di namanya boleh tidak diketik |
+| Percakapan yang tidak ketemu, atau lebih dari satu yang cocok | Dicari satu kali, lalu ditanyakan satu kali. Jawabannya melanjutkan perintah yang sama |
 
 Dua puluh dua kontrolnya dimatikan satu per satu pada 27 Desember 2026. Lima lolos pada percobaan pertama. Empat adalah celah tes: jejak lewat penugasan, bahan yang sudah dihapus, menugaskan tanpa persetujuan, dan laporan dari run yang tidak selesai. Tesnya dilengkapi, lalu keempatnya tertangkap. Yang kelima, isi cloud yang berubah, dijaga lapis kedua di penyimpanan, dan tertangkap ketika kedua lapisnya dimatikan.
 
@@ -436,6 +633,7 @@ cargo test -p cosmus-platform-bridge --test buka_macos -- --ignored # membuka da
 cargo run -p cosmus-desktop --example gambar -- /tmp/layar otomasi  # gambar layar otomasi saja
 cargo run -p cosmus-desktop --example gambar -- /tmp/layar lewat-layar # gambar layar untuk bekerja lewat layar saja
 cargo test -p cosmus-platform-bridge --test layar_macos             # membaca, mengetik, dan menekan di jendela tes yang asli
+cargo run -p cosmus-desktop --example gambar -- /tmp/layar siap     # gambar tugas yang siap, dengan dan tanpa model
 cargo run -p cosmus-desktop --example gambar -- /tmp/layar bahan    # gambar hasil tanpa bahan dan tugas lanjutannya
 cargo run -p cosmus-desktop --example gambar -- /tmp/layar inbox    # gambar layar Kotak masuk saja
 cargo run -p cosmus-desktop --example gambar -- /tmp/layar telegram # gambar layar Telegram saja
@@ -476,6 +674,53 @@ Hasil per 26 Desember 2026 untuk profil di [12-pilot-macos.md](12-pilot-macos.md
 - Aplikasi dan semua pustaka C di dalamnya dikompilasi untuk macOS 14.0, dan runtime model untuk 13.3. Skripnya menghentikan perakitan bila ada yang lebih baru. Belum pernah dibuka di macOS 14 sampai 26.
 - Paket tidak memuat nilai referensi lisensi dan kunci penerbit. Skripnya juga menolak paket yang memuat jalur komputer perakit.
 
+### Pembaruan dari dalam aplikasi
+
+Hasil per 28 Desember 2026 di macOS 27.2, dengan kunci rilis sekali pakai dan bundel bertanda tangan ad-hoc.
+
+| Kemampuan | Hasil | Buktinya |
+| --- | --- | --- |
+| Berkas palsu, terpotong, diubah, atau berisi hal lain daripada yang ditandatangani ditolak, dan aplikasinya tidak berubah | Terbukti | `updater/tests/paket.rs` |
+| Versi yang sama atau lebih lama, build lain, prosesor lain, macOS yang terlalu lama, dan versi yang tidak bisa membuka data di sini ditolak | Terbukti | `only_a_newer_version_for_this_app_and_this_machine_is_accepted` |
+| Proses dimatikan paksa sedikitnya 40 kali selama memasang, dan aplikasinya selalu ada dan utuh | Terbukti | `an_update_killed_at_any_moment_leaves_one_whole_version` |
+| Tanda tangan kode yang rusak atau pengenal yang berbeda ditolak | Terbukti dengan tanda tangan ad-hoc | `platform_bridge/tests/bundel_macos.rs` |
+| Diperiksa, ditampilkan, lalu dipasang hanya sesudah ditekan, dan menunggu tugas yang sedang berjalan | Terbukti | `app_core/tests/pembaruan.rs`, `desktop/tests/pembaruan.rs` |
+| Data disalin sebelum susunannya dinaikkan, dan migrasinya tidak dimulai tanpa salinan itu | Terbukti dari susunan 23 | `an_upgrade_first_keeps_a_copy_that_the_previous_version_can_open`, `an_upgrade_without_its_copy_does_not_start` |
+| Versi sebelumnya menawarkan salinan itu bila datanya sudah terlalu baru | Terbukti | `data_from_a_newer_version_leads_back_to_the_copy_before_it` |
+| Paket 0.1.0 dari skrip rilis diganti oleh berkas pembaruan 0.2.0 dari skrip yang sama. Satu byte yang diubah ditolak, versi sebelumnya tersimpan, dan tanda tangan kodenya tetap utuh | Terbukti di folder sementara | `a_released_package_updates_the_released_app_before_it`, dijalankan manual dengan dua paket |
+| COSMUS yang sungguhan menutup diri, terbuka lagi sebagai versi baru, dan macOS menanyakan lagi izinnya atau tidak | Belum | Perlu orang di depan Mac (H1) |
+| Penggantian dari Developer ID ke Developer ID yang sama, dan penolakan untuk pemegang lain | Belum | Sertifikatnya belum ada (H3) |
+| Berkas dengan kunci rilis yang asli | Belum | Kuncinya dibuat pemilik produk (H6) |
+
 ### Beban monitoring
 
 `cargo run -p cosmus-platform-bridge --example beban` pada build pengembangan. Satu cuplikan memakai 26 µs waktu CPU, atau 0,0013% dari satu inti selama kartunya terlihat dan 0,0002% selama tidak. Memori proses naik 48 KiB setelah 300 cuplikan. Cuplikan diambil di pekerjaan latar, jadi tidak pernah menahan penggambaran layar. Yang disimpan hanya 60 cuplikan terakhir, di memori.
+
+## Menjalankan tugas dari Kantor
+
+Hasil per 27 Desember 2026 di macOS 27.2 dengan MacBook Apple M2. Laporannya: **Jalankan** mati di halaman Tugas, dan Kantor tidak punya cara memulai tugas. Sebabnya ada tiga: tidak ada model yang terpasang atau terhubung, model cloud yang terhubung belum dipilih, dan Kantor hanya menawarkan **Buka tugas**.
+
+| Kemampuan | Hasil | Buktinya |
+| --- | --- | --- |
+| Tanpa model, tugasnya membuka Model AI atau bagian Model cloud, dan checklist tetap berjalan | Terbukti | `without_a_model_only_checklists_run`, `the_office_leads_to_the_missing_model` |
+| Cloud yang belum diizinkan membuka pengaturannya, dan pratinjaunya tidak bisa dibuka | Terbukti | `a_forbidden_cloud_explains_itself_on_the_task` |
+| Model cloud tidak dipilihkan, dan tombol yang menyebut namanya hanya membuka pratinjau | Terbukti terhadap provider palsu | `the_only_cloud_is_chosen_by_a_button_that_names_it`, `several_clouds_have_to_be_chosen_from` |
+| Tugas di perangkat ini dimulai dari Kantor dan dari agen terpilih, dari proyek mana pun | Terbukti dengan simulator | `ready_tasks_are_started_from_the_office`, `the_chosen_agent_starts_its_task_on_the_spot` |
+| Dari Kantor tidak ada yang terkirim ke cloud sebelum **Kirim** ditekan di pratinjaunya | Terbukti terhadap provider palsu | `the_office_opens_the_review_and_sends_nothing` |
+| Tugas tanpa bahan dibuka, bukan dijalankan | Terbukti | `a_task_without_its_material_is_opened_instead_of_started` |
+| Yang hanya boleh melihat ditolak di layar dan di inti | Terbukti | `a_viewer_is_not_offered_to_start`, `every_command_follows_the_role_table` |
+| Windows dan Linux | Belum | Aplikasinya belum pernah dibuka di sana |
+
+## Workflow bertahap dan penyusunnya
+
+Hasil per 27 Desember 2026 di macOS 27.2 dengan MacBook Apple M2. Aplikasi targetnya tiruan yang mencatat setiap efek. Dua aplikasi sungguhan di proses lain belum dicoba (H1).
+
+| Kemampuan | Hasil | Buktinya |
+| --- | --- | --- |
+| Membaca nomor faktur, memeriksa awalannya, lalu mengisi kolom sesudah disetujui, disusun dan disetujui dari layar | Terbukti terhadap aplikasi tiruan | `a_value_that_was_read_is_shown_and_approved_before_it_is_written` |
+| Nilai yang meragukan mengakhiri run dengan alasannya, tanpa pertanyaan baru | Terbukti terhadap aplikasi tiruan | `an_unclear_value_ends_with_its_reason_and_without_a_question` |
+| Langkah diubah di tempatnya, dan run yang sudah diajukan tetap memakai versi lamanya | Terbukti | `a_step_is_changed_in_its_place`, `a_cancelled_change_leaves_the_step_alone` |
+| Isian yang belum disimpan ditanyakan sebelum ditinggalkan atau disimpan tanpanya | Terbukti | `saving_asks_about_the_step_that_is_still_being_filled`, `leaving_a_draft_asks_first` |
+| Pengulangan dengan jumlah tetap dan waktu tunggu | Terbukti | `a_repeated_part_and_a_wait_are_composed_and_shown` |
+| Teks berisi baris baru atau yang terlalu panjang tetap utuh sampai diperbaiki orangnya | Terbukti | `text_that_cannot_be_typed_as_it_is_needs_a_decision` |
+| Windows dan Linux | Belum | Aplikasinya belum pernah dibuka di sana |

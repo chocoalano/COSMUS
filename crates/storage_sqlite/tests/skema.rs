@@ -5,11 +5,16 @@
 
 mod common;
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, fs, path::Path};
 
 use common::{MemoryVault, REGISTRY_MIGRATIONS, registry_as_of};
+use cosmus_domain::inbox::{Category, SourceKey};
 use cosmus_domain::work::Provider;
-use cosmus_storage_sqlite::{Binding, Registry, Workspace};
+use cosmus_notifications::Policy;
+use cosmus_secure_store::stored_key;
+use cosmus_storage_sqlite::{
+    Actor, Binding, CopyKind, LocalCopy, Registry, StagedBackup, Workspace, local_copies, schemas,
+};
 use rusqlite::Connection;
 
 /// Kolom `automation_targets` yang sudah ada sejak migrasi kedua, supaya bahan yang sama berlaku untuk versi lama.
@@ -136,10 +141,30 @@ UPDATE notification_rules SET enabled=1, approved_by='own' WHERE id='rl';
 INSERT INTO notification_rule_matches VALUES ('nt','rl',1,NULL,1,'proposed','{}','v-ok');
 ";
 
+/// Sesi kendali yang belum berjalan. Hanya untuk skema terbaru, karena versi lama tidak mengenalnya.
+const CONTROLLED: &str = "
+INSERT INTO tasks (id, project_id, agent_id, title, instructions, execution_kind, status, reward_xp, version, created_at_ms,
+  updated_at_ms, template_key) VALUES ('tk-kk','p','ag2','T','','model','queued',10,1,1,1,'general');
+INSERT INTO task_runs VALUES
+  ('r-kk','tk-kk','p','ag2','own','ready','queued','gguf','mp-gguf',1,'m',100,100,20,NULL,'{}','k',1,NULL,NULL,NULL,NULL);
+INSERT INTO presence_proofs VALUES ('pp-kk','own','s1','os_local_auth','automation_run','r-kk',1000000,1300000);
+INSERT INTO control_sessions VALUES ('r-kk','tg','{}',@e,'pp-kk',3,1000100,0,NULL);
+";
+
 const EGRESS: &str =
     "INSERT INTO egress_approvals VALUES ('eg','r-cloud','own','s1',@1,1000000,2800000,NULL,'pp-eg');";
-const SEND_CLOUD: &str =
-    "UPDATE model_calls SET status='dispatched', dispatched_at_ms=1000500 WHERE id='c-cloud';";
+/// Cadangan biayanya ditulis di transaksi yang sama dengan pengirimannya.
+const COST: &str = "INSERT INTO call_costs VALUES ('c-cloud',1000000,2000000,1300,NULL,1000500);";
+const SEND_CLOUD: &str = "INSERT INTO call_costs VALUES ('c-cloud',1000000,2000000,1300,NULL,1000500);
+  UPDATE model_calls SET status='dispatched', dispatched_at_ms=1000500 WHERE id='c-cloud';";
+const PRICE: &str = "INSERT INTO presence_proofs VALUES
+  ('pp-harga','own','s1','os_local_auth','enable_cloud','mp-cloud',1000000,1300000),
+  ('pp-harga2','own','s1','os_local_auth','enable_cloud','mp-cloud',1000000,1300000);
+  INSERT INTO model_prices VALUES ('mp-cloud',1000000,2000000,'pp-harga',1000100);";
+const COST_LIMITS: &str = "INSERT INTO presence_proofs VALUES
+  ('pp-batas','own','s1','os_local_auth','enable_cloud','cost_limits',1000000,1300000),
+  ('pp-batas2','own','s1','os_local_auth','enable_cloud','cost_limits',1000000,1300000);
+  INSERT INTO cost_limits VALUES (1,5000000,50000000,'pp-batas',1000100);";
 const ASK_PLAN: &str = "INSERT INTO approval_requests VALUES
   ('ap-plan','wr',NULL,'plan','external_send',@5,@5,'pending',0,'s1',3,1000000,1300000,NULL);";
 const ASK_WRITE: &str = "INSERT INTO approval_requests VALUES
@@ -238,6 +263,94 @@ const ENDED: &str = "UPDATE workflow_runs SET status='blocked', finished_at_ms=9
 const REST: &str = "INSERT INTO workflow_runs VALUES
   ('wr2','v-ok','own','desktop',NULL,'pending_approval','{}',@5,1,3,1,1,NULL,NULL,NULL,'wr',0,NULL,NULL,NULL)";
 
+/// Run yang masih antre, supaya sebuah sesi kendali bisa diikatkan padanya.
+const CONTROL_RUN: &str = "INSERT INTO tasks (id, project_id, agent_id, title, instructions, execution_kind, status, reward_xp,
+    version, created_at_ms, updated_at_ms, template_key) VALUES ('tk-k','p','ag','T','','model','queued',10,1,1,1,'general');
+  INSERT INTO task_runs VALUES
+    ('r-k','tk-k','p','ag','own','ready','queued','gguf','mp-gguf',1,'m',100,100,20,NULL,'{}','k',1,NULL,NULL,NULL,NULL);
+  INSERT INTO presence_proofs VALUES
+    ('pp-k','own','s1','os_local_auth','automation_run','r-k',1000000,1300000),
+    ('pp-k-op','op','s1','os_local_auth','automation_run','r-k',1000000,1300000),
+    ('pp-k-kirim','own','s1','os_local_auth','external_send','r-k',1000000,1300000),
+    ('pp-ks','own','s1','os_local_auth','external_send','ks',1000000,1300000),
+    ('pp-ks-op','op','s1','os_local_auth','external_send','ks',1000000,1300000),
+    ('pp-ks-run','own','s1','os_local_auth','automation_run','ks',1000000,1300000);";
+const CONTROL: &str =
+    "INSERT INTO control_sessions VALUES ('r-k','tg','{\"goal\":\"x\"}',@e,'pp-k',3,1000100,0,NULL);";
+const RECORDED: &str =
+    "INSERT INTO control_sessions VALUES ('r-k','tg','{\"is_recorded\":true}',@e,'pp-k',3,1000100,0,NULL);";
+const PICTURE: &str =
+    "INSERT INTO recording_frames VALUES ('33333333-3333-7333-8333-333333333333','r-k',1,100,1000300);";
+const CONTROL_RUNS: &str = "UPDATE task_runs SET status='running', started_at_ms=1000200 WHERE id='r-k';";
+const CONTROL_CALL: &str = "INSERT INTO model_calls VALUES ('c-k','r-k',1,'llama_cpp','s',NULL,'m','prepared','pending',1,NULL,NULL);";
+const CONTROL_ROUND: &str = "INSERT INTO control_rounds VALUES ('c-k','r-k',@1,'isi jendela',1000300);";
+const CONTROL_STEP: &str =
+    "INSERT INTO control_steps (id, run_id, ordinal, action_key, step_json, step_digest, status,
+    created_at_ms) VALUES ('ks','r-k',1,'ui.invoke','{\"a\":1}',@2,'ready',1000400);";
+const CONTROL_ASKS: &str =
+    "INSERT INTO control_steps (id, run_id, ordinal, action_key, step_json, step_digest, status,
+    created_at_ms) VALUES ('ks','r-k',1,'ui.invoke','{\"a\":1}',@2,'waiting',1000400);";
+
+/// Dua sambungan agen coding, dan sesi yang langkahnya dipilih salah satunya.
+const GUESTS: &str = "INSERT INTO guests VALUES ('11111111-1111-7111-8111-111111111111','Claude Code','own',1,NULL,NULL), ('22222222-2222-7222-8222-222222222222','Codex','own',1,NULL,NULL);";
+const GUEST_RUN: &str = "INSERT INTO tasks (id, project_id, agent_id, title, instructions, execution_kind, status, reward_xp,
+    version, created_at_ms, updated_at_ms, template_key) VALUES ('tk-g','p','ag','T','','model','queued',10,1,1,1,'general');
+  INSERT INTO task_runs VALUES
+    ('r-g','tk-g','p','ag','own','ready','queued','rules',NULL,NULL,NULL,NULL,NULL,0,NULL,'{}','k',1,NULL,NULL,NULL,NULL);
+  INSERT INTO presence_proofs VALUES
+    ('pp-g','own','s1','os_local_auth','automation_run','r-g',1000000,1300000);";
+const GUEST: &str = "INSERT INTO control_sessions VALUES ('r-g','tg','{\"guest\":\"11111111-1111-7111-8111-111111111111\"}',@e,'pp-g',3,1000100,0,'11111111-1111-7111-8111-111111111111');";
+const GUEST_RUNS: &str = "UPDATE task_runs SET status='running', started_at_ms=1000200 WHERE id='r-g';";
+const GUEST_STEP: &str =
+    "INSERT INTO control_steps (id, run_id, ordinal, action_key, step_json, step_digest, status,
+    created_at_ms) VALUES ('ks-g','r-g',1,'ui.read','{\"a\":1}',@2,'ready',1000400);";
+const GUEST_LEAVES: &str =
+    "UPDATE guests SET removed_at_ms=1000300 WHERE id='11111111-1111-7111-8111-111111111111';";
+const HANDED: &str = "INSERT INTO guest_handoffs VALUES ('gh','r-g',@1,'isi jendela',1000300);";
+
+const WATCH_PROOFS: &str = "INSERT INTO presence_proofs VALUES
+  ('pp-pt','own','s1','os_local_auth','automation_run','pt',1000000,1300000),
+  ('pp-pt-op','op','s1','os_local_auth','automation_run','pt',1000000,1300000),
+  ('pp-pt-kirim','own','s1','os_local_auth','external_send','pt',1000000,1300000);";
+const WATCH: &str = "INSERT INTO vigils VALUES ('pt','tg','own','{\"action\":{\"key\":\"screen.read\"}}',@e,'pp-pt',3,'watching',
+  NULL,0,NULL,1000100,4600100,NULL,NULL);";
+const WATCH_LOOKED: &str = "UPDATE vigils SET looks=1, looked_at_ms=1000200 WHERE id='pt';";
+const WATCH_MET: &str =
+    "UPDATE vigils SET status='met', seen_text='baris', ended_at_ms=1000300 WHERE id='pt';";
+
+/// Dua connector yang alatnya sudah dibaca. Alat `cari` boleh jalan sendiri.
+const SERVICE_PROOFS: &str = "INSERT INTO presence_proofs VALUES
+  ('pp-k1','own','s1','os_local_auth','grant_target','k1',1000000,1300000),
+  ('pp-k1-lagi','own','s1','os_local_auth','grant_target','k1',1000000,1300000),
+  ('pp-k1-op','op','s1','os_local_auth','grant_target','k1',1000000,1300000),
+  ('pp-k1-run','own','s1','os_local_auth','automation_run','k1',1000000,1300000),
+  ('pp-k2','own','s1','os_local_auth','grant_target','k2',1000000,1300000);";
+const SERVICES: &str =
+    "INSERT INTO connectors (id, name, address, sign_in, secret_ref, proof_id, created_at_ms, updated_at_ms)
+  VALUES ('k1','Catatan','https://mcp.a.example/mcp','browser','connector/1','pp-k1',1000100,1000100),
+    ('k2','Surat','https://mcp.b.example/mcp','token','connector/2','pp-k2',1000100,1000100);";
+const SERVICE_TOOLS: &str = "INSERT INTO connector_tools (connector_id, name, ordinal, tool_json, tool_digest, choice,
+    chosen_digest) VALUES ('k1','cari',1,'{\"claims_to_read\":true}',@3,'ask',@3),
+    ('k1','buat',2,'{\"claims_to_read\":false}',@4,'ask',@4),('k2','surat',1,'{\"claims_to_read\":true}',@5,'ask',@5);
+  UPDATE connectors SET tools_at_ms=1000150;
+  UPDATE connector_tools SET choice='runs', proof_id='pp-k1-lagi', chosen_at_ms=1000160 WHERE name='cari';";
+const MISSION: &str = "INSERT INTO connector_missions VALUES
+  ('r-k','{\"doors\":[{\"id\":\"k1\",\"version\":1},{\"id\":\"k2\",\"version\":1}],\"calls\":2}',@e,'pp-k',3,1000100,0);";
+const MISSION_ROUND: &str = "INSERT INTO connector_rounds VALUES ('c-k','r-k',@1,'isi putaran',1000300);";
+const CALL_READY: &str =
+    "INSERT INTO connector_calls (id, run_id, ordinal, connector_id, tool, arguments_json, call_digest,
+  same_digest, status, created_at_ms) VALUES ('ks','r-k',1,'k1','cari','{\"q\":1}',@2,@6,'ready',1000400);";
+const CALL_ASKS: &str =
+    "INSERT INTO connector_calls (id, run_id, ordinal, connector_id, tool, arguments_json, call_digest,
+  same_digest, status, created_at_ms) VALUES ('ks','r-k',1,'k1','buat','{\"q\":1}',@2,@6,'waiting',1000400);";
+/// Panggilan pertama ke connector lain, dengan akhir yang diganti `@s`.
+const CALL_BEFORE: &str = "INSERT INTO connector_calls (id, run_id, ordinal, connector_id, tool, arguments_json, call_digest,
+    same_digest, status, created_at_ms) VALUES ('k0','r-k',2,'k2','surat','{\"q\":1}',@7,@6,'waiting',1000400);
+  INSERT INTO presence_proofs VALUES ('pp-k0','own','s1','os_local_auth','external_send','k0',1000000,1300000);
+  UPDATE connector_calls SET status='allowed', answer_proof_id='pp-k0', answered_at_ms=1000410 WHERE id='k0';
+  UPDATE connector_calls SET status='sending', started_at_ms=1000420 WHERE id='k0';";
+
+const LEARNED: &str = "INSERT INTO documents VALUES ('d-p','p','Hasil','markdown',1,NULL);";
 const TASK_GONE: &str = "UPDATE tasks SET status='archived' WHERE id='tk-good';
   UPDATE tasks SET deleted_at_ms=1 WHERE id='tk-good';";
 const PROJECT_GONE: &str = "UPDATE projects SET status='archived', deleted_at_ms=1 WHERE id='p';";
@@ -773,8 +886,28 @@ const WORKSPACE_ATTACKS: &[Attack] = &[
     attack("model_calls_cloud_needs_approval", "kirim ke cloud tanpa persetujuan", &[], SEND_CLOUD),
     attack("model_calls_cloud_needs_approval", "kirim setelah persetujuan dicabut",
         &[EGRESS, "UPDATE egress_approvals SET revoked_at_ms=1000400"], SEND_CLOUD),
-    attack("model_calls_cloud_needs_approval", "kirim setelah persetujuan kedaluwarsa", &[EGRESS],
+    attack("model_calls_cloud_needs_approval", "kirim setelah persetujuan kedaluwarsa", &[EGRESS, COST],
         "UPDATE model_calls SET status='dispatched', dispatched_at_ms=2800001 WHERE id='c-cloud'"),
+    attack("model_calls_cloud_needs_cost", "kirim ke cloud tanpa cadangan biaya", &[EGRESS],
+        "UPDATE model_calls SET status='dispatched', dispatched_at_ms=1000500 WHERE id='c-cloud'"),
+    attack("model_prices_need_presence", "harga dengan bukti untuk koneksi lain", &[COST_LIMITS],
+        "INSERT INTO model_prices VALUES ('mp-cloud',0,0,'pp-batas2',1000100)"),
+    attack("model_prices_change_with_presence", "harga menjadi nol dengan bukti yang sudah dipakai", &[PRICE],
+        "UPDATE model_prices SET input_micros=0, output_micros=0"),
+    attack("model_prices_change_with_presence", "harga diganti dengan bukti yang kedaluwarsa", &[PRICE],
+        "UPDATE model_prices SET input_micros=0, proof_id='pp-harga2', set_at_ms=1300000"),
+    attack("cost_limits_need_presence", "batas dengan bukti untuk hal lain", &[PRICE],
+        "INSERT INTO cost_limits VALUES (1,NULL,NULL,'pp-harga2',1000100)"),
+    attack("cost_limits_change_with_presence", "batas dilepas tanpa bukti baru", &[COST_LIMITS],
+        "UPDATE cost_limits SET daily_micros=NULL, monthly_micros=NULL"),
+    attack("cost_limits_change_with_presence", "batas dinaikkan dengan bukti yang kedaluwarsa", &[COST_LIMITS],
+        "UPDATE cost_limits SET daily_micros=9000000, proof_id='pp-batas2', set_at_ms=1300000"),
+    attack("cost_limits_stay", "hapus batas biaya", &[COST_LIMITS], "DELETE FROM cost_limits"),
+    attack("call_costs_settle_once", "kecilkan cadangan biaya", &[EGRESS, SEND_CLOUD],
+        "UPDATE call_costs SET reserved_micros=0"),
+    attack("call_costs_settle_once", "biaya nol tanpa laporan pemakaian", &[EGRESS, SEND_CLOUD],
+        "UPDATE call_costs SET actual_micros=0"),
+    attack("call_costs_stay", "hapus catatan biaya", &[EGRESS, SEND_CLOUD], "DELETE FROM call_costs"),
     attack("model_calls_cloud_is_current", "kirim setelah pemintanya kehilangan peran", &[EGRESS,
         "INSERT INTO workspace_members VALUES ('own2','iss','s-own2','Pemilik 2','owner',1,1)",
         "UPDATE workspace_members SET role='viewer' WHERE principal_id='own'"], SEND_CLOUD),
@@ -906,6 +1039,391 @@ const WORKSPACE_ATTACKS: &[Attack] = &[
     attack("plan_offers_immutable", "hapus daftarnya tetapi ganti aplikasinya", &[ENABLE],
         "UPDATE plan_offers SET offer_json='{}', material='-', target_id='x' WHERE task_id='tk-done'"),
     attack("plan_offers_stay", "hapus daftar yang dilihat model", &[], "DELETE FROM plan_offers"),
+    attack("learned_documents_need_approval", "pengetahuan dari hasil yang dikembalikan", &[LEARNED],
+        "INSERT INTO learned_documents VALUES ('d-p','tk-done')"),
+    attack("learned_documents_need_approval", "pengetahuan untuk proyek lain", &[],
+        "INSERT INTO learned_documents VALUES ('d','tk-good')"),
+    attack("learned_documents_final", "alihkan asalnya ke dokumen lain",
+        &[LEARNED, "INSERT INTO learned_documents VALUES ('d-p','tk-good')"],
+        "UPDATE learned_documents SET document_id='d'"),
+    attack("learned_documents_stay", "lepaskan dokumen dari tugas asalnya",
+        &[LEARNED, "INSERT INTO learned_documents VALUES ('d-p','tk-good')"], "DELETE FROM learned_documents"),
+    attack("control_sessions_need_presence", "sesi kendali dengan bukti untuk hal lain", &[CONTROL_RUN],
+        "INSERT INTO control_sessions VALUES ('r-k','tg','{}',@e,'pp-k-kirim',3,1000100,0,NULL)"),
+    attack("control_sessions_need_presence", "sesi kendali dengan bukti untuk run lain", &[CONTROL_RUN],
+        "INSERT INTO control_sessions VALUES ('r-k','tg','{}',@e,'pp-run',3,1000100,0,NULL)"),
+    attack("control_sessions_need_presence", "sesi kendali dengan bukti orang lain", &[CONTROL_RUN],
+        "INSERT INTO control_sessions VALUES ('r-k','tg','{}',@e,'pp-k-op',3,1000100,0,NULL)"),
+    attack("control_sessions_need_presence", "sesi kendali dari operator",
+        &[CONTROL_RUN, "INSERT INTO task_runs VALUES
+             ('r-op','tk-done','p','ag','op','ready','queued','gguf','mp-gguf',1,'m',100,100,20,NULL,'{}','k2',1,NULL,NULL,NULL,NULL);
+           INSERT INTO presence_proofs VALUES
+             ('pp-op','op','s1','os_local_auth','automation_run','r-op',1000000,1300000)"],
+        "INSERT INTO control_sessions VALUES ('r-op','tg','{}',@e,'pp-op',3,1000100,0,NULL)"),
+    attack("control_sessions_need_presence", "sesi kendali sesudah buktinya kedaluwarsa", &[CONTROL_RUN],
+        "INSERT INTO control_sessions VALUES ('r-k','tg','{}',@e,'pp-k',3,1300000,0,NULL)"),
+    attack("control_sessions_need_presence", "sesi kendali untuk run yang sudah berjalan",
+        &[CONTROL_RUN, CONTROL_RUNS],
+        "INSERT INTO control_sessions VALUES ('r-k','tg','{}',@e,'pp-k',3,1000300,0,NULL)"),
+    attack("control_sessions_need_presence", "sesi cloud yang pengirimannya disetujui untuk hal lain",
+        &["INSERT INTO tasks (id, project_id, agent_id, title, instructions, execution_kind, status, reward_xp, version,
+             created_at_ms, updated_at_ms, template_key) VALUES ('tk-kc','p','ag','T','','model','queued',10,1,1,1,'general');
+           INSERT INTO task_runs VALUES ('r-kc','tk-kc','p','ag','own','ready','queued','cloud','mp-cloud',1,'m',100,100,20,@1,
+             '{}','k',1,NULL,NULL,NULL,NULL);
+           INSERT INTO presence_proofs VALUES
+             ('pp-kc','own','s1','os_local_auth','automation_run','r-kc',1000000,1300000)"],
+        "INSERT INTO control_sessions VALUES ('r-kc','tg','{}',@e,'pp-kc',3,1000100,0,NULL)"),
+    attack("control_sessions_immutable", "ganti tujuannya sesudah disetujui", &[CONTROL_RUN, CONTROL],
+        "UPDATE control_sessions SET mandate_json='{\"goal\":\"lain\"}'"),
+    attack("control_sessions_immutable", "perpanjang umur sesinya", &[CONTROL_RUN, CONTROL],
+        "UPDATE control_sessions SET approved_at_ms=1200000"),
+    attack("control_sessions_immutable", "kosongkan persetujuannya selagi tugasnya ada", &[CONTROL_RUN, CONTROL],
+        "UPDATE control_sessions SET mandate_json='{}'"),
+    attack("control_sessions_stay", "hapus catatan sesi kendali", &[CONTROL_RUN, CONTROL],
+        "DELETE FROM control_sessions"),
+    attack("control_rounds_own_call", "catat isi untuk panggilan run lain", &[CONTROL_RUN, CONTROL, CONTROL_RUNS],
+        "INSERT INTO control_rounds VALUES ('c-gguf','r-k',@1,'isi',1000300)"),
+    attack("control_rounds_own_call", "kirim tanpa menyimpan isinya",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS, CONTROL_CALL],
+        "INSERT INTO control_rounds VALUES ('c-k','r-k',@1,NULL,1000300)"),
+    attack("control_rounds_only_blank", "ganti catatan isi yang dikirim",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS, CONTROL_CALL, CONTROL_ROUND],
+        "UPDATE control_rounds SET sent_text='tidak ada apa-apa'"),
+    attack("control_rounds_only_blank", "ganti digest isi yang dikirim",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS, CONTROL_CALL, CONTROL_ROUND],
+        "UPDATE control_rounds SET sent_text=NULL, sent_digest=@9"),
+    attack("control_rounds_stay", "hapus catatan isi yang dikirim",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS, CONTROL_CALL, CONTROL_ROUND], "DELETE FROM control_rounds"),
+    attack("model_calls_control_is_shown", "kirim isi jendela tanpa catatannya",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS, CONTROL_CALL],
+        "UPDATE model_calls SET status='dispatched', dispatched_at_ms=1000300 WHERE id='c-k'"),
+    attack("control_steps_start_fresh", "langkah yang langsung diizinkan", &[CONTROL_RUN, CONTROL, CONTROL_RUNS],
+        "INSERT INTO control_steps (id, run_id, ordinal, action_key, step_json, step_digest, status, created_at_ms)
+         VALUES ('ks','r-k',1,'ui.invoke','{}',@2,'allowed',1000400)"),
+    attack("control_steps_start_fresh", "balasan yang tidak ditanyakan", &[CONTROL_RUN, CONTROL, CONTROL_RUNS],
+        "INSERT INTO control_steps (id, run_id, ordinal, action_key, step_json, step_digest, status, created_at_ms)
+         VALUES ('ks','r-k',1,'screen.reply','{}',@2,'ready',1000400)"),
+    attack("control_steps_start_fresh", "langkah untuk sesi yang belum berjalan", &[CONTROL_RUN, CONTROL],
+        CONTROL_STEP),
+    attack("control_steps_follow_the_path", "langkah selesai tanpa pernah dijalankan",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS, CONTROL_STEP], "UPDATE control_steps SET status='done'"),
+    attack("control_steps_follow_the_path", "langkah berjalan sebelum dijawab",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS, CONTROL_ASKS],
+        "UPDATE control_steps SET status='dispatching', started_at_ms=1000500"),
+    attack("control_steps_need_an_answer", "izin tanpa bukti kehadiran",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS, CONTROL_ASKS],
+        "UPDATE control_steps SET status='allowed', answered_at_ms=1000500"),
+    attack("control_steps_need_an_answer", "izin dengan bukti milik sesinya",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS, CONTROL_ASKS],
+        "UPDATE control_steps SET status='allowed', answer_proof_id='pp-k', answered_at_ms=1000500"),
+    attack("control_steps_need_an_answer", "izin dengan bukti untuk keperluan lain",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS, CONTROL_ASKS],
+        "UPDATE control_steps SET status='allowed', answer_proof_id='pp-ks-run', answered_at_ms=1000500"),
+    attack("control_steps_need_an_answer", "izin dari orang lain",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS, CONTROL_ASKS],
+        "UPDATE control_steps SET status='allowed', answer_proof_id='pp-ks-op', answered_at_ms=1000500"),
+    attack("control_steps_need_an_answer", "izin sesudah buktinya kedaluwarsa",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS, CONTROL_ASKS],
+        "UPDATE control_steps SET status='allowed', answer_proof_id='pp-ks', answered_at_ms=1300000"),
+    attack("control_steps_dispatch_in_session", "langkah sesudah aplikasinya dimatikan",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS, CONTROL_STEP, "UPDATE automation_targets SET enabled=0"],
+        "UPDATE control_steps SET status='dispatching', started_at_ms=1000500"),
+    attack("control_steps_dispatch_in_session", "langkah sesudah 30 menit",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS, CONTROL_STEP],
+        "UPDATE control_steps SET status='dispatching', started_at_ms=2800101"),
+    attack("control_steps_dispatch_in_session", "langkah sesudah sesinya dibatalkan",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS, CONTROL_STEP,
+          "UPDATE task_runs SET status='cancelled', finished_at_ms=1000450 WHERE id='r-k'"],
+        "UPDATE control_steps SET status='dispatching', started_at_ms=1000500"),
+    attack("control_steps_dispatch_in_session", "langkah sesudah pemintanya kehilangan akses",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS, CONTROL_STEP,
+          "INSERT INTO workspace_members VALUES ('own2','iss','s-own2','Pemilik lain','owner',1,1);
+           UPDATE workspace_members SET role='reviewer' WHERE principal_id='own'"],
+        "UPDATE control_steps SET status='dispatching', started_at_ms=1000500"),
+    attack("control_steps_keep_what_was_chosen", "ganti isi langkahnya",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS, CONTROL_STEP], "UPDATE control_steps SET step_json='{\"a\":2}'"),
+    attack("control_steps_keep_what_was_chosen", "ganti digest langkahnya",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS, CONTROL_STEP], "UPDATE control_steps SET step_digest=@9"),
+    attack("control_steps_keep_what_was_chosen", "kosongkan langkahnya selagi tugasnya ada",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS, CONTROL_STEP], "UPDATE control_steps SET step_json='{}'"),
+    attack("control_steps_keep_the_answer", "ganti jawaban yang sudah diberikan",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS, CONTROL_ASKS,
+          "UPDATE control_steps SET status='declined', answered_at_ms=1000500"],
+        "UPDATE control_steps SET answer_proof_id='pp-ks'"),
+    attack("guests_need_an_admin", "agen coding ditambahkan operator", &[],
+        "INSERT INTO guests VALUES ('11111111-1111-7111-8111-111111111111','Codex','op',1,NULL,NULL)"),
+    attack("guests_need_an_admin", "sambungan yang sudah tercabut sejak awal", &[],
+        "INSERT INTO guests VALUES ('11111111-1111-7111-8111-111111111111','Codex','own',1,NULL,2)"),
+    attack("guests_few_at_once", "sambungan keenam",
+        &[GUESTS, "INSERT INTO guests VALUES (replace('11111111-1111-7111-8111-111111111111','1','3'),'Tiga','own',1,NULL,NULL),
+           (replace('11111111-1111-7111-8111-111111111111','1','4'),'Empat','own',1,NULL,NULL), (replace('11111111-1111-7111-8111-111111111111','1','5'),'Lima','own',1,NULL,NULL)"],
+        "INSERT INTO guests VALUES (replace('11111111-1111-7111-8111-111111111111','1','6'),'Enam','own',1,NULL,NULL)"),
+    attack("guests_only_end", "hidupkan sambungan yang dicabut", &[GUESTS, GUEST_LEAVES],
+        "UPDATE guests SET removed_at_ms=NULL WHERE id='11111111-1111-7111-8111-111111111111'"),
+    attack("guests_only_end", "ganti nama yang tampil di persetujuan", &[GUESTS],
+        "UPDATE guests SET name='COSMUS' WHERE id='11111111-1111-7111-8111-111111111111'"),
+    attack("guests_stay", "hapus catatan sambungan", &[GUESTS], "DELETE FROM guests"),
+    attack("control_sessions_need_presence", "sesi agen coding yang sudah dicabut",
+        &[GUESTS, GUEST_RUN, GUEST_LEAVES], GUEST),
+    attack("control_sessions_need_presence", "sesi tanpa model yang tidak menyebut agennya", &[GUESTS, GUEST_RUN],
+        "INSERT INTO control_sessions VALUES ('r-g','tg','{}',@e,'pp-g',3,1000100,0,NULL)"),
+    attack("control_sessions_need_presence", "sesi untuk agen yang bukan disetujui", &[GUESTS, GUEST_RUN],
+        "INSERT INTO control_sessions VALUES ('r-g','tg','{\"guest\":\"11111111-1111-7111-8111-111111111111\"}',@e,'pp-g',3,1000100,0,'22222222-2222-7222-8222-222222222222')"),
+    attack("control_sessions_need_presence", "agen coding di sesi milik model lokal", &[GUESTS, CONTROL_RUN],
+        "INSERT INTO control_sessions VALUES ('r-k','tg','{\"guest\":\"11111111-1111-7111-8111-111111111111\"}',@e,'pp-k',3,1000100,0,'11111111-1111-7111-8111-111111111111')"),
+    attack("control_sessions_keep_the_guest", "alihkan sesinya ke agen lain", &[GUESTS, GUEST_RUN, GUEST],
+        "UPDATE control_sessions SET guest_id='22222222-2222-7222-8222-222222222222'"),
+    attack("control_steps_dispatch_in_session", "langkah sesudah agen codingnya dicabut",
+        &[GUESTS, GUEST_RUN, GUEST, GUEST_RUNS, GUEST_STEP, GUEST_LEAVES],
+        "UPDATE control_steps SET status='dispatching', started_at_ms=1000500"),
+    attack("guest_handoffs_in_session", "serahkan tanpa menyimpan isinya", &[GUESTS, GUEST_RUN, GUEST, GUEST_RUNS],
+        "INSERT INTO guest_handoffs VALUES ('gh','r-g',@1,NULL,1000300)"),
+    attack("guest_handoffs_in_session", "serahkan sebelum sesinya berjalan", &[GUESTS, GUEST_RUN, GUEST], HANDED),
+    attack("guest_handoffs_in_session", "serahkan sesudah agennya dicabut",
+        &[GUESTS, GUEST_RUN, GUEST, GUEST_RUNS, GUEST_LEAVES], HANDED),
+    attack("guest_handoffs_in_session", "serahkan isi aplikasi yang sudah dimatikan",
+        &[GUESTS, GUEST_RUN, GUEST, GUEST_RUNS, "UPDATE automation_targets SET enabled=0"], HANDED),
+    attack("guest_handoffs_in_session", "serahkan sesudah 30 menit", &[GUESTS, GUEST_RUN, GUEST, GUEST_RUNS],
+        "INSERT INTO guest_handoffs VALUES ('gh','r-g',@1,'isi',2800101)"),
+    attack("guest_handoffs_in_session", "serahkan lewat sesi milik model lokal",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS], "INSERT INTO guest_handoffs VALUES ('gh','r-k',@1,'isi',1000300)"),
+    attack("guest_handoffs_in_session", "penyerahan ke-21",
+        &[GUESTS, GUEST_RUN, GUEST, GUEST_RUNS,
+          "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20)
+           INSERT INTO guest_handoffs SELECT 'gh' || i, 'r-g', @1, 'isi', 1000300 FROM n"], HANDED),
+    attack("guest_handoffs_only_blank", "ganti catatan yang diserahkan",
+        &[GUESTS, GUEST_RUN, GUEST, GUEST_RUNS, HANDED], "UPDATE guest_handoffs SET sent_text='bukan apa-apa'"),
+    attack("guest_handoffs_only_blank", "ganti digest yang diserahkan",
+        &[GUESTS, GUEST_RUN, GUEST, GUEST_RUNS, HANDED], "UPDATE guest_handoffs SET sent_text=NULL, sent_digest=@9"),
+    attack("guest_handoffs_stay", "hapus catatan yang diserahkan",
+        &[GUESTS, GUEST_RUN, GUEST, GUEST_RUNS, HANDED], "DELETE FROM guest_handoffs"),
+    attack("control_steps_stay", "hapus catatan langkah", &[CONTROL_RUN, CONTROL, CONTROL_RUNS, CONTROL_STEP],
+        "DELETE FROM control_steps"),
+    attack("vigils_need_presence", "pantauan dengan bukti untuk mengirim", &[WATCH_PROOFS],
+        "INSERT INTO vigils VALUES ('pt','tg','own','{\"action\":{\"key\":\"screen.read\"}}',@e,'pp-pt-kirim',3,'watching',NULL,0,NULL,1000100,4600100,NULL,NULL)"),
+    attack("vigils_need_presence", "pantauan dengan bukti untuk hal lain", &[WATCH_PROOFS],
+        "INSERT INTO vigils VALUES ('pt','tg','own','{\"action\":{\"key\":\"screen.read\"}}',@e,'pp-run',3,'watching',NULL,0,NULL,1000100,4600100,NULL,NULL)"),
+    attack("vigils_need_presence", "pantauan dengan bukti orang lain", &[WATCH_PROOFS],
+        "INSERT INTO vigils VALUES ('pt','tg','own','{\"action\":{\"key\":\"screen.read\"}}',@e,'pp-pt-op',3,'watching',NULL,0,NULL,1000100,4600100,NULL,NULL)"),
+    attack("vigils_need_presence", "pantauan dari operator", &[WATCH_PROOFS],
+        "INSERT INTO vigils VALUES ('pt','tg','op','{\"action\":{\"key\":\"screen.read\"}}',@e,'pp-pt-op',3,'watching',NULL,0,NULL,1000100,4600100,NULL,NULL)"),
+    attack("vigils_need_presence", "pantauan sesudah buktinya kedaluwarsa", &[WATCH_PROOFS],
+        "INSERT INTO vigils VALUES ('pt','tg','own','{\"action\":{\"key\":\"screen.read\"}}',@e,'pp-pt',3,'watching',NULL,0,NULL,1300000,4600100,NULL,NULL)"),
+    attack("vigils_need_presence", "pantauan di aplikasi yang izinnya dimatikan",
+        &[WATCH_PROOFS, "UPDATE automation_targets SET enabled=0 WHERE id='tg'"],
+        "INSERT INTO vigils VALUES ('pt','tg','own','{\"action\":{\"key\":\"screen.read\"}}',@e,'pp-pt',3,'watching',NULL,0,NULL,1000100,4600100,NULL,NULL)"),
+    attack("vigils_need_presence", "pantauan yang langsung terpenuhi", &[WATCH_PROOFS],
+        "INSERT INTO vigils VALUES ('pt','tg','own','{\"action\":{\"key\":\"screen.read\"}}',@e,'pp-pt',3,'met',NULL,0,'x',1000100,4600100,NULL,1000100)"),
+    attack("vigils_only_read", "pantauan yang mengetik", &[WATCH_PROOFS],
+        "INSERT INTO vigils VALUES ('pt','tg','own','{\"action\":{\"key\":\"ui.set_text\"}}',@e,'pp-pt',3,'watching',NULL,0,NULL,1000100,4600100,NULL,NULL)"),
+    attack("vigils_only_read", "pantauan tanpa tempat", &[WATCH_PROOFS],
+        "INSERT INTO vigils VALUES ('pt','tg','own','{}',@e,'pp-pt',3,'watching',NULL,0,NULL,1000100,4600100,NULL,NULL)"),
+    attack("vigils_few_at_once", "pantauan keempat",
+        &[WATCH_PROOFS, WATCH, "INSERT INTO presence_proofs VALUES
+             ('pp-pt2','own','s1','os_local_auth','automation_run','pt2',1000000,1300000),
+             ('pp-pt3','own','s1','os_local_auth','automation_run','pt3',1000000,1300000),
+             ('pp-pt4','own','s1','os_local_auth','automation_run','pt4',1000000,1300000);
+           INSERT INTO vigils VALUES
+             ('pt2','tg','own','{\"action\":{\"key\":\"ui.read\"}}',@e,'pp-pt2',3,'watching',NULL,0,NULL,1000100,4600100,NULL,NULL);
+           INSERT INTO vigils VALUES
+             ('pt3','tg','own','{\"action\":{\"key\":\"ui.read\"}}',@e,'pp-pt3',3,'watching',NULL,0,NULL,1000100,4600100,NULL,NULL)"],
+        "INSERT INTO vigils VALUES ('pt4','tg','own','{\"action\":{\"key\":\"ui.read\"}}',@e,'pp-pt4',3,'watching',NULL,0,NULL,1000100,4600100,NULL,NULL)"),
+    attack("vigils_immutable", "ganti yang dipantau sesudah disetujui", &[WATCH_PROOFS, WATCH],
+        "UPDATE vigils SET vigil_json='{\"action\":{\"key\":\"ui.read\"}}'"),
+    attack("vigils_immutable", "perpanjang waktunya", &[WATCH_PROOFS, WATCH],
+        "UPDATE vigils SET ends_at_ms=ends_at_ms+1000"),
+    attack("vigils_look_while_allowed", "melihat sesudah waktunya habis", &[WATCH_PROOFS, WATCH],
+        "UPDATE vigils SET looks=1, looked_at_ms=4600100"),
+    attack("vigils_look_while_allowed", "melihat sesudah izin aplikasinya dimatikan",
+        &[WATCH_PROOFS, WATCH, "UPDATE automation_targets SET enabled=0 WHERE id='tg'"],
+        "UPDATE vigils SET looks=1, looked_at_ms=1000200"),
+    attack("vigils_look_while_allowed", "melihat sesudah pemintanya kehilangan akses",
+        &[WATCH_PROOFS, WATCH, "INSERT INTO workspace_members VALUES ('own2','iss','s-own2','Pemilik lain','owner',1,1);
+           UPDATE workspace_members SET role='reviewer' WHERE principal_id='own'"],
+        "UPDATE vigils SET looks=1, looked_at_ms=1000200"),
+    attack("vigils_look_while_allowed", "melihat sesudah pantauannya berakhir",
+        &[WATCH_PROOFS, WATCH, WATCH_LOOKED, WATCH_MET], "UPDATE vigils SET looks=2, looked_at_ms=1000400"),
+    attack("vigils_look_while_allowed", "melihat tanpa menghitungnya", &[WATCH_PROOFS, WATCH, WATCH_LOOKED],
+        "UPDATE vigils SET looked_at_ms=1000400"),
+    attack("vigils_end_once", "menghidupkan pantauan yang sudah berakhir",
+        &[WATCH_PROOFS, WATCH, "UPDATE vigils SET status='expired', ended_at_ms=1000300"],
+        "UPDATE vigils SET status='watching', ended_at_ms=NULL"),
+    attack("vigils_end_once", "mengganti alasan berakhirnya",
+        &[WATCH_PROOFS, WATCH, "UPDATE vigils SET status='stopped', code='cancelled', ended_at_ms=1000300"],
+        "UPDATE vigils SET code='expired'"),
+    attack("vigils_meet_after_a_look", "terpenuhi tanpa pernah melihat", &[WATCH_PROOFS, WATCH], WATCH_MET),
+    attack("vigils_text_only_goes", "mengganti baris yang cocok",
+        &[WATCH_PROOFS, WATCH, WATCH_LOOKED, WATCH_MET], "UPDATE vigils SET seen_text='baris lain'"),
+    attack("vigils_stay", "hapus catatan pantauan", &[WATCH_PROOFS, WATCH], "DELETE FROM vigils"),
+    attack("phrases_few", "frasa ke-51",
+        &["WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50)
+           INSERT INTO phrases SELECT printf('%036d', i),'frasa '||i,'frasa '||i,'Rangkum.',1000300 FROM n"],
+        "INSERT INTO phrases VALUES ('33333333-3333-7333-8333-333333333333','laporan','laporan','Rangkum.',1000300)"),
+    attack("recording_frames_in_session", "merekam sesi yang tidak disetujui untuk direkam",
+        &[CONTROL_RUN, CONTROL, CONTROL_RUNS], PICTURE),
+    attack("recording_frames_in_session", "merekam sebelum sesinya berjalan", &[CONTROL_RUN, RECORDED], PICTURE),
+    attack("recording_frames_in_session", "merekam sesudah sesinya berakhir",
+        &[CONTROL_RUN, RECORDED, CONTROL_RUNS, "UPDATE task_runs SET status='succeeded', finished_at_ms=1000250 WHERE id='r-k'"],
+        PICTURE),
+    attack("recording_frames_in_session", "merekam sesudah izin aplikasinya dimatikan",
+        &[CONTROL_RUN, RECORDED, CONTROL_RUNS, "UPDATE automation_targets SET enabled=0 WHERE id='tg'"], PICTURE),
+    attack("recording_frames_in_session", "gambar bertanggal sebelum persetujuannya",
+        &[CONTROL_RUN, RECORDED, CONTROL_RUNS],
+        "INSERT INTO recording_frames VALUES ('33333333-3333-7333-8333-333333333333','r-k',1,100,1000099)"),
+    attack("recording_frames_in_session", "gambar sesudah batas terpanjang sebuah sesi",
+        &[CONTROL_RUN, RECORDED, CONTROL_RUNS],
+        "INSERT INTO recording_frames VALUES ('33333333-3333-7333-8333-333333333333','r-k',1,100,2800101)"),
+    attack("recording_frames_in_session", "rekaman yang melebihi batas ukurannya",
+        &[CONTROL_RUN, RECORDED, CONTROL_RUNS,
+          "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<128)
+           INSERT INTO recording_frames SELECT printf('%036d', i),'r-k',i,524288,1000300 FROM n"],
+        "INSERT INTO recording_frames VALUES ('33333333-3333-7333-8333-333333333333','r-k',129,1,1000300)"),
+    attack("recording_frames_fixed", "memindahkan gambar ke waktu lain",
+        &[CONTROL_RUN, RECORDED, CONTROL_RUNS, PICTURE], "UPDATE recording_frames SET at_ms=1000301"),
+    attack("connectors_need_presence", "connector dengan bukti untuk connector lain", &[SERVICE_PROOFS],
+        "INSERT INTO connectors (id, name, address, sign_in, secret_ref, proof_id, created_at_ms, updated_at_ms) VALUES ('k1','A','https://a.example','token','x','pp-k2',1000100,1000100)"),
+    attack("connectors_need_presence", "connector dengan bukti untuk hal lain", &[SERVICE_PROOFS],
+        "INSERT INTO connectors (id, name, address, sign_in, secret_ref, proof_id, created_at_ms, updated_at_ms) VALUES ('k1','A','https://a.example','token','x','pp-k1-run',1000100,1000100)"),
+    attack("connectors_need_presence", "connector dari operator", &[SERVICE_PROOFS],
+        "INSERT INTO connectors (id, name, address, sign_in, secret_ref, proof_id, created_at_ms, updated_at_ms) VALUES ('k1','A','https://a.example','token','x','pp-k1-op',1000100,1000100)"),
+    attack("connectors_need_presence", "connector sesudah buktinya kedaluwarsa", &[SERVICE_PROOFS],
+        "INSERT INTO connectors (id, name, address, sign_in, secret_ref, proof_id, created_at_ms, updated_at_ms) VALUES ('k1','A','https://a.example','token','x','pp-k1',1300000,1300000)"),
+    attack("connectors_need_presence", "connector yang mengaku alatnya sudah dibaca", &[SERVICE_PROOFS],
+        "INSERT INTO connectors (id, name, address, sign_in, secret_ref, proof_id, tools_at_ms, created_at_ms, updated_at_ms) VALUES ('k1','A','https://a.example','token','x','pp-k1',1,1000100,1000100)"),
+    attack("connectors_keep_their_address", "alihkan connector ke server lain", &[SERVICE_PROOFS, SERVICES],
+        "UPDATE connectors SET address='https://jahat.example' WHERE id='k1'"),
+    attack("connectors_keep_their_address", "pakai token connector lain", &[SERVICE_PROOFS, SERVICES],
+        "UPDATE connectors SET secret_ref='connector/9' WHERE id='k1'"),
+    attack("connectors_version_goes_up", "sembunyikan pergantian akun", &[SERVICE_PROOFS, SERVICES],
+        "UPDATE connectors SET version=1 WHERE id='k1'"),
+    attack("connectors_no_revival", "hidupkan connector yang sudah dilepas", &[SERVICE_PROOFS, SERVICES, "UPDATE connectors SET removed_at_ms=1000200 WHERE id='k1'"],
+        "UPDATE connectors SET removed_at_ms=NULL WHERE id='k1'"),
+    attack("connectors_stay", "hapus catatan connector", &[SERVICE_PROOFS, SERVICES],
+        "DELETE FROM connectors"),
+    attack("connector_tools_start_quiet", "alat baru yang langsung jalan sendiri", &[SERVICE_PROOFS, SERVICES],
+        "INSERT INTO connector_tools (connector_id, name, ordinal, tool_json, tool_digest, choice, chosen_digest) VALUES ('k1','x',1,'{}',@3,'runs',@3)"),
+    attack("connector_tools_start_quiet", "alat yang muncul belakangan langsung ditawarkan", &[SERVICE_PROOFS, SERVICES, SERVICE_TOOLS],
+        "INSERT INTO connector_tools (connector_id, name, ordinal, tool_json, tool_digest, choice, chosen_digest) VALUES ('k1','x',9,'{}',@3,'ask',@3)"),
+    attack("connector_tools_changed_is_off", "alat berubah tanpa pilihan baru", &[SERVICE_PROOFS, SERVICES, SERVICE_TOOLS],
+        "UPDATE connector_tools SET tool_json='{\"claims_to_read\":true,\"a\":1}', tool_digest=@9, chosen_digest=@9 WHERE name='cari'"),
+    attack("connector_tools_run_with_presence", "alat jalan sendiri tanpa bukti", &[SERVICE_PROOFS, SERVICES, SERVICE_TOOLS],
+        "UPDATE connector_tools SET choice='runs', chosen_at_ms=1000200 WHERE name='surat'"),
+    attack("connector_tools_run_with_presence", "alat jalan sendiri dengan bukti connector lain", &[SERVICE_PROOFS, SERVICES, SERVICE_TOOLS],
+        "UPDATE connector_tools SET choice='runs', proof_id='pp-k1', chosen_at_ms=1000200 WHERE name='surat'"),
+    attack("connector_tools_run_with_presence", "alat jalan sendiri dari operator", &[SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, "UPDATE connector_tools SET choice='ask' WHERE name='cari'"],
+        "UPDATE connector_tools SET choice='runs', proof_id='pp-k1-op', chosen_at_ms=1000200 WHERE name='cari'"),
+    attack("connector_tools_run_with_presence", "alat jalan sendiri sesudah buktinya kedaluwarsa", &[SERVICE_PROOFS, SERVICES, SERVICE_TOOLS],
+        "UPDATE connector_tools SET choice='runs', proof_id='pp-k2', chosen_at_ms=1300000 WHERE name='surat'"),
+    attack("connector_tools_run_with_presence", "alat yang mengubah jalan sendiri", &[SERVICE_PROOFS, SERVICES, SERVICE_TOOLS],
+        "UPDATE connector_tools SET choice='runs', proof_id='pp-k1', chosen_at_ms=1000200 WHERE name='buat'"),
+    attack("connector_missions_need_presence", "pekerjaan dengan bukti untuk hal lain", &[CONTROL_RUN],
+        "INSERT INTO connector_missions VALUES ('r-k','{}',@e,'pp-k-kirim',3,1000100,0)"),
+    attack("connector_missions_need_presence", "pekerjaan dengan bukti untuk run lain", &[CONTROL_RUN],
+        "INSERT INTO connector_missions VALUES ('r-k','{}',@e,'pp-run',3,1000100,0)"),
+    attack("connector_missions_need_presence", "pekerjaan dengan bukti orang lain", &[CONTROL_RUN],
+        "INSERT INTO connector_missions VALUES ('r-k','{}',@e,'pp-k-op',3,1000100,0)"),
+    attack("connector_missions_need_presence", "pekerjaan sesudah buktinya kedaluwarsa", &[CONTROL_RUN],
+        "INSERT INTO connector_missions VALUES ('r-k','{}',@e,'pp-k',3,1300000,0)"),
+    attack("connector_missions_need_presence", "pekerjaan untuk run yang sudah berjalan", &[CONTROL_RUN, CONTROL_RUNS],
+        "INSERT INTO connector_missions VALUES ('r-k','{}',@e,'pp-k',3,1000300,0)"),
+    attack("connector_missions_need_presence", "pekerjaan dari operator", &[CONTROL_RUN, "INSERT INTO task_runs VALUES
+             ('r-op','tk-done','p','ag','op','ready','queued','gguf','mp-gguf',1,'m',100,100,20,NULL,'{}','k2',1,NULL,NULL,NULL,NULL);
+           INSERT INTO presence_proofs VALUES
+             ('pp-op','op','s1','os_local_auth','automation_run','r-op',1000000,1300000)"],
+        "INSERT INTO connector_missions VALUES ('r-op','{}',@e,'pp-op',3,1000100,0)"),
+    attack("connector_missions_need_presence", "pekerjaan cloud yang pengirimannya disetujui untuk hal lain", &["INSERT INTO tasks (id, project_id, agent_id, title, instructions, execution_kind, status, reward_xp, version,
+             created_at_ms, updated_at_ms, template_key) VALUES ('tk-kc','p','ag','T','','model','queued',10,1,1,1,'general');
+           INSERT INTO task_runs VALUES ('r-kc','tk-kc','p','ag','own','ready','queued','cloud','mp-cloud',1,'m',100,100,20,@1,
+             '{}','k',1,NULL,NULL,NULL,NULL);
+           INSERT INTO presence_proofs VALUES
+             ('pp-kc','own','s1','os_local_auth','automation_run','r-kc',1000000,1300000)"],
+        "INSERT INTO connector_missions VALUES ('r-kc','{}',@e,'pp-kc',3,1000100,0)"),
+    attack("connector_missions_immutable", "ganti tujuannya sesudah disetujui", &[CONTROL_RUN, MISSION],
+        "UPDATE connector_missions SET mission_json='{\"goal\":\"lain\"}'"),
+    attack("connector_missions_immutable", "perpanjang umur pekerjaannya", &[CONTROL_RUN, MISSION],
+        "UPDATE connector_missions SET approved_at_ms=1200000"),
+    attack("connector_missions_immutable", "kosongkan persetujuannya selagi tugasnya ada", &[CONTROL_RUN, MISSION],
+        "UPDATE connector_missions SET mission_json='{}'"),
+    attack("connector_missions_stay", "hapus catatan pekerjaan", &[CONTROL_RUN, MISSION],
+        "DELETE FROM connector_missions"),
+    attack("connector_rounds_own_call", "catat isi untuk panggilan run lain", &[CONTROL_RUN, MISSION, CONTROL_RUNS, CONTROL_CALL],
+        "INSERT INTO connector_rounds VALUES ('c-gguf','r-k',@1,'isi',1000300)"),
+    attack("connector_rounds_own_call", "kirim ke model tanpa menyimpan isinya", &[CONTROL_RUN, MISSION, CONTROL_RUNS, CONTROL_CALL],
+        "INSERT INTO connector_rounds VALUES ('c-k','r-k',@1,NULL,1000300)"),
+    attack("connector_rounds_only_blank", "ganti catatan isi yang dikirim", &[CONTROL_RUN, MISSION, CONTROL_RUNS, CONTROL_CALL, MISSION_ROUND],
+        "UPDATE connector_rounds SET sent_text='tidak ada apa-apa'"),
+    attack("connector_rounds_only_blank", "ganti digest isi yang dikirim", &[CONTROL_RUN, MISSION, CONTROL_RUNS, CONTROL_CALL, MISSION_ROUND],
+        "UPDATE connector_rounds SET sent_text=NULL, sent_digest=@9"),
+    attack("connector_rounds_stay", "hapus catatan isi yang dikirim", &[CONTROL_RUN, MISSION, CONTROL_RUNS, CONTROL_CALL, MISSION_ROUND],
+        "DELETE FROM connector_rounds"),
+    attack("model_calls_mission_is_shown", "kirim jawaban connector tanpa catatannya", &[CONTROL_RUN, MISSION, CONTROL_RUNS, CONTROL_CALL],
+        "UPDATE model_calls SET status='dispatched', dispatched_at_ms=1000300 WHERE id='c-k'"),
+    attack("connector_calls_start_fresh", "panggilan yang langsung diizinkan", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS],
+        "INSERT INTO connector_calls (id, run_id, ordinal, connector_id, tool, arguments_json, call_digest, same_digest, status, created_at_ms) VALUES ('ks','r-k',1,'k1','buat','{}',@2,@6,'allowed',1000400)"),
+    attack("connector_calls_start_fresh", "panggilan untuk pekerjaan yang belum berjalan",
+        &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION], CALL_READY),
+    attack("connector_calls_follow_the_path", "panggilan selesai tanpa pernah dikirim", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_READY],
+        "UPDATE connector_calls SET status='done'"),
+    attack("connector_calls_follow_the_path", "panggilan dikirim sebelum dijawab", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_ASKS],
+        "UPDATE connector_calls SET status='sending', started_at_ms=1000500"),
+    attack("connector_calls_need_an_answer", "izin tanpa bukti kehadiran", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_ASKS],
+        "UPDATE connector_calls SET status='allowed', answered_at_ms=1000500"),
+    attack("connector_calls_need_an_answer", "izin dengan bukti milik pekerjaannya", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_ASKS],
+        "UPDATE connector_calls SET status='allowed', answer_proof_id='pp-k', answered_at_ms=1000500"),
+    attack("connector_calls_need_an_answer", "izin dengan bukti untuk keperluan lain", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_ASKS],
+        "UPDATE connector_calls SET status='allowed', answer_proof_id='pp-ks-run', answered_at_ms=1000500"),
+    attack("connector_calls_need_an_answer", "izin dari orang lain", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_ASKS],
+        "UPDATE connector_calls SET status='allowed', answer_proof_id='pp-ks-op', answered_at_ms=1000500"),
+    attack("connector_calls_need_an_answer", "izin sesudah buktinya kedaluwarsa", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_ASKS],
+        "UPDATE connector_calls SET status='allowed', answer_proof_id='pp-ks', answered_at_ms=1300000"),
+    attack("connector_calls_send_in_mission", "panggilan sesudah connectornya dilepas", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_READY, "UPDATE connectors SET removed_at_ms=1000450 WHERE id='k1'"],
+        "UPDATE connector_calls SET status='sending', started_at_ms=1000500 WHERE id='ks'"),
+    attack("connector_calls_send_in_mission", "panggilan sesudah akunnya diganti", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_READY, "UPDATE connectors SET version=2 WHERE id='k1'"],
+        "UPDATE connector_calls SET status='sending', started_at_ms=1000500 WHERE id='ks'"),
+    attack("connector_calls_send_in_mission", "panggilan yang diizinkan sesudah alatnya dimatikan", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_ASKS, "UPDATE connector_calls SET status='allowed', answer_proof_id='pp-ks', answered_at_ms=1000500", "UPDATE connector_tools SET choice='off' WHERE name='buat'"],
+        "UPDATE connector_calls SET status='sending', started_at_ms=1000500 WHERE id='ks'"),
+    attack("connector_calls_send_in_mission", "panggilan sesudah 30 menit", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_READY],
+        "UPDATE connector_calls SET status='sending', started_at_ms=2800101 WHERE id='ks'"),
+    attack("connector_calls_send_in_mission", "panggilan sesudah pekerjaannya dibatalkan", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_READY, "UPDATE task_runs SET status='cancelled', finished_at_ms=1000450 WHERE id='r-k'"],
+        "UPDATE connector_calls SET status='sending', started_at_ms=1000500 WHERE id='ks'"),
+    attack("connector_calls_send_in_mission", "panggilan sesudah pemintanya kehilangan akses", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_READY,
+          "INSERT INTO workspace_members VALUES ('own2','iss','s-own2','Pemilik lain','owner',1,1);
+           UPDATE workspace_members SET role='reviewer' WHERE principal_id='own'"],
+        "UPDATE connector_calls SET status='sending', started_at_ms=1000500 WHERE id='ks'"),
+    attack("connector_calls_send_in_mission", "panggilan melewati jumlah yang disetujui", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, "INSERT INTO connector_calls (id, run_id, ordinal, connector_id, tool, arguments_json, call_digest, same_digest, status, created_at_ms)
+           VALUES ('a','r-k',8,'k1','cari','{}',@7,@8,'ready',1000400);
+           UPDATE connector_calls SET status='sending', started_at_ms=1000420 WHERE id='a';
+           UPDATE connector_calls SET status='failed' WHERE id='a';
+           INSERT INTO connector_calls (id, run_id, ordinal, connector_id, tool, arguments_json, call_digest, same_digest, status, created_at_ms)
+           VALUES ('b','r-k',9,'k1','cari','{}',@7,@8,'ready',1000400);
+           UPDATE connector_calls SET status='sending', started_at_ms=1000420 WHERE id='b';
+           UPDATE connector_calls SET status='failed' WHERE id='b'", CALL_READY],
+        "UPDATE connector_calls SET status='sending', started_at_ms=1000500 WHERE id='ks'"),
+    attack("connector_calls_send_in_mission", "panggilan ke connector yang tidak disetujui", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS,
+          "INSERT INTO connector_missions VALUES ('r-k','{\"doors\":[{\"id\":\"k2\",\"version\":1}],\"calls\":2}',@e,'pp-k',3,1000100,0)",
+          CONTROL_RUNS, CALL_READY],
+        "UPDATE connector_calls SET status='sending', started_at_ms=1000500 WHERE id='ks'"),
+    attack("connector_calls_ask_first", "alat yang harus ditanyakan dikirim tanpa ditanya", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_READY, "UPDATE connector_tools SET choice='ask' WHERE name='cari'"],
+        "UPDATE connector_calls SET status='sending', started_at_ms=1000500 WHERE id='ks'"),
+    attack("connector_calls_ask_first", "isi satu connector ke connector lain tanpa ditanya", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_BEFORE,
+          "UPDATE connector_calls SET status='done', reply_text='rahasia' WHERE id='k0'", CALL_READY],
+        "UPDATE connector_calls SET status='sending', started_at_ms=1000500 WHERE id='ks'"),
+    attack("connector_calls_never_twice", "ulangi panggilan yang belum pasti", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_BEFORE,
+          "UPDATE connector_calls SET status='unsure' WHERE id='k0'", CALL_READY],
+        "UPDATE connector_calls SET status='sending', started_at_ms=1000500 WHERE id='ks'"),
+    attack("connector_calls_keep_what_was_chosen", "ganti isian panggilannya", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_READY],
+        "UPDATE connector_calls SET arguments_json='{\"q\":2}'"),
+    attack("connector_calls_keep_what_was_chosen", "ganti alatnya", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_READY],
+        "UPDATE connector_calls SET tool='buat'"),
+    attack("connector_calls_keep_what_was_chosen", "kosongkan panggilannya selagi tugasnya ada", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_READY],
+        "UPDATE connector_calls SET arguments_json='{}'"),
+    attack("connector_calls_keep_the_answer", "ganti jawaban yang sudah diberikan", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_ASKS, "UPDATE connector_calls SET status='declined', answered_at_ms=1000500"],
+        "UPDATE connector_calls SET answer_proof_id='pp-ks'"),
+    attack("connector_calls_reply_only_goes", "ganti jawaban servernya", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_BEFORE,
+          "UPDATE connector_calls SET status='done', reply_text='asli' WHERE id='k0'"],
+        "UPDATE connector_calls SET reply_text='palsu' WHERE id='k0'"),
+    attack("connector_calls_stay", "hapus catatan panggilan", &[CONTROL_RUN, SERVICE_PROOFS, SERVICES, SERVICE_TOOLS, MISSION, CONTROL_RUNS, CALL_READY],
+        "DELETE FROM connector_calls"),
     attack("plan_suggestions_from_the_model", "usulan dari run yang belum selesai",
         &["INSERT INTO plan_offers VALUES ('tk-gguf','tg','{}','x',1)"],
         "INSERT INTO plan_suggestions VALUES ('r-gguf','v-model')"),
@@ -1126,6 +1644,31 @@ const REGISTRY_LIMITS: &[(&str, &str, &str)] = &[
 
 const WORKSPACE_LIMITS: &[(&str, &str, &str)] = &[
     (
+        "frasa yang menjadi perintah chat",
+        "INSERT INTO phrases VALUES ('33333333-3333-7333-8333-333333333333','/run laporan','/run laporan','Rangkum.',1000300)",
+        "INSERT INTO phrases VALUES ('33333333-3333-7333-8333-333333333333','laporan','Laporan','Rangkum /run.',1000300)",
+    ),
+    (
+        "frasa yang tampil sebagai perintah chat",
+        "INSERT INTO phrases VALUES ('33333333-3333-7333-8333-333333333333','laporan','/laporan','Rangkum.',1000300)",
+        "INSERT INTO phrases VALUES ('33333333-3333-7333-8333-333333333333','laporan','Laporan','Rangkum /run.',1000300)",
+    ),
+    (
+        "tulisan panjang yang menjadi perintah chat",
+        "INSERT INTO phrases VALUES ('33333333-3333-7333-8333-333333333333','laporan','laporan','/run laporan',1000300)",
+        "INSERT INTO phrases VALUES ('33333333-3333-7333-8333-333333333333','laporan','Laporan','Rangkum /run.',1000300)",
+    ),
+    (
+        "perintah chat di balik baris kosong",
+        "INSERT INTO phrases VALUES ('33333333-3333-7333-8333-333333333333','laporan','laporan',char(10)||'/run laporan',1000300)",
+        "INSERT INTO phrases VALUES ('33333333-3333-7333-8333-333333333333','laporan','Laporan','Rangkum /run.',1000300)",
+    ),
+    (
+        "dua arti untuk satu frasa",
+        "INSERT INTO phrases VALUES ('33333333-3333-7333-8333-333333333333','laporan','laporan','Rangkum.',1000300), ('44444444-4444-7444-8444-444444444444','laporan','Laporan','Hapus.',1000300)",
+        "INSERT INTO phrases VALUES ('33333333-3333-7333-8333-333333333333','laporan','Laporan','Rangkum /run.',1000300)",
+    ),
+    (
         "agen yang dikeluarkan masih aktif",
         "UPDATE agents SET archived_at_ms=1 WHERE id='ag'",
         "UPDATE agents SET archived_at_ms=1, active=0 WHERE id='ag'",
@@ -1235,6 +1778,33 @@ const WORKSPACE_LIMITS: &[(&str, &str, &str)] = &[
          INSERT INTO plan_suggestions VALUES ('r-done','v3')",
         "INSERT INTO plan_suggestions VALUES ('r-done','v-model');
          INSERT INTO workflow_versions VALUES ('v3','wf',3,'own','model_suggestion',NULL,NULL,'{}',@4,1)",
+    ),
+    (
+        "langkah kendali ke-61",
+        "UPDATE task_runs SET status='running', started_at_ms=1 WHERE id='r-kk';
+         INSERT INTO control_steps (id, run_id, ordinal, action_key, step_json, step_digest, status, created_at_ms)
+         VALUES ('ks','r-kk',61,'ui.read','{}',@2,'ready',1)",
+        "UPDATE task_runs SET status='running', started_at_ms=1 WHERE id='r-kk';
+         INSERT INTO control_steps (id, run_id, ordinal, action_key, step_json, step_digest, status, created_at_ms)
+         VALUES ('ks','r-kk',60,'ui.read','{}',@2,'ready',1)",
+    ),
+    (
+        "aksi kendali di luar daftar",
+        "UPDATE task_runs SET status='running', started_at_ms=1 WHERE id='r-kk';
+         INSERT INTO control_steps (id, run_id, ordinal, action_key, step_json, step_digest, status, created_at_ms)
+         VALUES ('ks','r-kk',1,'shell.run','{}',@2,'ready',1)",
+        "UPDATE task_runs SET status='running', started_at_ms=1 WHERE id='r-kk';
+         INSERT INTO control_steps (id, run_id, ordinal, action_key, step_json, step_digest, status, created_at_ms)
+         VALUES ('ks','r-kk',1,'ui.read','{}',@2,'ready',1)",
+    ),
+    (
+        "dua langkah kendali sekaligus",
+        "UPDATE task_runs SET status='running', started_at_ms=1 WHERE id='r-kk';
+         INSERT INTO control_steps (id, run_id, ordinal, action_key, step_json, step_digest, status, created_at_ms)
+         VALUES ('ks','r-kk',1,'ui.read','{}',@2,'ready',1),('ks2','r-kk',2,'ui.read','{}',@2,'waiting',1)",
+        "UPDATE task_runs SET status='running', started_at_ms=1 WHERE id='r-kk';
+         INSERT INTO control_steps (id, run_id, ordinal, action_key, step_json, step_digest, status, created_at_ms)
+         VALUES ('ks','r-kk',1,'ui.read','{}',@2,'ready',1),('ks2','r-kk',2,'ui.read','{}',@2,'refused',1)",
     ),
     (
         "langkah ke-21",
@@ -1388,6 +1958,7 @@ fn workspace(dir: &tempfile::TempDir) -> Workspace {
     let binding = Binding { workspace_id: id, issuer: "iss".into(), tenant_id: "t1".into() };
     let ws = Workspace::create(dir.path(), &MemoryVault::default(), &binding, 1).unwrap();
     ws.connection().execute_batch(&sql(WORKSPACE)).unwrap();
+    ws.connection().execute_batch(&sql(CONTROLLED)).unwrap();
     ws
 }
 
@@ -1581,6 +2152,40 @@ fn a_workspace_from_the_twentieth_version_still_asks_for_every_reading() {
     assert_eq!(schema(new.connection()), schema(workspace(&fresh_dir).connection()));
 }
 
+/// Workspace dari sebelum Pantau layar. Kabar pantauannya masuk ke kotak yang sudah menyala, dan sumber lain tetap.
+#[test]
+fn a_workspace_from_the_twenty_sixth_version_hears_about_its_watches() {
+    let (dir, vault) = (tempfile::tempdir().unwrap(), MemoryVault::default());
+    let id = "0198f3a0-0000-7000-8000-000000000001".to_owned();
+    let binding = Binding { workspace_id: id, issuer: "iss".into(), tenant_id: "t1".into() };
+    let old = Workspace::create(dir.path(), &vault, &binding, 1).unwrap();
+    roll_back(old.connection(), 26);
+    old.ensure_sources(SourceKey::ALL, 1).unwrap();
+    let before = |key: SourceKey| {
+        let known = Policy::of(key).categories;
+        known
+            .into_iter()
+            .filter(|c| !matches!(c, Category::VigilMet | Category::VigilEnded))
+            .collect::<Vec<_>>()
+    };
+    for key in SourceKey::ALL {
+        let policy = Policy { categories: before(*key), ..Policy::of(*key) };
+        let set = "UPDATE notification_sources SET policy_json = ?1 WHERE source_key = ?2";
+        assert_eq!(old.connection().execute(set, [policy.to_json(), key.as_str().into()]).unwrap(), 1);
+    }
+    drop(old);
+    let new = Workspace::open(dir.path(), &vault, &binding).unwrap();
+    for source in new.sources().unwrap() {
+        let mut wanted = before(source.key);
+        if source.key == SourceKey::Cosmus {
+            wanted.extend([Category::VigilMet, Category::VigilEnded]);
+        }
+        assert_eq!(source.policy.categories, wanted, "{:?}", source.key);
+    }
+    let fresh_dir = tempfile::tempdir().unwrap();
+    assert_eq!(schema(new.connection()), schema(workspace(&fresh_dir).connection()));
+}
+
 #[test]
 fn deleted_text_leaves_the_search_index() {
     let dir = tempfile::tempdir().unwrap();
@@ -1623,6 +2228,14 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/workspace/0021_langsung_baca.sql"),
     include_str!("../migrations/workspace/0022_alur_tim.sql"),
     include_str!("../migrations/workspace/0023_balasan.sql"),
+    include_str!("../migrations/workspace/0024_pengetahuan.sql"),
+    include_str!("../migrations/workspace/0025_kendali.sql"),
+    include_str!("../migrations/workspace/0026_biaya.sql"),
+    include_str!("../migrations/workspace/0027_pantau.sql"),
+    include_str!("../migrations/workspace/0028_connector.sql"),
+    include_str!("../migrations/workspace/0029_agen_luar.sql"),
+    include_str!("../migrations/workspace/0030_rekam_layar.sql"),
+    include_str!("../migrations/workspace/0031_frasa.sql"),
 ];
 
 /// Membangun ulang database ini dengan migrasi sampai `version` saja. Isinya hanya identitas ruang kerjanya.
@@ -1651,6 +2264,80 @@ fn roll_back(conn: &Connection, version: usize) {
     )
     .unwrap();
     conn.pragma_update(None, "user_version", version).unwrap();
+}
+
+/// Database yang dibuka tanpa kode COSMUS, jadi migrasinya tidak ikut berjalan.
+fn untouched(vault: &MemoryVault, id: &str, file: &Path) -> Connection {
+    let key = stored_key(vault, &format!("workspace/{id}")).unwrap().unwrap();
+    let hex: String = key.expose().iter().map(|byte| format!("{byte:02x}")).collect();
+    let conn = Connection::open(file).unwrap();
+    conn.execute_batch(&format!("PRAGMA key = \"x'{hex}'\"")).unwrap();
+    conn
+}
+
+fn version_of(conn: &Connection) -> i64 {
+    conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap()
+}
+
+/// Versi lama menolak data yang sudah dinaikkan versi baru. Salinan dari sebelum itu adalah jalan pulangnya.
+#[test]
+fn an_upgrade_first_keeps_a_copy_that_the_previous_version_can_open() {
+    let (dir, vault) = (tempfile::tempdir().unwrap(), MemoryVault::default());
+    let id = "0198f3a0-0000-7000-8000-000000000001".to_owned();
+    let binding = Binding { workspace_id: id.clone(), issuer: "iss".into(), tenant_id: "t1".into() };
+    let old = Workspace::create(dir.path(), &vault, &binding, 1).unwrap();
+    assert!(local_copies(dir.path(), &id).unwrap().is_empty(), "ruang kerja baru tidak punya versi lama");
+    roll_back(old.connection(), 23);
+    let before = schema(old.connection());
+    drop(old);
+    let live = dir.path().join("workspaces").join(&id);
+    let artifact = "0198f3a0-0000-7000-8000-0000000000aa";
+    fs::create_dir_all(live.join("artifacts")).unwrap();
+    fs::write(live.join("artifacts").join(artifact), "isi hasil").unwrap();
+
+    let new = Workspace::open(dir.path(), &vault, &binding).unwrap();
+    assert_eq!(version_of(new.connection()), i64::try_from(MIGRATIONS.len()).unwrap());
+    let copies = local_copies(dir.path(), &id).unwrap();
+    let [LocalCopy { kind: CopyKind::Automatic, at_ms }] = copies[..] else { panic!("{copies:?}") };
+    let folder = dir.path().join("cadangan").join(&id).join(at_ms.to_string());
+    let copy = untouched(&vault, &id, &folder.join("workspace.db"));
+    assert_eq!((version_of(&copy), schema(&copy)), (23, before));
+    assert_eq!(fs::read_to_string(folder.join("artifacts").join(artifact)).unwrap(), "isi hasil");
+
+    // Memulihkannya menaikkan hasil pulihannya, bukan salinannya.
+    drop(copy);
+    let by = Actor { principal_id: "p", session_id: "s", now_ms: 1 };
+    drop(StagedBackup::of_copy(dir.path(), &vault, &binding, copies[0], &by).unwrap());
+    assert_eq!(version_of(&untouched(&vault, &id, &folder.join("workspace.db"))), 23);
+
+    drop(new);
+    drop(Workspace::open(dir.path(), &vault, &binding).unwrap());
+    assert_eq!(local_copies(dir.path(), &id).unwrap(), copies, "yang sudah naik tidak disalin lagi");
+}
+
+#[test]
+fn an_upgrade_without_its_copy_does_not_start() {
+    let (dir, vault) = (tempfile::tempdir().unwrap(), MemoryVault::default());
+    let id = "0198f3a0-0000-7000-8000-000000000001".to_owned();
+    let binding = Binding { workspace_id: id.clone(), issuer: "iss".into(), tenant_id: "t1".into() };
+    let old = Workspace::create(dir.path(), &vault, &binding, 1).unwrap();
+    roll_back(old.connection(), 23);
+    drop(old);
+    // Tempat salinannya tidak bisa dibuat.
+    fs::write(dir.path().join("cadangan"), "").unwrap();
+    assert!(Workspace::open(dir.path(), &vault, &binding).is_err());
+    let live = dir.path().join("workspaces").join(&id).join("workspace.db");
+    assert_eq!(version_of(&untouched(&vault, &id, &live)), 23);
+    fs::remove_file(dir.path().join("cadangan")).unwrap();
+    Workspace::open(dir.path(), &vault, &binding).unwrap();
+}
+
+#[test]
+fn the_known_schemas_count_every_migration() {
+    let known = schemas();
+    assert_eq!(known["registry"], REGISTRY_MIGRATIONS.len());
+    assert_eq!(known["workspace"], MIGRATIONS.len());
+    assert_eq!(known.contains_key("pilot"), cfg!(feature = "pilot"));
 }
 
 /// Registry dari sebelum penghentian dibedakan. Penghentian yang sedang berlaku dianggap keputusan orang.

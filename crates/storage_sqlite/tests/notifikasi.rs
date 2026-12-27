@@ -133,6 +133,7 @@ impl Room {
             identifier: None,
             label: Some("Isi".into()),
             window: None,
+            origin: None,
         };
         let target = Target { id: target, name: "Editor".into(), app, grant_version: 2 };
         let steps = vec![Step { target, action: Action::Read { control }, wait_s: None, taken: None }];

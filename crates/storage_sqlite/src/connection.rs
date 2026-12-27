@@ -120,8 +120,17 @@ fn connect(path: &Path, key: &DataKey, way: Way) -> Result<Connection, StoreErro
 }
 
 /// `user_version` mencatat jumlah migrasi yang sudah dijalankan pada stream ini.
+fn version(conn: &Connection) -> Result<u32, StoreError> {
+    Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)
+}
+
+/// Berisi data dari versi COSMUS sebelumnya, yang akan dinaikkan oleh [`migrate`].
+pub fn is_behind(conn: &Connection, migrations: &[&str]) -> Result<bool, StoreError> {
+    Ok((1..migrations.len()).contains(&(version(conn)? as usize)))
+}
+
 pub fn migrate(conn: &Connection, migrations: &[&str]) -> Result<(), StoreError> {
-    let done: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let done = version(conn)?;
     let pending = migrations.get(done as usize..).ok_or(StoreError::SchemaTooNew)?;
     for (version, sql) in (done + 1..).zip(pending) {
         let tx = conn.unchecked_transaction()?;

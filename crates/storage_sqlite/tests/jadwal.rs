@@ -64,8 +64,13 @@ fn workflow(studio: &Studio) -> (String, Plan) {
     let id = ws.create_workflow(&me, &studio.project, "Baca laporan", &new_id()).unwrap();
     let version = ws.save_workflow_version(&me, &id, 1, DEFINITION).unwrap();
     ws.activate_workflow(&me, &id, 2, &version).unwrap();
-    let control =
-        Control { kind: ControlKind::TextArea, identifier: None, label: Some("Isi".into()), window: None };
+    let control = Control {
+        kind: ControlKind::TextArea,
+        identifier: None,
+        label: Some("Isi".into()),
+        window: None,
+        origin: None,
+    };
     let step = Step {
         target: Target { id: target, name: "Editor kerja".into(), app, grant_version: 2 },
         action: Action::Read { control },

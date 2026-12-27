@@ -14,6 +14,25 @@ use gates::World;
 use objc2_app_kit::NSRunningApplication;
 use objc2_foundation::NSString;
 
+/// AC-53: alamatnya terbuka di browser yang disetujui, dan terbukti dari alamat yang disebut jendelanya.
+#[test]
+#[ignore = "membuka Safari dan satu halaman di internet, hanya untuk mesin GitHub"]
+fn an_address_opens_in_the_approved_browser_and_is_proven_there() {
+    let desktop = NativeDesktop::default();
+    let safari = App { platform: Platform::MacOs, id: "com.apple.Safari".into(), signer: Signer::Apple };
+    let open = |app: &App, address: &str, may_go_on: &dyn Fn() -> bool| {
+        let mut world = World::of(Action::OpenUrl { address: address.into() });
+        world.aim_at(app);
+        desktop.perform(world.authorize().unwrap(), may_go_on)
+    };
+    let other = App { signer: Signer::Team("ABCDE12345".into()), ..safari.clone() };
+    let page = "https://example.com/";
+    assert_eq!(open(&other, page, &|| true), Outcome::NotDone(BridgeError::AppChanged));
+    assert_eq!(open(&safari, page, &|| true), Outcome::Verified);
+    let missing = "https://tidak-ada.example.com/";
+    assert_eq!(open(&safari, missing, &|| true), Outcome::Uncertain);
+}
+
 #[test]
 #[ignore = "membuka Kalkulator di latar belakang, lalu menutupnya"]
 fn an_app_is_opened_only_when_its_signer_is_the_approved_one() {

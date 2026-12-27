@@ -105,7 +105,8 @@ fn compatible_limit(model: &str) -> &'static str {
 
 /// Jumlah token masukan yang tidak mungkin terlampaui, karena satu token mewakili paling sedikit satu byte.
 pub fn input_ceiling(request: &Request) -> i64 {
-    let bytes = request.system.len() + request.prompt.len();
+    let schema = request.shape.as_ref().map_or(0, |shape| shape.schema.to_string().len());
+    let bytes = request.system.len() + request.prompt.len() + schema;
     i64::try_from(bytes).unwrap_or(i64::MAX).saturating_add(FRAMING_TOKENS)
 }
 

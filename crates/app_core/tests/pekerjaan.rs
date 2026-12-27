@@ -408,31 +408,45 @@ async fn a_result_points_back_to_the_exact_source_it_used() {
     assert!(!sent.prompt.contains("Teh 9.000"), "hanya cuplikan yang dipilih yang dikirim");
 }
 
+/// Dari Kantor tidak ada bahan yang dipilih, jadi pengerjaan ulangnya memakai bahan yang sama. Dokumen yang sudah
+/// dihapus tidak ikut dan tidak menggagalkannya.
 #[tokio::test]
-async fn only_plain_text_files_within_the_limit_are_imported() {
+async fn starting_from_the_office_uses_the_same_material_again() {
+    let desk = Desk::with(Spy::new(9)).await;
+    let app = &desk.device.app;
+    let project = desk.project();
+    let path = desk.file("harga.md", "Kopi susu 18.000");
+    app.import_file(&project, &path, &new_id()).unwrap();
+    let document = desk.board().documents[0].clone();
+    let source = Source { version_id: document.latest.id.clone(), start: 0, end: 9 };
+    let id = desk.task(Template::Brief, "Ringkas.", &[]);
+    let version =
+        || desk.board().ready.iter().find(|work| work.task_id == id).expect("tugasnya siap").version;
+    let revise = async |run: &str| {
+        desk.until(|_| desk.status(&id) == TaskStatus::Review).await;
+        let expected_version = desk.board().tasks.iter().find(|task| task.id == id).unwrap().version;
+        let decision = Decision::RevisionRequested;
+        app.review(&NewReview { run_id: run, expected_version, decision, note: "Lebih singkat." }).unwrap();
+    };
+
+    let picked = std::slice::from_ref(&source);
+    let first = app.start_ready(&id, version(), None, Some(picked), &new_id()).unwrap().unwrap();
+    revise(&first).await;
+    let again = app.start_ready(&id, version(), None, None, &new_id()).unwrap().unwrap();
+    revise(&again).await;
+    app.delete_document(&document.id, document.latest.number).unwrap();
+    app.start_ready(&id, version(), None, None, &new_id()).unwrap().unwrap();
+    desk.until(|_| desk.status(&id) == TaskStatus::Review).await;
+    let runs = desk.look(|view| view.task_id = Some(id.clone())).detail.as_ref().unwrap().runs.clone();
+    let used: Vec<_> =
+        runs.iter().map(|run| run.sources.iter().map(|used| &used.source).collect::<Vec<_>>()).collect();
+    assert_eq!(used, [vec![], vec![&source], vec![&source]], "yang terbaru lebih dulu");
+}
+
+#[tokio::test]
+async fn a_text_file_of_exactly_the_limit_is_imported() {
     let desk = Desk::with(Arc::new(NoModel)).await;
     let project = desk.project();
-    let big = desk.file("besar.txt", vec![b'a'; IMPORT_BYTES + 1]);
-    let folder = desk.device.dir.path().join("folder.md");
-    fs::create_dir(&folder).unwrap();
-    for path in [
-        desk.file("a.pdf", "%PDF"),
-        desk.file("tanpa-akhiran", "teks"),
-        desk.file("biner.txt", b"a\0b"),
-        desk.file("latin.txt", b"caf\xe9"),
-        desk.file("kosong.md", " \n"),
-        big,
-        folder,
-    ] {
-        assert_eq!(
-            code(desk.device.app.import_file(&project, &path, &new_id())),
-            "INVALID_INPUT",
-            "{path:?}"
-        );
-    }
-    let missing = desk.device.dir.path().join("hilang.txt");
-    assert_eq!(code(desk.device.app.import_file(&project, &missing, &new_id())), "INVALID_INPUT");
-    assert!(desk.board().documents.is_empty());
     let full = desk.file("pas.TXT", vec![b'a'; IMPORT_BYTES]);
     desk.device.app.import_file(&project, &full, &new_id()).unwrap();
 }
@@ -488,6 +502,7 @@ async fn every_command_follows_the_role_table() {
             code(app.delete_project(&project, 99, "Kampanye")),
             code(app.reopen_project(&project, 99)),
             code(app.start_task(&idle, 99, None, &[], &new_id())),
+            code(app.start_ready(&idle, 99, None, None, &new_id()).map(drop)),
             code(app.cancel_run(&run)),
             code(app.import_file(&project, &file, &new_id())),
             code(app.import_version("d", 1, &file)),
@@ -503,7 +518,7 @@ async fn every_command_follows_the_role_table() {
     ] {
         desk.become_role(role);
         let refused = change().into_iter().filter(|code| *code == "FORBIDDEN").count();
-        assert_eq!(refused, if can_change { 0 } else { 14 }, "{role}: {:?}", change());
+        assert_eq!(refused, if can_change { 0 } else { 15 }, "{role}: {:?}", change());
         assert_eq!(code(app.review(&review)) != "FORBIDDEN", can_review, "{role}");
         assert_eq!(code(app.decline_backup()) != "FORBIDDEN", can_back_up, "{role}");
         // Passphrase yang terlalu pendek cukup untuk melihat siapa yang sampai ke penyimpanan.
@@ -516,7 +531,7 @@ async fn every_command_follows_the_role_table() {
     let denied = "SELECT count(DISTINCT action), count(*) FROM audit_events WHERE outcome = 'denied'";
     let count: (i64, i64) =
         desk.storage().connection().query_row(denied, [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
-    assert_eq!(count, (15, 2 * 14 + 2 + 4 + 4), "tiap penolakan tercatat, termasuk yang berulang");
+    assert_eq!(count, (15, 2 * 15 + 2 + 4 + 4), "tiap penolakan tercatat, termasuk yang berulang");
 }
 
 /// AC-12: ID dari workspace lain sama saja dengan ID yang tidak ada.

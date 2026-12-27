@@ -1,0 +1,30 @@
+[package]
+name = "cosmus-voice"
+description = "Mikrofon dan pembaca suara lewat kemampuan bawaan macOS. Tidak punya jalan ke persetujuan, jaringan, atau penyimpanan."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[test]]
+name = "suara_macos"
+harness = false
+required-features = ["test-support"]
+
+[features]
+# Suara dari berkas dan pembacaan tanpa bunyi, untuk tes. Tidak pernah aktif di aplikasi.
+test-support = []
+
+# Salinan lint workspace. `unsafe` hanya untuk memanggil jembatan Swift, dan tiap blok wajib menjelaskan alasannya.
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+unimplemented = "deny"

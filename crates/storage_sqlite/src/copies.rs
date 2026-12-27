@@ -5,9 +5,11 @@ use std::{
     fs::{self, File},
     io::ErrorKind,
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
-use cosmus_secure_store::{Vault, stored_key};
+use cosmus_secure_store::{DataKey, Vault, stored_key};
+use rusqlite::Connection;
 
 use crate::{
     Actor, Binding, StagedBackup, StoreError, Workspace,
@@ -108,6 +110,50 @@ pub fn prune_copies(data_dir: &Path, vault: &dyn Vault, id: &str, now_ms: i64) -
     Ok(removed)
 }
 
+/// Menyimpan sebuah salinan yang ditulis `write` ke folder sementara. Yang terputus atau gagal tidak pernah terdaftar.
+fn shelve(
+    data_dir: &Path,
+    id: &str,
+    now_ms: i64,
+    write: impl FnOnce(&Path) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    let shelf = data_dir.join(FOLDER);
+    connection::prepare_dir(&shelf)?;
+    let shelf = shelf.join(id);
+    connection::prepare_dir(&shelf)?;
+    for name in names(&shelf)?.iter().filter(|name| name.ends_with(".part")) {
+        fs::remove_dir_all(shelf.join(name))?;
+    }
+    let part = shelf.join(format!("{now_ms}.part"));
+    let made = connection::prepare_dir(&part)
+        .and_then(|()| write(&part))
+        .and_then(|()| Ok(fs::rename(&part, shelf.join(now_ms.to_string()))?));
+    if made.is_err() {
+        let _ = fs::remove_dir_all(&part);
+    }
+    made
+}
+
+/// Salinan data versi sebelumnya, dibuat tepat sebelum migrasinya. Susunannya belum dinaikkan, jadi versi sebelumnya
+/// masih bisa memulihkannya. Tanpa salinan ini migrasinya tidak dimulai.
+pub(crate) fn keep_before_upgrade(
+    conn: &Connection,
+    key: &DataKey,
+    data_dir: &Path,
+    id: &str,
+) -> Result<(), StoreError> {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let now_ms = i64::try_from(since.as_millis()).unwrap_or(i64::MAX);
+    shelve(data_dir, id, now_ms, |part| {
+        let file = part.join(DATABASE);
+        connection::snapshot(conn, key, &file)?;
+        copy_artifacts(&workspace_folder(data_dir, id)?.join("artifacts"), &part.join("artifacts"))?;
+        let copy = connection::open(&file, key)?;
+        let answer: String = copy.query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))?;
+        if answer == "ok" { Ok(()) } else { Err(StoreError::DamagedRow) }
+    })
+}
+
 impl Workspace {
     /// Membuat cadangan otomatis bila yang terbaru sudah lewat sehari. Salinannya baru terdaftar sesudah dibuka lagi dan
     /// diperiksa, sehingga yang rusak tidak pernah menggeser yang baik.
@@ -121,26 +167,11 @@ impl Workspace {
         if !self.audit_intact()? {
             return Err(StoreError::AuditBroken);
         }
-        let shelf = data_dir.join(FOLDER);
-        connection::prepare_dir(&shelf)?;
-        let shelf = shelf.join(id);
-        connection::prepare_dir(&shelf)?;
-        for name in names(&shelf)?.iter().filter(|name| name.ends_with(".part")) {
-            fs::remove_dir_all(shelf.join(name))?;
-        }
-        let part = shelf.join(format!("{now_ms}.part"));
-        let made = self.copy_into(&part, &binding).and_then(|()| {
-            fs::rename(&part, shelf.join(now_ms.to_string()))?;
-            Ok(true)
-        });
-        if made.is_err() {
-            let _ = fs::remove_dir_all(&part);
-        }
-        made
+        shelve(data_dir, id, now_ms, |part| self.copy_into(part, &binding))?;
+        Ok(true)
     }
 
     fn copy_into(&self, folder: &Path, binding: &Binding) -> Result<(), StoreError> {
-        connection::prepare_dir(folder)?;
         let head = self.head()?;
         self.snapshot_to(&folder.join(DATABASE))?;
         copy_artifacts(&self.artifacts, &folder.join("artifacts"))?;
@@ -181,10 +212,10 @@ impl StagedBackup {
         let key = stored_key(vault, &dek_name(id))?.ok_or(StoreError::KeyLost)?;
         let staged = Self::empty(data_dir, binding, by, key)?;
         // Salinan yang masih punya WAL dibaca lewat Backup API, supaya baris terakhirnya ikut.
-        let source = Workspace::at(&folder.join(DATABASE), same_key(&staged.dek), binding)
+        // Yang dinaikkan ke susunan sekarang hanya hasil pulihannya.
+        connection::open(&folder.join(DATABASE), &staged.dek)
+            .and_then(|source| connection::snapshot(&source, &staged.dek, &staged.folder.join(DATABASE)))
             .map_err(crate::backup::damaged)?;
-        source.snapshot_to(&staged.folder.join(DATABASE)).map_err(crate::backup::damaged)?;
-        drop(source);
         copy_artifacts(&folder.join("artifacts"), &staged.folder.join("artifacts"))?;
         staged.check().map_err(crate::backup::damaged)?;
         Ok(staged)

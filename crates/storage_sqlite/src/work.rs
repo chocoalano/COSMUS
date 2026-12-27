@@ -6,6 +6,7 @@ use cosmus_approval::Denied;
 use cosmus_domain::{
     address::BaseUrl,
     automation::Purpose,
+    cost::Price,
     crew::{Verdict, stuck, verdict},
     is_readable, new_id,
     schedule::is_date,
@@ -25,9 +26,11 @@ use crate::{
     audit::Entry,
     automation::write_proof,
     chat::can_go_on,
+    connectors::{self, MissionJob},
+    control::{self, ControlJob},
     crew::{self, Stage},
     documents::version_text,
-    hex, hex_digest,
+    hex, hex_digest, learned,
     ledger::{CALL_COLUMNS, call_at},
     plans,
     replies::{self, is_going_out},
@@ -137,6 +140,20 @@ pub struct Assignment {
     pub is_stuck: bool,
 }
 
+/// Tugas yang bisa dimulai sekarang, atau yang tinggal menunggu tugas sebelumnya disetujui.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadyWork {
+    pub task_id: String,
+    pub project_id: String,
+    pub agent_id: String,
+    pub title: String,
+    pub template: Template,
+    pub status: TaskStatus,
+    pub version: i64,
+    /// Tugas pertama yang belum disetujui.
+    pub waits_for: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prerequisite {
     pub task_id: String,
@@ -176,6 +193,8 @@ pub enum How<'a> {
         limits: Limits,
         digest: &'a str,
     },
+    /// Langkahnya dipilih agen coding di luar COSMUS. Tidak ada model yang dipanggil.
+    Guest,
 }
 
 /// Model yang dipilih untuk sebuah run.
@@ -213,6 +232,8 @@ pub struct ModelProfile {
     pub scope: String,
     /// `None` untuk model lokal.
     pub cloud: Option<CloudModel>,
+    /// `None` untuk model lokal, dan untuk koneksi yang harganya belum diisi.
+    pub price: Option<Price>,
     pub version: i64,
 }
 
@@ -250,6 +271,9 @@ pub struct Job {
     pub is_check: bool,
     /// Percakapan yang diminta dibalas orangnya. Hasilnya adalah isi pesannya.
     pub replies_to: Option<String>,
+    /// Hanya untuk run yang mengendalikan sebuah aplikasi.
+    pub control: Option<ControlJob>,
+    pub mission: Option<MissionJob>,
     pub model_ref: Option<String>,
     pub limits: Option<Limits>,
     pub cloud: Option<CloudModel>,
@@ -591,6 +615,34 @@ impl Workspace {
         Ok(found)
     }
 
+    /// Yang siap dari semua proyek aktif, selama agennya masih bekerja. Urutannya sama dengan daftar di halaman Tugas.
+    pub fn ready_work(&self) -> Result<Vec<ReadyWork>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT t.id, t.project_id, t.agent_id, t.title, t.template_key, t.status, t.version, \
+             (SELECT p.id FROM task_dependencies d JOIN tasks p ON p.id = d.prerequisite_task_id \
+              WHERE d.task_id = t.id AND NOT EXISTS (SELECT 1 FROM task_reviews v WHERE v.task_id = p.id \
+              AND v.decision = 'approved') ORDER BY p.created_at_ms, p.id LIMIT 1) \
+             FROM tasks t JOIN projects o ON o.id = t.project_id AND o.status = 'active' \
+             JOIN agents a ON a.id = t.agent_id AND a.active = 1 AND a.archived_at_ms IS NULL \
+             WHERE t.status IN ('ready', 'revision_requested') \
+             ORDER BY CASE t.priority WHEN 'high' THEN 0 WHEN 'low' THEN 2 ELSE 1 END, t.due_on IS NULL, t.due_on, \
+             t.created_at_ms, t.id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(ReadyWork {
+                task_id: row.get(0)?,
+                project_id: row.get(1)?,
+                agent_id: row.get(2)?,
+                title: row.get(3)?,
+                template: word(row, 4, Template::parse)?,
+                status: word(row, 5, TaskStatus::parse)?,
+                version: row.get(6)?,
+                waits_for: row.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn agent_xp(&self) -> Result<HashMap<String, i64>, StoreError> {
         let mut statement =
             self.conn.prepare("SELECT agent_id, sum(points) FROM xp_events GROUP BY agent_id")?;
@@ -623,7 +675,8 @@ impl Workspace {
     pub fn profiles(&self) -> Result<Vec<ModelProfile>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT id, title, model_ref, coalesce(json_extract(parameters_json, '$.scope'), 'local'), version, \
-             route, provider_key, region_key, base_url FROM model_profiles WHERE active = 1 ORDER BY title, id",
+             route, provider_key, region_key, base_url, k.input_micros, k.output_micros FROM model_profiles p \
+             LEFT JOIN model_prices k ON k.profile_id = p.id WHERE active = 1 ORDER BY title, id",
         )?;
         let rows = statement.query_map([], |row| {
             Ok(ModelProfile {
@@ -633,6 +686,10 @@ impl Workspace {
                 scope: row.get(3)?,
                 version: row.get(4)?,
                 cloud: cloud_at(row, 5)?,
+                price: row
+                    .get::<_, Option<i64>>(9)?
+                    .zip(row.get(10)?)
+                    .map(|(input, output)| Price { input, output }),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -667,6 +724,10 @@ impl Workspace {
         request: &RunRequest<'_>,
         proof: Option<&NewProof<'_>>,
     ) -> Result<String, StoreError> {
+        // Hanya bagian dari sesi yang disetujui, lewat `start_control`.
+        if matches!(request.how, How::Guest) {
+            return Err(StoreError::InvalidState);
+        }
         let mut payload = vec![request.task_id.to_owned(), format!("{:?}", request.how)];
         payload.extend(request.sources.iter().map(|source| format!("{source:?}")));
         let payload: Vec<&str> = payload.iter().map(String::as_str).collect();
@@ -691,16 +752,29 @@ impl Workspace {
         request: &RunRequest<'_>,
         proof: Option<&NewProof<'_>>,
     ) -> Result<String, StoreError> {
+        let id = if let How::Cloud { run_id, .. } = request.how { run_id.to_owned() } else { new_id() };
+        self.enqueue_as(tx, by, request, proof, &id)
+    }
+
+    /// Seperti [`Self::enqueue`], dengan ID run yang sudah ditentukan.
+    pub(crate) fn enqueue_as(
+        &self,
+        tx: &Connection,
+        by: &Actor<'_>,
+        request: &RunRequest<'_>,
+        proof: Option<&NewProof<'_>>,
+        id: &str,
+    ) -> Result<String, StoreError> {
         let task = stored_task(tx, request.task_id, Some(request.expected_version))?;
         let stage = crew::stage(tx, request.task_id, task.status)?;
         let agent_id = match &stage {
             Some(Stage::Check { work }) => crew::checker_of(tx, work)?,
-            _ => task.agent_id,
+            _ => task.agent_id.clone(),
         };
         let Some(agent_id) = agent_id.as_deref() else { return Err(StoreError::InvalidState) };
         let kind = match request.how {
             How::Rules => ExecutionKind::Rules,
-            How::Local { .. } | How::Cloud { .. } => ExecutionKind::Model,
+            How::Local { .. } | How::Cloud { .. } | How::Guest => ExecutionKind::Model,
         };
         if !task.status.can_become(TaskStatus::Queued) || task.template.kind() != kind {
             return Err(StoreError::InvalidState);
@@ -713,7 +787,7 @@ impl Workspace {
         check_sources(tx, &task.project_id, request.sources)?;
 
         let model = match request.how {
-            How::Rules => None,
+            How::Rules | How::Guest => None,
             How::Local { profile_id, profile_version: version, limits } => {
                 let (route, digest) = (Route::Gguf, None);
                 let model_ref = usable_profile(tx, route, profile_id, version)?;
@@ -774,8 +848,16 @@ impl Workspace {
             "agent_name": agent["name"], "agent_version": agent["version"], "role": agent["role"],
             "colleagues": colleagues, "inputs": inputs, "revises": revises, "checks": checks, "fixes": fixes,
         });
-        let id = if let How::Cloud { run_id, .. } = request.how { run_id.to_owned() } else { new_id() };
         let model = model.as_ref();
+        let recalled = match model {
+            Some(model) if request.sources.is_empty() && checks.is_none() => {
+                let results = inputs.iter().filter_map(|input| input["run_id"].as_str());
+                let room = learned::room(tx, model.limits, &snapshot, results.chain(revises.as_deref()))?;
+                learned::recalled(tx, (request.task_id, &task), id, room)?
+            }
+            _ => Vec::new(),
+        };
+        let sources = if request.sources.is_empty() { &recalled } else { request.sources };
         tx.execute(
             "INSERT INTO task_runs (id, task_id, project_id, agent_id, requested_by, requested_from, status, route, \
              model_profile_id, profile_version, model_ref, input_token_limit, output_token_limit, max_model_calls, \
@@ -802,13 +884,13 @@ impl Workspace {
             ],
         )?;
         if let Some(work) = checks {
-            tx.execute("INSERT INTO check_runs (run_id, work_run_id) VALUES (?1, ?2)", [&id, work])?;
+            tx.execute("INSERT INTO check_runs (run_id, work_run_id) VALUES (?1, ?2)", [id, work])?;
         }
         if let (Some(digest), Some(proof)) = (model.and_then(|model| model.digest), proof) {
-            let proof_id = write_proof(tx, by, proof, Purpose::ExternalSend, &id)?;
-            approve_egress(tx, by, &id, digest, Some(&proof_id))?;
+            let proof_id = write_proof(tx, by, proof, Purpose::ExternalSend, id)?;
+            approve_egress(tx, by, id, digest, Some(&proof_id))?;
         }
-        for (ordinal, source) in (1..).zip(request.sources) {
+        for (ordinal, source) in (1..).zip(sources) {
             tx.execute(
                 "INSERT INTO run_context (run_id, project_id, version_id, ordinal, start_scalar, end_scalar) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -816,18 +898,25 @@ impl Workspace {
             )?;
         }
         move_task(tx, request.task_id, task.status, TaskStatus::Queued, "run.queued", by.now_ms)?;
-        Ok(id)
+        Ok(id.to_owned())
     }
 
     /// Mengambil run lokal terlama yang antre.
     pub fn claim_run(&self, now_ms: i64) -> Result<Option<Job>, StoreError> {
-        self.claim(&[Route::Rules, Route::Gguf], None, false, now_ms)
+        self.claim(&[Route::Rules, Route::Gguf], false, None, false, now_ms)
     }
 
-    /// Hak peminta dan profil modelnya diperiksa lagi di sini, dan run yang tidak lolos ditutup tanpa dikerjakan.
+    /// Mengambil sesi agen coding. Punya jalur sendiri, karena agen yang lama berpikir tidak boleh menahan yang lain.
+    pub fn claim_guest_run(&self, now_ms: i64) -> Result<Option<Job>, StoreError> {
+        self.claim(&[Route::Rules], true, None, false, now_ms)
+    }
+
+    /// Hak peminta dan profil modelnya diperiksa lagi di sini, dan run yang tidak lolos ditutup tanpa dikerjakan. Sesi
+    /// kendali didahulukan, karena orangnya sedang menunggu di depan aplikasinya.
     pub(crate) fn claim(
         &self,
         routes: &[Route],
+        is_guest: bool,
         requested_by: Option<&str>,
         only_from_chat: bool,
         now_ms: i64,
@@ -842,8 +931,11 @@ impl Workspace {
                      AND route IN (SELECT value FROM json_each(?1)) AND (?2 IS NULL OR requested_by = ?2) \
                      AND (NOT ?3 OR EXISTS (SELECT 1 FROM egress_approvals e WHERE e.run_id = task_runs.id \
                        AND e.proof_id IS NULL AND e.revoked_at_ms IS NULL)) \
-                     ORDER BY queued_at_ms, id LIMIT 1",
-                    params![routes, requested_by, only_from_chat],
+                     AND ?4 = EXISTS (SELECT 1 FROM control_sessions c WHERE c.run_id = task_runs.id \
+                       AND c.guest_id IS NOT NULL) \
+                     ORDER BY EXISTS (SELECT 1 FROM control_sessions c WHERE c.run_id = task_runs.id) DESC, \
+                     queued_at_ms, id LIMIT 1",
+                    params![routes, requested_by, only_from_chat, is_guest],
                     |row| Ok((row.get(0)?, word(row, 1, Route::parse)?, row.get(2)?, row.get(3)?)),
                 )
                 .optional()?;
@@ -950,6 +1042,8 @@ impl Workspace {
             )
             .optional()?
             .ok_or(StoreError::InvalidState)?;
+        control::close_steps(tx, run_id, now_ms)?;
+        connectors::close_calls(tx, run_id, now_ms)?;
         let was = if from == RunStatus::Queued { TaskStatus::Queued } else { TaskStatus::Running };
         let usual = if to == RunStatus::Succeeded { TaskStatus::Review } else { came_from };
         let (next, moved) = crew::next_after(tx, (&task_id, run_id), to, text)?.unwrap_or((usual, reason));
@@ -1076,6 +1170,9 @@ impl Workspace {
         move_task(tx, &task_id, TaskStatus::Review, next, reason, by.now_ms)?;
         let details = json!({ "run_id": new.run_id, "decision": new.decision.as_str(), "xp": xp });
         self.allowed(tx, by, "task.review", ("task", &task_id), details)?;
+        if !is_revision {
+            self.learn(tx, by, &task_id, new.run_id)?;
+        }
         Ok(xp)
     }
 
@@ -1593,6 +1690,15 @@ pub(crate) fn read_job(tx: &Connection, run_id: &str) -> Result<Job, StoreError>
         let kind = InputKind::Reading { is_cut, ends_newest };
         inputs.push(Input { label, text: text.ok_or(StoreError::TextGone)?, kind });
     }
+    let control = control::job_of(tx, run_id)?;
+    // Pemeriksanya menerima yang dibaca sesi kendalinya, seperti pelaksananya.
+    if control.is_none() {
+        inputs.extend(control::readings(tx, &task_id)?);
+    }
+    let mission = connectors::job_of(tx, run_id)?;
+    if mission.is_none() {
+        inputs.extend(connectors::replies(tx, &task_id)?);
+    }
     let revision = match (snapshot["revises"].as_str(), snapshot["fixes"].as_str()) {
         (Some(run), Some(check)) => {
             let text = |run: &str| -> Result<String, StoreError> {
@@ -1648,6 +1754,8 @@ pub(crate) fn read_job(tx: &Connection, run_id: &str) -> Result<Job, StoreError>
         revision,
         is_check: snapshot["checks"].is_string(),
         replies_to,
+        control,
+        mission,
         model_ref,
         limits,
         cloud,

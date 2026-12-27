@@ -14,10 +14,17 @@ pub enum Part {
     Telegram,
     /// Provider AI di luar perangkat.
     Cloud,
+    /// Layanan lain lewat Model Context Protocol.
+    Connectors,
+    /// Agen coding di komputer ini yang meminta sesi Kendali AI.
+    Guests,
+    /// Mikrofon, dan pembaca hasil.
+    Voice,
 }
 
 impl Part {
-    pub const ALL: [Self; 4] = [Self::Apps, Self::Agenda, Self::Telegram, Self::Cloud];
+    pub const ALL: [Self; 7] =
+        [Self::Apps, Self::Agenda, Self::Telegram, Self::Cloud, Self::Connectors, Self::Guests, Self::Voice];
 
     /// Bagian yang dibuka atau dipakai sebuah tindakan. Yang mematikan, mencabut, dan membatalkan tidak disebut, supaya
     /// wewenang lama selalu bisa ditutup.
@@ -26,7 +33,8 @@ impl Part {
             "target.permission" | "target.discover" | "target.add" | "target.enable" | "target.inspect"
             | "task.plan" | "workflow.create" | "workflow.save" | "workflow.activate"
             | "workflow.suggest" | "flow.request" | "flow.resume" | "proposal.accept" | "approval.ask"
-            | "approval.approve" | "automation.release" => Self::Apps,
+            | "approval.approve" | "automation.release" | "control.preview" | "control.start"
+            | "control.allow" | "film.on" | "vigil.places" | "vigil.preview" | "vigil.start" => Self::Apps,
             "source.permission" => Self::Agenda,
             "telegram.connect"
             | "telegram.unblock"
@@ -35,7 +43,11 @@ impl Part {
             | "telegram.resend"
             | "telegram.pair"
             | "telegram.allow_approval" => Self::Telegram,
-            "model.connect" | "model.check" | "cloud.allow" | "run.preview" => Self::Cloud,
+            "model.connect" | "model.check" | "model.price" | "cost.limit" | "cloud.allow"
+            | "run.preview" => Self::Cloud,
+            "connector.add" | "connector.sign_in" | "connector.read" | "connector.tools"
+            | "connector.preview" | "connector.start" | "connector.allow" => Self::Connectors,
+            "guest.add" => Self::Guests,
             _ => return None,
         })
     }

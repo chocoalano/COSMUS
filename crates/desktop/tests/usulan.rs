@@ -242,18 +242,18 @@ fn only_reading_is_chosen_for_a_new_chat_app(cx: &mut TestAppContext) {
     assert!(board(&window).targets[0].is_enabled && !board(&window).targets[0].reads_on_request);
 }
 
-/// Browser bisa dibaca dari layarnya, tetapi tidak bisa diketik atau diklik.
+/// Di browser hanya aksi yang bisa diikat ke sebuah situs yang bisa diizinkan. Yang lewat layar tidak ikut.
 #[gpui::test]
-fn a_browser_offers_only_reading(cx: &mut TestAppContext) {
+fn a_browser_offers_only_what_can_be_tied_to_a_site(cx: &mut TestAppContext) {
     let mut window = registered(Planner::new(), cx);
     behind(&mut window, "UPDATE automation_targets SET app_identity = 'com.google.Chrome'");
     window.click("menu-tugas");
     window.click("ke-workflow");
     window.click("aplikasi-0");
-    window.wait_for("Browser hanya boleh dibaca");
-    assert!(window.has("aksi-ui.read") && window.has("aksi-screen.read"));
-    for id in ["aksi-screen.type", "aksi-screen.press", "aksi-ui.set_text", "aksi-ui.invoke"] {
-        assert!(!window.has(id), "{id}");
+    window.wait_for("AI tidak bisa melakukannya sendiri");
+    for key in ActionKey::PLANNABLE {
+        let id = format!("aksi-{}", key.as_str());
+        assert_eq!(window.has(id.leak()), ActionKey::IN_BROWSER.contains(key), "{key:?}");
     }
 }
 

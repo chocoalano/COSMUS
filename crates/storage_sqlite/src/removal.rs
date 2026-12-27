@@ -21,6 +21,8 @@ use crate::{
 const TASKS_SHOWN: usize = 100;
 /// Tugas yang masih mungkin membutuhkan prasyaratnya.
 const UNFINISHED: &str = "status NOT IN ('approved','archived')";
+/// Dokumen yang berasal dari hasil tugas itu.
+const LEARNED: &str = "id = (SELECT document_id FROM learned_documents WHERE task_id = ?1)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Item<'a> {
@@ -97,8 +99,8 @@ impl Workspace {
         Ok(())
     }
 
-    /// Menghapus isi sebuah tugas bersama semua hasilnya. Prasyarat yang sudah disetujui juga dilepas, karena hasilnya
-    /// ikut hilang.
+    /// Menghapus isi sebuah tugas bersama semua hasilnya, juga yang sudah menjadi pengetahuan. Prasyarat yang sudah
+    /// disetujui juga dilepas, karena hasilnya ikut hilang.
     pub fn delete_task(
         &self,
         by: &Actor<'_>,
@@ -117,9 +119,13 @@ impl Workspace {
             move_task(&tx, id, task.status, TaskStatus::Archived, "task.deleted", by.now_ms)?;
         }
         erase_tasks(&tx, "SELECT id FROM tasks WHERE id = ?1", id, by.now_ms)?;
-        let details = json!({ "released": released, "results": impact.results });
+        erase_documents(&tx, LEARNED, id, by.now_ms)?;
+        let details =
+            json!({ "released": released, "results": impact.results, "documents": impact.documents });
         self.allowed(&tx, by, "task.delete", ("task", id), details)?;
         tx.commit()?;
+        // Yang gagal dihapus dicoba lagi bersama pembersihan berikutnya.
+        let _ = self.sweep_films();
         Ok(())
     }
 
@@ -206,6 +212,7 @@ impl Workspace {
         });
         self.allowed(&tx, by, "project.delete", ("project", id), details)?;
         tx.commit()?;
+        let _ = self.sweep_films();
         Ok(())
     }
 
@@ -280,10 +287,19 @@ fn impact(tx: &Connection, item: Item<'_>) -> Result<Impact, StoreError> {
             let task = stored_task(tx, id, None)?;
             let waiting = waiting_for(tx, id)?;
             let at_work = |status: TaskStatus| matches!(status, TaskStatus::Queued | TaskStatus::Running);
+            let learned = format!("SELECT count(*) FROM documents WHERE deleted_at_ms IS NULL AND {LEARNED}");
             Impact {
-                is_working: at_work(task.status) || waiting.iter().any(|task| at_work(task.status)),
+                is_working: at_work(task.status)
+                    || waiting.iter().any(|task| at_work(task.status))
+                    || count(
+                        "SELECT count(*) FROM learned_documents l JOIN document_versions v ON v.document_id = l.document_id \
+                         JOIN run_context x ON x.version_id = v.id JOIN task_runs r ON r.id = x.run_id \
+                         WHERE l.task_id = ?1 AND r.status IN ('queued','running')",
+                        id,
+                    )? > 0,
                 waiting,
                 tasks: 1,
+                documents: count(&learned, id)?,
                 results: count(
                     "SELECT count(*) FROM task_results s JOIN task_runs r ON r.id = s.run_id WHERE r.task_id = ?1",
                     id,
@@ -375,6 +391,16 @@ fn erase_tasks(tx: &Connection, mine: &str, id: &str, now_ms: i64) -> Result<(),
         format!("UPDATE task_results SET result_text = '' WHERE run_id IN ({runs})"),
         format!("UPDATE task_reviews SET note = '' WHERE task_id IN ({mine})"),
         format!("UPDATE task_runs SET snapshot_json = '{{}}' WHERE task_id IN ({mine})"),
+        format!("UPDATE control_sessions SET mandate_json = '{{}}' WHERE run_id IN ({runs})"),
+        format!("UPDATE control_rounds SET sent_text = NULL WHERE run_id IN ({runs})"),
+        format!("UPDATE guest_handoffs SET sent_text = NULL WHERE run_id IN ({runs})"),
+        format!("DELETE FROM recording_frames WHERE run_id IN ({runs})"),
+        format!("UPDATE control_steps SET step_json = '{{}}', seen_text = NULL WHERE run_id IN ({runs})"),
+        format!("UPDATE connector_missions SET mission_json = '{{}}' WHERE run_id IN ({runs})"),
+        format!("UPDATE connector_rounds SET sent_text = NULL WHERE run_id IN ({runs})"),
+        format!(
+            "UPDATE connector_calls SET arguments_json = '{{}}', reply_text = NULL WHERE run_id IN ({runs})"
+        ),
         format!("UPDATE plan_offers SET offer_json = '{{}}', material = '-' WHERE task_id IN ({mine})"),
         format!(
             "DELETE FROM task_dependencies WHERE task_id IN ({mine}) OR prerequisite_task_id IN ({mine})"
@@ -517,7 +543,7 @@ fn secret_names(
     let names = conn
         .prepare(
             "SELECT secret_ref FROM model_profiles WHERE secret_ref IS NOT NULL \
-             UNION SELECT secret_ref FROM telegram_connections",
+             UNION SELECT secret_ref FROM telegram_connections UNION SELECT secret_ref FROM connectors",
         )?
         .query_map([], |row| row.get(0))?
         .collect::<Result<_, _>>()?;

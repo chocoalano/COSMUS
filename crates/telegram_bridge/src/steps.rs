@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 
-use cosmus_approval::{Action, Control, ControlKind, Pane, Place, Step, Way};
+use cosmus_approval::{Action, Control, ControlKind, Expect, Pane, Place, Shortcut, Step, Stroke, Way};
 use cosmus_domain::{automation::Risk, spelled};
 
 pub const fn risk(risk: Risk) -> &'static str {
@@ -42,15 +42,63 @@ pub fn step(number: usize, step: &Step) -> String {
         }
         Action::Invoke { control, expect } => {
             let _ = write!(text, "Menekan {} di {app}", named(control));
-            if let Some(expect) = expect {
-                let _ = write!(
-                    text,
-                    "\nSelesai bila {} berisi “{}”",
-                    named(&expect.control),
-                    written(&expect.text)
-                );
-            }
+            text.push_str(&proof(expect.as_ref()));
             control.window.as_ref()
+        }
+        Action::Select { control, choice } => {
+            let _ = write!(text, "Memilih “{}” di {} di {app}", written(choice), named(control));
+            control.window.as_ref()
+        }
+        Action::Menu { window, path, expect } => {
+            let path: Vec<_> = path.iter().map(|name| spelled(name)).collect();
+            let _ = write!(text, "Memilih menu “{}” di {app}", path.join(" > "));
+            text.push_str(&proof(expect.as_ref()));
+            window.as_ref()
+        }
+        Action::Key { control, stroke, expect } => {
+            let stroke = match stroke {
+                Stroke::Tab => "Tab",
+                Stroke::BackTab => "Shift+Tab",
+                Stroke::Enter => "Enter",
+                Stroke::Escape => "Escape",
+            };
+            let _ = write!(text, "Menekan {stroke} di {} di {app}", named(control));
+            if stroke == "Enter" {
+                text.push_str("\nEnter bisa mengirim yang sudah diisi");
+            }
+            text.push_str(&proof(expect.as_ref()));
+            control.window.as_ref()
+        }
+        Action::Shortcut { window, shortcut, expect } => {
+            let shortcut = match shortcut {
+                Shortcut::New => "Baru (⌘N)",
+                Shortcut::Open => "Buka (⌘O)",
+                Shortcut::Save => "Simpan (⌘S)",
+                Shortcut::Find => "Cari (⌘F)",
+                Shortcut::SelectAll => "Pilih semua (⌘A)",
+                Shortcut::Undo => "Urungkan (⌘Z)",
+                Shortcut::Redo => "Ulangi (⇧⌘Z)",
+            };
+            let _ = write!(text, "Menjalankan pintasan {shortcut} di {app}");
+            text.push_str(&proof(expect.as_ref()));
+            window.as_ref()
+        }
+        Action::OpenFile { file } => {
+            let _ = write!(
+                text,
+                "Membuka berkas ini di {app}:\n“{}”\nAplikasi itu bisa menyimpan atau mengunggah isinya",
+                spelled(&file.path)
+            );
+            None
+        }
+        Action::OpenUrl { address } => {
+            let _ = write!(
+                text,
+                "Membuka alamat ini di {app}, dengan akun yang sedang masuk di sana:\n“{}”\nMembuka sebuah alamat bisa \
+                 langsung menjalankan sesuatu di situsnya",
+                spelled(address)
+            );
+            None
         }
         Action::ScreenRead { window } => {
             let _ = write!(text, "Membaca layar {app}");
@@ -72,13 +120,18 @@ pub fn step(number: usize, step: &Step) -> String {
         }
         Action::ScreenPress { mark, expect } => {
             let _ = write!(text, "Menekan tulisan “{}” di {app}", spelled(&mark.text));
-            match expect {
-                Some(expect) => {
-                    let _ = write!(text, "\nSelesai bila “{}” muncul", written(expect));
-                }
-                None => text.push_str("\nCOSMUS tidak bisa memastikan hasilnya sendiri"),
-            }
+            text.push_str(&sign(expect.as_ref()));
             mark.window.as_ref()
+        }
+        Action::ScreenDrag { from, to, expect } => {
+            let _ = write!(
+                text,
+                "Menarik tulisan “{}” ke “{}” di {app}, lalu melepasnya di sana",
+                spelled(&from.text),
+                spelled(&to.text)
+            );
+            text.push_str(&sign(expect.as_ref()));
+            from.window.as_ref()
         }
         Action::ScreenScroll { window, pane, way, pages } => {
             let pane = match pane {
@@ -121,6 +174,9 @@ pub fn step(number: usize, step: &Step) -> String {
     if let Some(window) = window {
         let _ = write!(text, "\nJendela: {}", spelled(window));
     }
+    if let Some(origin) = step.action.control().and_then(|control| control.origin.as_ref()) {
+        let _ = write!(text, "\nSitus: {}", spelled(origin));
+    }
     if let Some(taken) = &step.taken {
         let _ = write!(
             text,
@@ -138,9 +194,24 @@ fn named(control: &Control) -> String {
         ControlKind::Text => "teks",
         ControlKind::Button => "tombol",
         ControlKind::CheckBox => "kotak centang",
+        ControlKind::PopUp => "pilihan",
     };
     let name = control.label.as_ref().or(control.identifier.as_ref()).map(|name| spelled(name));
     format!("{kind} “{}”", name.unwrap_or_default())
+}
+
+fn proof(expect: Option<&Expect>) -> String {
+    expect.map_or_else(String::new, |expect| {
+        format!("\nSelesai bila {} berisi “{}”", named(&expect.control), written(&expect.text))
+    })
+}
+
+/// Untuk yang dilakukan lewat layar.
+fn sign(expect: Option<&String>) -> String {
+    expect.map_or_else(
+        || "\nCOSMUS tidak bisa memastikan hasilnya sendiri".into(),
+        |expect| format!("\nSelesai bila “{}” muncul", written(expect)),
+    )
 }
 
 fn written(value: &str) -> String {

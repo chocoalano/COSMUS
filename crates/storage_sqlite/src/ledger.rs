@@ -7,7 +7,7 @@ use cosmus_domain::{
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, ToSql, params};
 use serde_json::json;
 
-use crate::{Outcome, StoreError, Workspace, audit::Entry, word, work::journal};
+use crate::{Outcome, StoreError, Workspace, audit::Entry, costs::settle_cost, word, work::journal};
 
 const ROWS: usize = 100;
 
@@ -46,6 +46,8 @@ pub struct Call {
     pub usage_state: UsageState,
     pub input: Option<i64>,
     pub output: Option<i64>,
+    /// Sepersejuta dolar. Selama pemakaiannya belum dilaporkan, ini cadangannya. `None` bila tidak ada harganya.
+    pub cost: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +82,8 @@ pub struct Ledger {
     pub total: i64,
     pub reported: i64,
     pub unknown: i64,
+    /// Sepersejuta dolar, termasuk cadangan panggilan yang pemakaiannya belum dilaporkan.
+    pub cost: i64,
     /// Run aturan lokal. Tidak memakai token.
     pub local_runs: i64,
     pub entries: Vec<LedgerEntry>,
@@ -97,8 +101,8 @@ pub struct LedgerEntry {
     pub call: Option<Call>,
 }
 
-pub(crate) const CALL_COLUMNS: &str =
-    "c.id, c.provider_key, c.provider_scope, c.model_ref, c.usage_state, u.input_tokens, u.output_tokens";
+pub(crate) const CALL_COLUMNS: &str = "c.id, c.provider_key, c.provider_scope, c.model_ref, c.usage_state, u.input_tokens, u.output_tokens, \
+     (SELECT coalesce(actual_micros, reserved_micros) FROM call_costs WHERE call_id = c.id)";
 
 pub(crate) fn call_at(row: &Row<'_>, first: usize) -> rusqlite::Result<Call> {
     Ok(Call {
@@ -109,6 +113,7 @@ pub(crate) fn call_at(row: &Row<'_>, first: usize) -> rusqlite::Result<Call> {
         usage_state: word(row, first + 4, UsageState::parse)?,
         input: row.get(first + 5)?,
         output: row.get(first + 6)?,
+        cost: row.get(first + 7)?,
     })
 }
 
@@ -265,6 +270,7 @@ impl Workspace {
             )
             .optional()?
             .ok_or(StoreError::Missing)?;
+        settle_cost(tx, call_id, usage)?;
         let payload =
             json!({ "call_id": call_id, "input_tokens": usage.input, "output_tokens": usage.output });
         journal(tx, ("run", &run_id), "usage.receipt_committed", &payload, now_ms)?;
@@ -298,14 +304,14 @@ impl Workspace {
         }
         let from = format!(
             "FROM task_runs r LEFT JOIN model_calls c ON c.run_id = r.id AND c.dispatched_at_ms IS NOT NULL \
-             LEFT JOIN usage_receipts u ON u.call_id = c.id WHERE {}",
+             LEFT JOIN usage_receipts u ON u.call_id = c.id LEFT JOIN call_costs k ON k.call_id = c.id WHERE {}",
             conditions.join(" AND ")
         );
         let mut ledger = self.conn.query_row(
             &format!(
                 "SELECT coalesce(sum(u.input_tokens), 0), coalesce(sum(u.output_tokens), 0), \
                  coalesce(sum(u.total_tokens), 0), count(u.call_id), count(c.id) - count(u.call_id), \
-                 count(*) - count(c.id) {from}"
+                 count(*) - count(c.id), coalesce(sum(coalesce(k.actual_micros, k.reserved_micros)), 0) {from}"
             ),
             &*values,
             |row| {
@@ -316,6 +322,7 @@ impl Workspace {
                     reported: row.get(3)?,
                     unknown: row.get(4)?,
                     local_runs: row.get(5)?,
+                    cost: row.get(6)?,
                     ..Ledger::default()
                 })
             },

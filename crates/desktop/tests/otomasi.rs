@@ -7,7 +7,9 @@ use std::{sync::Arc, sync::atomic::Ordering::SeqCst, time::Duration};
 
 use common::{Backstage, layar::control, until, window::Window};
 use cosmus_app_core::{Board, Definition, Flow, Reader, StepDraft, new_id};
-use cosmus_approval::{Action, Around, ControlKind, Expect, Frame};
+use cosmus_approval::{
+    Action, Around, Control, ControlKind, Digest, Document, Expect, Frame, Mark, Shortcut, Stroke,
+};
 use cosmus_desktop::Screen;
 use cosmus_domain::automation::{ActionKey, FlowStatus, Purpose};
 use cosmus_platform_bridge::{Outcome, Permission};
@@ -440,6 +442,254 @@ fn a_button_can_name_the_text_that_proves_it_worked(cx: &mut TestAppContext) {
     assert_eq!((&steps[1].action, steps[1].ask.as_deref()), (&write(""), Some("Judul laporannya apa?")));
 }
 
+/// Memilih sebuah berkas lewat dialog milik OS.
+fn choose_file(window: &mut Window, path: std::path::PathBuf) {
+    window.click("pilih-berkas");
+    until("dialog berkas", || {
+        window.cx.run_until_parked();
+        window.cx.did_prompt_for_paths()
+    });
+    window.cx.simulate_path_prompt_response(|_| Some(vec![path]));
+    window.settle();
+}
+
+/// AC-48: tiap aksi baru punya isiannya sendiri, dan yang tersimpan persis yang diisi.
+#[gpui::test]
+fn every_new_action_is_composed_from_its_own_form(cx: &mut TestAppContext) {
+    let mut window = composing("Ekspor laporan", cx);
+    let courier = control(ControlKind::PopUp, "Kurir");
+    window.back.screen.screen().extra = vec![courier.clone()];
+
+    window.click("pilih-aksi-ui.select");
+    window.click("periksa-aplikasi");
+    window.click("kontrol-0");
+    window.fill("pilihan", "Kilat");
+    window.click("tambah-langkah");
+    window.wait_for("Memilih Kilat di Kurir di Editor kerja");
+
+    window.click("pilih-aksi-ui.menu");
+    window.fill("jalur-menu", "Berkas > Hapus > Semua");
+    window.click("tambah-langkah");
+    window.wait_for("hanya boleh Anda tekan sendiri");
+    retype(&mut window, "jalur-menu", "Berkas> Ekspor >PDF");
+    window.click("tanda-1");
+    window.fill("teks-tanda", "Selesai");
+    window.click("tambah-langkah");
+    window.wait_for("Memilih menu Berkas > Ekspor > PDF di Editor kerja");
+
+    window.click("pilih-aksi-ui.key");
+    window.click("kontrol-1");
+    window.assert_hidden("Tanda selesai");
+    window.click("tambah-langkah");
+    window.wait_for("Menekan Tab di kolom Judul di Editor kerja");
+    window.click("pilih-aksi-ui.key");
+    window.click("kontrol-1");
+    window.click("tombol-enter");
+    window.wait_for("Tanda selesai");
+    window.click("tambah-langkah");
+    window.wait_for("Menekan Enter di kolom Judul di Editor kerja");
+
+    window.click("pilih-aksi-ui.shortcut");
+    window.click("pintasan-5");
+    window.click("tambah-langkah");
+    window.wait_for("Menjalankan pintasan Urungkan (⌘Z) di Editor kerja");
+
+    window.click("pilih-aksi-app.open_file");
+    window.click("tambah-langkah");
+    window.wait_for("Pilih berkasnya dulu.");
+    let folder = window.back.data.canonicalize().unwrap();
+    std::fs::write(folder.join("jalan.sh"), "echo").unwrap();
+    choose_file(&mut window, folder.join("jalan.sh"));
+    window.wait_for("Berkas ini tidak bisa dipakai.");
+    std::fs::write(folder.join("Laporan.txt"), "stok 40").unwrap();
+    choose_file(&mut window, folder.join("Laporan.txt"));
+    window.wait_for("Laporan.txt · ");
+    window.click("tambah-langkah");
+    window.wait_for("Membuka berkas Laporan.txt di Editor kerja");
+
+    // Mengubah lalu menyimpan tanpa mengganti apa pun tidak mengubah langkahnya.
+    for step in 0..6 {
+        window.click(format!("ubah-langkah-{step}").leak());
+        window.click("tambah-langkah");
+    }
+    window.click("simpan-versi");
+    window.wait_for("Versi 1 belum aktif");
+    let field = || control(ControlKind::TextField, "Judul");
+    let actions: Vec<_> = latest(&window).steps.into_iter().map(|step| step.action).collect();
+    let file = Document {
+        path: folder.join("Laporan.txt").to_str().unwrap().into(),
+        bytes: 7,
+        sha256: Digest::of_text("stok 40").to_string(),
+    };
+    assert_eq!(
+        actions,
+        [
+            Action::Select { control: courier, choice: "Kilat".into() },
+            Action::Menu {
+                window: None,
+                path: ["Berkas", "Ekspor", "PDF"].map(String::from).into(),
+                expect: Some(Expect { control: field(), text: "Selesai".into() }),
+            },
+            Action::Key { control: field(), stroke: Stroke::Tab, expect: None },
+            Action::Key { control: field(), stroke: Stroke::Enter, expect: None },
+            Action::Shortcut { window: None, shortcut: Shortcut::Undo, expect: None },
+            Action::OpenFile { file },
+        ]
+    );
+    effects(&mut window, &[]);
+}
+
+/// AC-53 dan T153: alamatnya ditulis orangnya, disimpan dalam satu bentuk, dan tampil utuh di pertanyaannya.
+#[gpui::test]
+fn an_address_is_composed_and_approved_in_full(cx: &mut TestAppContext) {
+    let mut window = workflows(cx);
+    window.click("lepas-otomasi");
+    window.wait_for("Otomasi siap");
+    window.back.screen.screen().is_browser = true;
+    window.click("cari-aplikasi");
+    window.click("daftarkan-0");
+    assert!(!window.has("aksi-app.open_file"), "browser tidak menerima berkas");
+    window.click("aksi-app.open_url");
+    window.click("izinkan-aplikasi");
+    window.wait_for("Editor kerja diizinkan");
+    window.click("workflow-baru");
+    window.fill("nama-workflow", "Buka toko");
+    window.click("buat-workflow");
+    window.wait_for("Susun langkah");
+    window.click("pilih-aplikasi-0");
+    window.click("pilih-aksi-app.open_url");
+    for refused in ["", "http://toko.contoh.id/", "https://localhost/", "toko.contoh.id/a b"] {
+        retype(&mut window, "alamat-web", refused);
+        window.click("tambah-langkah");
+        window.wait_for("Alamat ini tidak bisa dibuka.");
+    }
+    retype(&mut window, "alamat-web", " Toko.contoh.id/Pesanan?x=1 ");
+    window.click("tambah-langkah");
+    window.wait_for("Membuka alamat https://toko.contoh.id/Pesanan?x=1 di Editor kerja");
+    // Dibuka lagi untuk diubah, isinya bentuk yang tersimpan.
+    window.click("ubah-langkah-0");
+    window.click("tambah-langkah");
+    window.click("simpan-versi");
+    window.wait_for("Versi 1 belum aktif");
+    let open = Action::OpenUrl { address: "https://toko.contoh.id/Pesanan?x=1".into() };
+    let actions: Vec<_> = latest(&window).steps.into_iter().map(|step| step.action).collect();
+    assert_eq!(actions, std::slice::from_ref(&open));
+
+    window.click("aktifkan");
+    window.click("ajukan");
+    window.click("tinjau");
+    approve(&mut window);
+    flow_is(&mut window, FlowStatus::PendingApproval);
+    window.click("tinjau");
+    window.wait_for("https://toko.contoh.id/Pesanan?x=1");
+    window.wait_for("Bisa mengirim ke luar perangkat");
+    window.wait_for("setujui hanya bila Anda mengenal alamatnya");
+    window.assert_hidden("Jendela mana pun");
+    effects(&mut window, &[]);
+    approve(&mut window);
+    flow_is(&mut window, FlowStatus::Succeeded);
+    effects(&mut window, &[open]);
+}
+
+/// AC-54: kedua ujungnya dipilih dari yang terlihat, dan tampil di pertanyaannya.
+#[gpui::test]
+fn a_drag_is_composed_from_two_texts_of_one_window(cx: &mut TestAppContext) {
+    let mut window = composing("Pindahkan kartu", cx);
+    window.back.screen.screen().marks = ["Kartu stok", "Selesai", "Sampah"].map(String::from).into();
+    window.click("pilih-aksi-screen.drag");
+    window.click("periksa-aplikasi");
+    window.click("tulisan-0");
+    window.click("tambah-langkah");
+    window.wait_for("Pilih tempat melepasnya dulu.");
+    // Yang ditarik tidak ditawarkan sebagai tujuannya, jadi Selesai menjadi yang pertama.
+    window.click("tujuan-1");
+    window.click("tambah-langkah");
+    window.wait_for("hanya boleh Anda tekan sendiri");
+    window.click("tujuan-0");
+    window.fill("tanda-layar", "Selesai (1)");
+    window.click("tambah-langkah");
+    window.wait_for("Menarik tulisan Kartu stok ke Selesai di Editor kerja");
+    window.click("ubah-langkah-0");
+    window.click("tambah-langkah");
+    window.click("simpan-versi");
+    window.wait_for("Versi 1 belum aktif");
+    let mark = |text: &str| Mark { text: text.into(), window: None };
+    let drag = Action::ScreenDrag {
+        from: mark("Kartu stok"),
+        to: mark("Selesai"),
+        expect: Some("Selesai (1)".into()),
+    };
+    let actions: Vec<_> = latest(&window).steps.into_iter().map(|step| step.action).collect();
+    assert_eq!(actions, std::slice::from_ref(&drag));
+
+    window.click("aktifkan");
+    window.click("ajukan");
+    window.click("tinjau");
+    approve(&mut window);
+    flow_is(&mut window, FlowStatus::PendingApproval);
+    window.click("tinjau");
+    window.wait_for("Dilepas di");
+    window.wait_for("Bisa mengirim ke luar perangkat");
+    window.wait_for("Selesai bila “Selesai (1)” muncul");
+    window.click("tolak");
+    flow_is(&mut window, FlowStatus::Cancelled);
+    effects(&mut window, &[]);
+}
+
+/// AC-48 dan T143: yang disetujui untuk sebuah situs selalu menyebut situsnya, dan yang bukan milik situs mana pun tidak
+/// bisa diubah.
+#[gpui::test]
+fn a_step_on_a_site_is_composed_and_approved_with_its_site(cx: &mut TestAppContext) {
+    let mut window = permitted(cx);
+    let on_site = |kind, label, origin: &str| Control { origin: Some(origin.into()), ..control(kind, label) };
+    let shop = "https://toko.contoh.id";
+    window.back.screen.screen().extra = vec![
+        on_site(ControlKind::TextField, "Kota", shop),
+        on_site(ControlKind::Text, "Status", shop),
+        on_site(ControlKind::Text, "Iklan", "https://iklan.contoh.com"),
+        on_site(ControlKind::Button, "Simpan", shop),
+    ];
+    let city = on_site(ControlKind::TextField, "Kota", shop);
+    let write = Action::SetText { control: city, value: "Bogor".into() };
+    workflow(&mut window, std::slice::from_ref(&write));
+    window.click("ajukan");
+    window.click("tinjau");
+    approve(&mut window);
+    flow_is(&mut window, FlowStatus::PendingApproval);
+    window.click("tinjau");
+    window.wait_for("Mengisi kolom Kota di Editor kerja, situs https://toko.contoh.id");
+    window.wait_for("Bisa mengirim ke luar perangkat");
+    window.wait_for("Halamannya bisa mengirim isinya begitu tertulis");
+    window.click("tolak");
+    flow_is(&mut window, FlowStatus::Cancelled);
+
+    storage(&window)
+        .connection()
+        .execute_batch("UPDATE automation_targets SET app_identity = 'com.google.Chrome', grant_version = grant_version + 1")
+        .unwrap();
+    window.click("menu-kantor");
+    window.leave();
+    window.click("buka-0");
+    window.wait(Screen::Workspace);
+    window.back.screen.screen().is_browser = true;
+    window.click("menu-tugas");
+    window.click("ke-workflow");
+    window.click("workflow-0");
+    window.click("ubah-langkah");
+    window.click("pilih-aplikasi-0");
+    window.click("pilih-aksi-ui.set_text");
+    window.wait_for("Hanya kolom, pilihan, dan tombol di dalam halaman https yang bisa dipakai.");
+    window.click("periksa-aplikasi");
+    window.wait_for("Kota · Kolom satu baris · https://toko.contoh.id");
+    assert!(window.has("kontrol-0") && !window.has("kontrol-1"), "Judul tidak berada di sebuah situs");
+    window.click("batal-langkah");
+    window.click("pilih-aksi-ui.invoke");
+    window.click("kontrol-0");
+    window.wait_for("Status · Teks · https://toko.contoh.id");
+    window.assert_hidden("Iklan · Teks");
+    effects(&mut window, &[]);
+}
+
 /// AC-18: usulan yang bukan tulisan orang diberi label, dan tidak aktif sendiri.
 #[gpui::test]
 fn a_version_from_elsewhere_is_labelled_until_someone_activates_it(cx: &mut TestAppContext) {
@@ -478,9 +728,319 @@ fn an_incomplete_step_is_refused_with_a_reason(cx: &mut TestAppContext) {
     window.click("pilih-aksi-ui.set_text");
     window.click("tambah-langkah");
     window.wait_for("Pilih kontrolnya dulu");
+    // Tanpa langkah yang belum selesai itu, versinya kosong.
     window.click("simpan-versi");
+    window.click("simpan-tanpa");
     window.wait_for("1 sampai 20 langkah");
     assert!(board(&window).workflows[0].latest.is_none());
+}
+
+const SELECT_ALL: &str = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
+const PASTE: &str = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" };
+
+/// Penyusun yang kosong dengan Editor kerja sudah dipilih.
+fn composing<'a>(name: &str, cx: &'a mut TestAppContext) -> Window<'a> {
+    let mut window = permitted(cx);
+    window.click("workflow-baru");
+    window.fill("nama-workflow", name);
+    window.click("buat-workflow");
+    window.wait_for("Susun langkah");
+    window.click("pilih-aplikasi-0");
+    window
+}
+
+fn paste(window: &mut Window, id: &'static str, text: &str) {
+    window.click(id);
+    window.cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+    window.press(PASTE);
+}
+
+fn retype(window: &mut Window, id: &'static str, text: &str) {
+    window.click(id);
+    window.press(SELECT_ALL);
+    window.cx.simulate_input(text);
+}
+
+fn latest(window: &Window) -> Definition {
+    let workflow = board(window).workflows[0].clone();
+    Definition::read(&workflow.latest.expect("belum ada versi").definition).unwrap()
+}
+
+/// Baca nomor faktur, periksa awalannya, lalu isi kolom Judul. Disusun lewat layar dan sudah aktif.
+fn invoice<'a>(seen: &str, cx: &'a mut TestAppContext) -> Window<'a> {
+    let mut window = composing("Salin faktur", cx);
+    window.back.screen.screen().fields.insert("Isi".into(), seen.into());
+    window.click("pilih-aksi-ui.read");
+    window.click("periksa-aplikasi");
+    window.click("kontrol-0");
+    window.click("ambil-nilai");
+    window.click("tambah-langkah");
+    window.wait_for("Beri nama nilai yang diambil");
+    window.fill("nama-nilai", "Nomor faktur");
+    window.fill("sesudah-tulisan", "No. Faktur");
+    window.click("tambah-langkah");
+    window.wait_for("Mengambil nilai “Nomor faktur”: kode atau nomor sesudah tulisan “No. Faktur”.");
+
+    window.click("pilih-aksi-ui.set_text");
+    window.click("kontrol-1");
+    window.click("nilai-0");
+    assert!(!window.has("isi-langkah"), "nilainya tidak ditulis di sini");
+    window.click("pakai-syarat");
+    // Kode bukan angka, jadi tidak bisa dibandingkan besarnya.
+    assert!(!window.has("banding-4"));
+    window.click("banding-3");
+    window.click("tambah-langkah");
+    window.wait_for("Isi pembanding untuk syaratnya");
+    window.fill("teks-syarat", "INV-");
+    // Judulnya tetap tampil sesudah kolomnya terisi.
+    for title in ["Dari mana nilainya", "Perbandingan", "Bila tidak terpenuhi", "Pembandingnya"] {
+        window.wait_for(&format!("\"value\": \"{title}\""));
+    }
+    window.click("tambah-langkah");
+    window.wait_for("Diisi dengan nilai “Nomor faktur” yang dibaca sebelumnya.");
+    window.wait_for("Hanya bila “Nomor faktur” diawali “INV-”. Bila tidak, run-nya berhenti.");
+    window.click("simpan-versi");
+    window.wait_for("Versi 1 belum aktif");
+    window.wait_for("Anda ditanya lagi dengan nilai yang sebenarnya");
+    window.click("aktifkan");
+    window.wait_for("Aktif: versi 1");
+    window
+}
+
+/// AC-17, AC-21: nilai yang terbaca baru ditulis sesudah orangnya melihat nilai itu dan menyetujuinya.
+#[gpui::test]
+fn a_value_that_was_read_is_shown_and_approved_before_it_is_written(cx: &mut TestAppContext) {
+    let mut window = invoice("PT Contoh\nNo. Faktur: INV-0042", cx);
+    window.click("ajukan");
+    window.wait_for("Langkah 2 disusun sesudah nilainya terbaca, lalu ditanyakan lagi.");
+    window.click("tinjau");
+    window.wait_for("Jalankan tahap pertama Salin faktur?");
+    window.wait_for("Langkah 2 belum termasuk");
+    approve(&mut window);
+    until("tahap kedua", || board(&window).flows.len() == 2);
+    effects(&mut window, &[read()]);
+
+    window.wait_for("Langkah 2 sudah disusun dan menunggu persetujuan.");
+    window.click("tinjau-lanjutan");
+    window.wait_for("Jalankan tahap berikutnya dari Salin faktur?");
+    window.wait_for("Nilai “Nomor faktur” yang terbaca di langkah 1. Periksa dulu");
+    window.wait_for("INV-0042");
+    window.assert_hidden("belum termasuk");
+    approve(&mut window);
+    effects(&mut window, &[read()]);
+    window.click("tinjau");
+    approve(&mut window);
+    flow_is(&mut window, FlowStatus::Succeeded);
+    effects(&mut window, &[read(), write("INV-0042")]);
+    window.assert_hidden("belum bisa disusun");
+}
+
+/// Nilai yang meragukan tidak ditebak. Alasannya tampil, dan tidak ada yang diajukan.
+#[gpui::test]
+fn an_unclear_value_ends_with_its_reason_and_without_a_question(cx: &mut TestAppContext) {
+    let mut window = invoice("No. Faktur: INV-1\nNo. Faktur: INV-2", cx);
+    window.click("ajukan");
+    window.click("tinjau");
+    window.wait_for("Risiko");
+    approve(&mut window);
+    flow_is(&mut window, FlowStatus::Succeeded);
+    window.wait_for("Langkah 2 belum bisa disusun.");
+    assert_eq!(board(&window).flows.len(), 1);
+    effects(&mut window, &[read()]);
+}
+
+/// Langkah diubah di tempatnya. Run yang sudah diajukan tetap memakai versi yang lama.
+#[gpui::test]
+fn a_step_is_changed_in_its_place(cx: &mut TestAppContext) {
+    let mut window = permitted(cx);
+    workflow(&mut window, &[read(), write("lama"), press(None)]);
+    window.click("ajukan");
+    window.wait_for("Menunggu persetujuan");
+    window.click("workflow-0");
+    window.click("ubah-langkah");
+    window.click("ubah-langkah-1");
+    window.wait_for("Mengubah langkah 2");
+    window.wait_for("Sedang diubah di bawah");
+    window.click("naik-1");
+    window.click("hapus-langkah-0");
+    retype(&mut window, "isi-langkah", "Baris satu\nbaris dua");
+    window.click("tambah-langkah");
+    window.wait_for("hanya satu baris");
+    window.click("satukan-baris");
+    window.click("tambah-langkah");
+    window.assert_hidden("Mengubah langkah 2");
+    window.click("simpan-versi");
+    window.wait_for("Versi 2 belum aktif");
+    let actions: Vec<_> = latest(&window).steps.into_iter().map(|step| step.action).collect();
+    assert_eq!(actions, [read(), write("Baris satu baris dua"), press(None)]);
+    window.click("aktifkan");
+    window.wait_for("Aktif: versi 2");
+    assert_eq!(flow(&window).plan.steps[1].action, write("lama"));
+}
+
+/// Perubahan yang dibatalkan membiarkan langkahnya, dan yang kosong dari perubahan ditutup tanpa bertanya.
+#[gpui::test]
+fn a_cancelled_change_leaves_the_step_alone(cx: &mut TestAppContext) {
+    let mut window = permitted(cx);
+    workflow(&mut window, &[read(), write("lama")]);
+    window.click("ubah-langkah");
+    window.click("ubah-langkah-1");
+    retype(&mut window, "isi-langkah", "baru");
+    window.click("batal-langkah");
+    window.assert_hidden("Mengubah langkah 2");
+    window.click("ubah-langkah-0");
+    window.wait_for("Mengubah langkah 1");
+    window.click("batal-susun");
+    window.wait_for("Aktif: versi 1");
+    window.assert_hidden("Susun langkah");
+    assert_eq!(latest(&window).steps[1].action, write("lama"));
+}
+
+/// Langkah yang masih diisi tidak hilang diam-diam saat versinya disimpan.
+#[gpui::test]
+fn saving_asks_about_the_step_that_is_still_being_filled(cx: &mut TestAppContext) {
+    let mut window = composing("Isi laporan", cx);
+    window.click("pilih-aksi-ui.set_text");
+    window.click("periksa-aplikasi");
+    window.click("kontrol-1");
+    window.fill("isi-langkah", "Laporan mingguan");
+    window.click("simpan-versi");
+    window.wait_for("belum masuk ke daftar");
+    assert!(board(&window).workflows[0].latest.is_none());
+    window.click("lanjut-menyusun");
+    window.assert_hidden("belum masuk ke daftar");
+    window.wait_for("Laporan mingguan");
+    window.click("simpan-versi");
+    window.click("masukkan-lalu-simpan");
+    window.wait_for("Versi 1 belum aktif");
+    assert_eq!(latest(&window).steps[0].action, write("Laporan mingguan"));
+}
+
+/// Pindah tidak membuang susunannya. Orangnya memilih menyimpan, membuang, atau melanjutkan.
+#[gpui::test]
+fn leaving_a_draft_asks_first(cx: &mut TestAppContext) {
+    let mut window = permitted(cx);
+    workflow(&mut window, &[read(), write("lama")]);
+    window.click("ubah-langkah");
+    window.click("hapus-langkah-1");
+
+    // Halaman lain tidak menyentuhnya.
+    window.click("menu-tugas");
+    window.wait(Screen::Tasks);
+    window.click("ke-workflow");
+    window.wait_for("Susun langkah");
+
+    window.click("aplikasi-0");
+    window.wait_for("Perubahan di susunan ini belum disimpan");
+    window.wait_for("Susun langkah");
+    window.click("lanjut-menyusun");
+    window.assert_hidden("belum disimpan");
+    window.click("aplikasi-0");
+    window.click("simpan-dulu");
+    window.wait_for("Mengubah izin ini membatalkan run");
+    window.assert_hidden("Susun langkah");
+    assert_eq!(latest(&window).steps.len(), 1);
+
+    window.click("workflow-0");
+    window.click("ubah-langkah");
+    window.click("ubah-langkah-0");
+    window.click("ambil-nilai");
+    window.click("batal-susun");
+    window.wait_for("Perubahan di susunan ini belum disimpan");
+    window.click("buang-susunan");
+    window.assert_hidden("Susun langkah");
+    assert_eq!(latest(&window).steps[0].take, None);
+}
+
+/// Langkah yang dipindahkan ke tempat yang salah langsung disebut, dan tidak bisa disimpan.
+#[gpui::test]
+fn a_step_that_lost_its_value_is_named_while_composing(cx: &mut TestAppContext) {
+    let mut window = invoice("No. Faktur: INV-0042", cx);
+    window.click("ubah-langkah");
+    window.assert_hidden("Langkah 1: ");
+    window.click("naik-1");
+    window.wait_for("Langkah 1: Salah satu langkahnya memakai nilai");
+    window.click("simpan-versi");
+    window.settle();
+    assert_eq!(board(&window).workflows[0].latest.as_ref().unwrap().number, 1);
+    window.click("turun-0");
+    window.assert_hidden("Langkah 1: ");
+}
+
+/// Jawaban yang ditempel terlalu panjang tidak dipotong diam-diam dan tidak diajukan.
+#[gpui::test]
+fn an_answer_beyond_the_limit_is_not_requested(cx: &mut TestAppContext) {
+    let mut window = permitted(cx);
+    workflow(&mut window, &[write("")]);
+    paste(&mut window, "jawaban-1", &"a".repeat(16_003));
+    window.wait_for("16.003 dari 16.000 karakter. Kurangi 3 lagi.");
+    window.click("ajukan");
+    window.wait_for("Jawabannya 3 karakter lebih panjang dari batasnya");
+    assert_eq!(board(&window).flows.len(), 0);
+    window.click("jawaban-1-potong");
+    window.click("ajukan");
+    window.wait_for("Menunggu persetujuan");
+    assert_eq!(flow(&window).plan.steps[0].action.value().map(|value| value.len()), Some(16_000));
+}
+
+/// Pengulangannya berjumlah tetap, dan yang mengajukan tahu berapa langkah seluruhnya.
+#[gpui::test]
+fn a_repeated_part_and_a_wait_are_composed_and_shown(cx: &mut TestAppContext) {
+    let mut window = composing("Isi laporan", cx);
+    window.click("pilih-aksi-ui.set_text");
+    window.click("periksa-aplikasi");
+    window.click("kontrol-1");
+    window.fill("isi-langkah", "Halo");
+    window.fill("tunggu-detik", "lama");
+    window.click("tambah-langkah");
+    window.wait_for("Waktu tunggunya ditulis dengan angka");
+    retype(&mut window, "tunggu-detik", "20");
+    window.click("tambah-langkah");
+    window.click("ulangi");
+    window.click("simpan-versi");
+    window.wait_for("jumlah pengulangannya dengan angka");
+    window.fill("ulang-dari", "1");
+    window.fill("ulang-sampai", "1");
+    window.fill("ulang-kali", "3");
+    window.click("simpan-versi");
+    window.wait_for("Langkah 1 dikerjakan 3 kali, jadi seluruhnya 3 langkah.");
+    let definition = latest(&window);
+    assert_eq!((definition.steps[0].wait_s, definition.order().len()), (Some(20), 3));
+    window.click("aktifkan");
+    window.wait_for("Aktif: versi 1");
+    window.click("ajukan");
+    window.wait_for("Menunggu persetujuan");
+    assert_eq!(flow(&window).plan.steps.len(), 3);
+}
+
+/// Teks yang tidak bisa diketik apa adanya tetap utuh sampai orangnya memilih cara memperbaikinya.
+#[gpui::test]
+fn text_that_cannot_be_typed_as_it_is_needs_a_decision(cx: &mut TestAppContext) {
+    let mut window = composing("Ketik laporan", cx);
+    window.back.screen.screen().marks = vec!["Judul".into()];
+    window.click("pilih-aksi-screen.type");
+    window.click("periksa-aplikasi");
+    window.click("tulisan-0");
+    paste(&mut window, "isi-ketikan", "Café 日本\nbaris dua");
+    window.wait_for("Teksnya berisi baris baru atau tab");
+    window.click("tambah-langkah");
+    window.assert_hidden("hapus-langkah-0");
+    window.click("satukan-baris");
+    window.assert_hidden("Teksnya berisi baris baru atau tab");
+    window.wait_for("Café 日本 baris dua");
+
+    window.click("isi-ketikan");
+    window.press(SELECT_ALL);
+    window.cx.write_to_clipboard(ClipboardItem::new_string("a".repeat(1_005)));
+    window.press(PASTE);
+    window.wait_for("1.005 dari 1.000 karakter. Kurangi 5 lagi.");
+    window.click("tambah-langkah");
+    window.wait_for("5 karakter lebih panjang dari batasnya");
+    window.click("isi-ketikan-potong");
+    window.click("tambah-langkah");
+    window.click("simpan-versi");
+    window.wait_for("Versi 1 belum aktif");
+    assert_eq!(latest(&window).steps[0].action.value().map(|value| value.len()), Some(1_000));
 }
 
 // Persetujuan
@@ -658,6 +1218,103 @@ fn closing_the_sheet_answers_nothing_and_refusing_ends_the_run(cx: &mut TestAppC
     assert_eq!((run.status, run.code), (FlowStatus::PendingApproval, None), "usulannya tetap menunggu");
     assert!(window.back.app.automation_stop().is_engaged);
     effects(&mut window, &[]);
+}
+
+/// Satu run lagi dari workflow yang sama, diajukan tanpa menyentuh layar.
+fn request(window: &mut Window, value: &str) -> String {
+    let workflow = board(window).workflows[0].id.clone();
+    let answers = if value.is_empty() { vec![] } else { vec![value.to_owned()] };
+    window.back.clock.step(1_000);
+    let id = window.back.app.request_flow(&workflow, &answers, &new_id()).unwrap();
+    let count = board(window).flows.iter().filter(|flow| flow.status == FlowStatus::PendingApproval).count();
+    window.wait_for(&format!("Persetujuan · {count}"));
+    id
+}
+
+/// C7: beberapa permintaan tampil sebagai daftar yang bisa dibaca. Tidak ada tombol yang menjawab semuanya.
+#[gpui::test]
+fn several_requests_are_listed_with_what_each_will_do(cx: &mut TestAppContext) {
+    let mut window = permitted(cx);
+    workflow(&mut window, &[read(), write("satu")]);
+    let first = request(&mut window, "");
+    window.click("menu-agen");
+    request(&mut window, "");
+    let before = asked(&window).len();
+    window.click("persetujuan");
+    window.wait(Screen::Queue);
+    window.wait_for("Menunggu Anda");
+    assert!(!window.has("setujui"), "daftarnya tidak menjawab apa pun");
+    window.wait_for("Rencana 2 langkah");
+    window.wait_for("1. Membaca Isi di Editor kerja");
+    window.wait_for("2. Mengisi kolom Judul di Editor kerja");
+    window.wait_for("Mengubah keadaan aplikasi");
+    window.wait_for(&format!("Diminta oleh {LONG_NAME}, dari COSMUS"));
+    window.assert_hidden("etujui semua");
+
+    // Yang paling lama menunggu ada di atas, dan menyetujuinya kembali ke daftar.
+    window.click("menunggu-0");
+    window.wait_for("Risiko");
+    approve(&mut window);
+    window.wait(Screen::Queue);
+    until("langkah menulis run pertama ditanyakan", || {
+        window.cx.run_until_parked();
+        let board = board(&window);
+        let flow = board.flows.iter().find(|flow| flow.id == first).unwrap();
+        flow.status == FlowStatus::PendingApproval && flow.started_at_ms.is_some()
+    });
+    window.settle();
+    window.wait_for("Langkah 2 dari 2");
+    window.wait_for("Rencana 2 langkah");
+    assert_eq!(asked(&window).len(), before + 1, "hanya yang disetujui, dan hanya sekali");
+    effects(&mut window, &[read()]);
+}
+
+/// Menolak dari daftar kembali ke daftar selama masih ada yang menunggu, lalu ke rinciannya.
+#[gpui::test]
+fn refusing_from_the_list_returns_to_what_is_left(cx: &mut TestAppContext) {
+    let mut window = permitted(cx);
+    workflow(&mut window, &[write("x")]);
+    request(&mut window, "");
+    let second = request(&mut window, "");
+    window.click("persetujuan");
+    window.wait(Screen::Queue);
+    window.click("menunggu-0");
+    window.wait_for("Risiko");
+    window.click("tolak");
+    window.wait(Screen::Queue);
+    assert!(window.has("menunggu-0") && !window.has("menunggu-1"));
+    window.click("menunggu-0");
+    window.wait_for("Risiko");
+    window.click("tolak");
+    window.wait(Screen::Queue);
+    window.wait_for("Tidak ada yang menunggu Anda");
+    let ended = |flow: &Flow| flow.status == FlowStatus::Cancelled;
+    assert!(
+        board(&window).flows.iter().all(ended) && board(&window).flows.iter().any(|flow| flow.id == second)
+    );
+    effects(&mut window, &[]);
+}
+
+/// Langkah yang akibatnya tidak pasti juga menunggu orang, dan daftarnya membawa ke tempat memastikannya.
+#[gpui::test]
+fn an_uncertain_run_is_in_the_list_too(cx: &mut TestAppContext) {
+    let mut window = asking(&[press(None)], cx);
+    window.back.screen.screen().end = Some(Outcome::Uncertain);
+    approve(&mut window);
+    until("langkahnya ditanyakan", || {
+        window.cx.run_until_parked();
+        flow(&window).started_at_ms.is_some() && flow(&window).status == FlowStatus::PendingApproval
+    });
+    window.settle();
+    window.click("tinjau");
+    window.wait_for("Langkah 1 dari 1");
+    approve(&mut window);
+    flow_is(&mut window, FlowStatus::NeedsConfirmation);
+    window.click("menu-kantor");
+    window.wait_for("Pastikan hasilnya");
+    window.click("antrean-pasti-0");
+    window.wait(Screen::Workflows);
+    window.wait_for("Perlu verifikasi");
 }
 
 /// Run yang berhenti di tengah dilanjutkan dari langkah berikutnya. Yang sudah selesai tidak pernah diulang.

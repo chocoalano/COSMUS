@@ -26,7 +26,7 @@ const PUNCTUAL_MS: i64 = 5 * 60 * 1000;
 /// Cara mengerjakan sebuah tugas tanpa keluar dari perangkat ini.
 pub(crate) enum OnDevice {
     Rules,
-    Model(ModelProfile, Limits),
+    Model(Box<ModelProfile>, Limits),
 }
 
 impl OnDevice {
@@ -209,7 +209,7 @@ impl AppService {
         };
         let new = NewProfile { title: &model.title, model_ref: &model.model_ref, scope: &model.scope };
         let profile = workspace.ensure_profile(&new, now_ms)?;
-        Ok(Some(OnDevice::Model(profile, local_limits(model.context_tokens))))
+        Ok(Some(OnDevice::Model(Box::new(profile), local_limits(model.context_tokens))))
     }
 }
 

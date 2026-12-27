@@ -51,6 +51,8 @@ fn a_device_starts_with_fifteen_minutes_and_the_system_theme() {
             keep_running: false,
             notifies: true,
             notify_sound: false,
+            reads_dictated: false,
+            is_calm: false,
         }
     );
 }
@@ -148,6 +150,24 @@ fn a_registry_from_the_eighth_version_keeps_its_settings_and_notifies_quietly() 
     let upgraded = registry(&dir, &vault);
     assert_eq!(upgraded.device_settings().unwrap(), kept);
     let wanted = DeviceSettings { notifies: false, notify_sound: true, ..kept };
+    upgraded.save_device_settings(&principal, "s-1", &wanted, T0).unwrap();
+    assert_eq!(upgraded.device_settings().unwrap(), wanted);
+}
+
+/// Registry sebelum ada suara: pengaturan lamanya tetap, dan tidak ada yang dibacakan sampai dinyalakan.
+#[test]
+fn a_registry_from_the_ninth_version_reads_nothing_aloud() {
+    let (dir, vault) = (tempfile::tempdir().unwrap(), MemoryVault::default());
+    let old = registry(&dir, &vault);
+    let principal = sign_in(&old);
+    let kept = DeviceSettings { lock_after_minutes: 5, notify_sound: true, ..DeviceSettings::default() };
+    old.save_device_settings(&principal, "s-1", &kept, T0).unwrap();
+    registry_as_of(old.connection(), 9);
+    drop(old);
+    let upgraded = registry(&dir, &vault);
+    let found = upgraded.device_settings().unwrap();
+    assert_eq!((found, found.reads_dictated), (kept, false));
+    let wanted = DeviceSettings { reads_dictated: true, is_calm: true, ..kept };
     upgraded.save_device_settings(&principal, "s-1", &wanted, T0).unwrap();
     assert_eq!(upgraded.device_settings().unwrap(), wanted);
 }

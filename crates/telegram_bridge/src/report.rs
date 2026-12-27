@@ -72,6 +72,9 @@ cosmus_domain::keyed! {
         /// Tugasnya tidak sedang di tahap yang cocok untuk perintah itu.
         WrongStage = "wrong_stage",
         NoModel = "no_model",
+        /// Biayanya tidak bisa diperkirakan.
+        NoPrice = "no_price",
+        CostLimit = "cost_limit",
         /// Isinya berubah sejak ditanyakan.
         Changed = "changed",
         /// Aplikasi yang disebut belum diizinkan di ruang kerja ini.
@@ -103,6 +106,8 @@ cosmus_domain::keyed! {
         UseButton = "use_button",
         /// Perintah membalas tanpa nama percakapan yang dikenal.
         WhichChat = "which_chat",
+        /// Sudah dicari di daftar percakapannya, dan tidak ada yang bernama itu.
+        ChatMissing = "chat_missing",
         /// Lebih dari satu percakapan cocok dengan yang ditulis orangnya.
         ManyChats = "many_chats",
     }
@@ -461,6 +466,8 @@ const fn notice(category: Category) -> &'static str {
         Category::ConfirmationNeeded => "Ada run yang perlu dipastikan hasilnya",
         Category::FlowStopped => "Ada run yang berhenti",
         Category::FlowDone => "Ada run yang selesai",
+        Category::VigilMet => "Ada pantauan yang syaratnya terpenuhi",
+        Category::VigilEnded => "Ada pantauan yang berakhir tanpa syaratnya terpenuhi",
         Category::EventSoon => "Ada acara yang segera dimulai",
         Category::ReminderDue => "Ada pengingat yang jatuh tempo",
     }
@@ -511,6 +518,14 @@ pub(crate) const fn refusal(why: Why) -> &'static str {
             "Belum ada model AI yang bisa dipakai. Pasang model di Model AI, atau izinkan dan hubungkan model cloud di \
              Pengaturan."
         }
+        Why::NoPrice => {
+            "Harga modelnya belum diisi, jadi biayanya tidak bisa diperkirakan. Isi di komputer: Pengaturan, bagian Model \
+             cloud."
+        }
+        Why::CostLimit => {
+            "Batas biaya model cloud tidak cukup untuk permintaan ini, jadi tidak ada yang dikirim. Batasnya ada di \
+             komputer: Pengaturan, bagian Model cloud."
+        }
         Why::Changed => "Isinya berubah sejak ditanyakan, jadi tidak ada yang dikirim. Kirim /work lagi.",
         Why::AppNotReady => "Aplikasinya belum diizinkan di komputer.",
         Why::AppNotOpen => "Aplikasinya tidak terbuka atau jendelanya tidak terlihat.",
@@ -543,6 +558,7 @@ pub(crate) const fn refusal(why: Why) -> &'static str {
              gabungan."
         }
         Why::WhichChat => "Belum jelas percakapan mana yang harus dibalas.",
+        Why::ChatMissing => "Percakapan dengan nama itu tidak ketemu.",
         Why::ManyChats => "Lebih dari satu percakapan cocok dengan nama itu.",
         Why::NoTalks => "Daftar percakapannya tidak terbaca.",
         Why::NoReader => "Pembaca layar di komputer sedang tidak bekerja.",

@@ -43,6 +43,10 @@ keyed! {
         FlowStopped = "flow.stopped",
         /// Sesudah tahap terakhirnya.
         FlowDone = "flow.succeeded",
+        /// Syarat sebuah pantauan terpenuhi.
+        VigilMet = "vigil.met",
+        /// Pantauannya berakhir tanpa syaratnya terpenuhi, bukan karena orangnya.
+        VigilEnded = "vigil.ended",
         EventSoon = "calendar.event_soon",
         ReminderDue = "reminder.due",
     }
@@ -105,6 +109,8 @@ impl SourceKey {
                 Category::ConfirmationNeeded,
                 Category::FlowStopped,
                 Category::FlowDone,
+                Category::VigilMet,
+                Category::VigilEnded,
             ],
             Self::Calendar => &[Category::EventSoon],
             Self::Reminders => &[Category::ReminderDue],

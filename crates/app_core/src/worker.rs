@@ -39,6 +39,8 @@ const PATIENCE: Duration = Duration::from_secs(600);
 pub(crate) enum Lane {
     Local,
     Cloud,
+    /// Sesi yang langkahnya dipilih agen coding. Jalurnya sendiri, karena agennya bisa lama menjawab.
+    Guest,
 }
 
 /// Run yang sedang dikerjakan. Melepasnya, misalnya karena workspace ditutup, menghentikan pekerjaannya.
@@ -64,14 +66,22 @@ pub(crate) struct Leftover {
 }
 
 /// Akhir satu panggilan model yang belum tercatat.
-struct Settling {
-    call: String,
-    end: CallEnd,
-    usage: Option<Usage>,
-    response_id: Option<String>,
+pub(crate) struct Settling {
+    pub(crate) call: String,
+    pub(crate) end: CallEnd,
+    pub(crate) usage: Option<Usage>,
+    pub(crate) response_id: Option<String>,
 }
 
-enum Outcome {
+/// Isi satu putaran pekerjaan yang bertanya ke modelnya berkali-kali.
+#[derive(Clone, Copy)]
+pub(crate) enum Round<'a> {
+    Control(&'a str),
+    /// Pekerjaan dengan connector, yang tetap berjalan selagi COSMUS terkunci dan komputernya terbuka.
+    Mission(&'a str),
+}
+
+pub(crate) enum Outcome {
     Text(String),
     Failed(&'static str),
     /// Terputus atau terpotong sesudah sebagian jawabannya diterima.
@@ -82,15 +92,19 @@ enum Outcome {
 
 impl AppService {
     /// Mengerjakan satu run dari antrean. `false` bila tidak ada, atau sesinya tidak mengizinkan run baru.
-    pub(crate) async fn work_once(&self, lane: Lane, on_start: impl Fn()) -> bool {
+    pub(crate) async fn work_once(&self, lane: Lane, on_change: &(dyn Fn() + Send + Sync)) -> bool {
         let Some((workspace_id, job, stop)) = self.claim(lane) else { return false };
-        on_start();
+        on_change();
         self.journal.run(self.now_ms(), "run.started", &job.run_id, None);
         let working = async {
-            match job.route {
-                Route::Rules => (Outcome::Text(check(&job)), None),
-                Route::Gguf => self.ask_model(&workspace_id, &job, &stop).await,
-                Route::Cloud => self.ask_provider(&workspace_id, &job, &stop).await,
+            match (job.route, &job.control, &job.mission) {
+                (Route::Rules, None, None) => (Outcome::Text(check(&job)), None),
+                (_, Some(control), _) => self.steer(&workspace_id, &job, control, &stop, on_change).await,
+                (_, None, Some(mission)) => {
+                    self.run_mission(&workspace_id, &job, mission, &stop, on_change).await
+                }
+                (Route::Gguf, None, None) => self.ask_model(&workspace_id, &job, &stop).await,
+                (Route::Cloud, None, None) => self.ask_provider(&workspace_id, &job, &stop).await,
             }
         };
         // Pekerja yang gagal menutup runnya sendiri. Panggilan yang sempat terkirim tetap tercatat belum diketahui.
@@ -102,6 +116,7 @@ impl AppService {
             Outcome::Cancelled => Some("CANCELLED"),
         };
         self.journal.run(self.now_ms(), "run.ended", &job.run_id, code);
+        self.lobby().end(&job.run_id, &outcome);
         let leftover = Leftover { workspace_id, run_id: job.run_id, settling, outcome };
         if !self.save(&leftover) {
             self.journal.run(self.now_ms(), "run.unsaved", &leftover.run_id, Some("STORAGE_UNAVAILABLE"));
@@ -137,6 +152,8 @@ impl AppService {
             let _ = self.refresh(open);
             // Tahap berikutnya dan kabarnya tidak menunggu putaran biasa.
             self.wake_outbox.notify_one();
+            // Begitu juga workflow yang menunggu sesi kendali ini berakhir.
+            self.wake_flow.notify_one();
             Ok(())
         });
         // Bila workspace-nya sudah ditutup, run ini ditandai terputus saat dibuka lagi.
@@ -176,8 +193,11 @@ impl AppService {
         if lane == Lane::Cloud && !self.offers(Part::Cloud) {
             return None;
         }
+        if lane == Lane::Guest && !self.offers(Part::Guests) {
+            return None;
+        }
         let (session, only_from_chat) = match lane {
-            Lane::Local => (self.sessions.authorize(Need::Away).ok()?, false),
+            Lane::Local | Lane::Guest => (self.sessions.authorize(Need::Away).ok()?, false),
             Lane::Cloud => self.cloud_session().ok()?,
         };
         let mut open = self.open();
@@ -185,6 +205,7 @@ impl AppService {
         let before = open.workspace.connection().total_changes();
         let job = match lane {
             Lane::Local => open.workspace.claim_run(session.now_ms()),
+            Lane::Guest => open.workspace.claim_guest_run(session.now_ms()),
             Lane::Cloud => open.workspace.claim_cloud_run(&actor(&session), only_from_chat),
         };
         let job = job.ok().flatten();
@@ -291,7 +312,8 @@ impl AppService {
             return (Outcome::Failed("INVALID_STATE"), None);
         };
         let request = request_for(job, limits.output_tokens, material::CLOUD_ROOM);
-        if cloud::input_ceiling(&request) > limits.input_tokens {
+        let input_ceiling = cloud::input_ceiling(&request);
+        if input_ceiling > limits.input_tokens {
             return (Outcome::Failed("INPUT_TOO_LONG"), None);
         }
         let parcel = match cloud::parcel(&connection, &request) {
@@ -304,7 +326,7 @@ impl AppService {
         };
         // Digest dihitung dari permintaan yang akan dikirim, bukan dari yang tersimpan.
         let scope = EgressScope { run_id: job.run_id.clone(), digest: parcel.digest() };
-        let (permit, call) = match self.permit(workspace_id, scope) {
+        let (permit, call) = match self.permit(workspace_id, scope, input_ceiling, None) {
             Ok(permitted) => permitted,
             Err(code) => return (Outcome::Failed(code), None),
         };
@@ -328,8 +350,15 @@ impl AppService {
         (outcome, Some(Settling { call, end, usage, response_id }))
     }
 
-    /// Izin untuk satu pengiriman, bersama ID panggilan yang sudah tercatat terkirim.
-    fn permit(&self, workspace_id: &str, scope: EgressScope) -> Result<(EgressPermit, String), &'static str> {
+    /// Izin untuk satu pengiriman, bersama ID panggilan yang sudah tercatat terkirim. `input_tokens` adalah batas atas
+    /// token masukannya, yang biayanya dicadangkan. Isi `round` disimpan bersama panggilannya.
+    pub(crate) fn permit(
+        &self,
+        workspace_id: &str,
+        scope: EgressScope,
+        input_tokens: i64,
+        round: Option<Round<'_>>,
+    ) -> Result<(EgressPermit, String), &'static str> {
         let (call, refused) = (OnceLock::new(), OnceLock::new());
         let refuse = |error: AppError, denied| {
             let _ = refused.set(error.code());
@@ -344,8 +373,20 @@ impl AppService {
             let (session, only_from_chat) =
                 session.map_err(|refusal| refuse(refusal.into(), Denied::SessionNotFresh))?;
             let sent = self.within(workspace_id, |open, _| {
-                let digest = hex(&scope.digest);
-                open.workspace.dispatch_cloud_call(&actor(&session), &scope.run_id, &digest, only_from_chat)
+                let (by, digest, run_id) = (actor(&session), hex(&scope.digest), &scope.run_id);
+                match round {
+                    // Sesi kendali tidak pernah berjalan di balik layar yang terkunci.
+                    Some(Round::Control(_)) if only_from_chat => Err(Denied::DeviceLocked.into()),
+                    Some(Round::Control(text)) => {
+                        open.workspace.dispatch_control_round(&by, run_id, &digest, text, input_tokens)
+                    }
+                    Some(Round::Mission(text)) => {
+                        open.workspace.dispatch_mission_round(&by, run_id, &digest, text, input_tokens)
+                    }
+                    None => {
+                        open.workspace.dispatch_cloud_call(&by, run_id, &digest, input_tokens, only_from_chat)
+                    }
+                }
             });
             let id = sent.map_err(|error| refuse(error.into(), Denied::ApprovalRequired))?;
             let _ = call.set(id);
@@ -536,7 +577,7 @@ fn noted(text: String, job: &Job, room: usize) -> String {
     if job.is_check { text } else { material::with_note(text, job, room) }
 }
 
-fn recorded(usage: TokenUsage) -> Usage {
+pub(crate) fn recorded(usage: TokenUsage) -> Usage {
     Usage {
         input: usage.input,
         output: usage.output,

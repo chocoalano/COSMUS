@@ -32,7 +32,13 @@ pub fn target() -> Target {
 }
 
 pub fn control(kind: ControlKind, label: &str) -> Control {
-    Control { kind, identifier: None, label: Some(label.into()), window: Some("Laporan".into()) }
+    Control {
+        kind,
+        identifier: None,
+        label: Some(label.into()),
+        window: Some("Laporan".into()),
+        origin: None,
+    }
 }
 
 pub fn write(value: &str) -> Action {
@@ -80,6 +86,8 @@ pub struct World {
     pub asked_spot: Option<Spot>,
     pub other_runs: usize,
     pub consume: Result<(), Denied>,
+    /// Run dan langkah yang boleh dipakai izinnya.
+    pub scope: (&'static str, &'static str),
     pub consumed: Cell<usize>,
     pub visited: RefCell<Vec<&'static str>>,
 }
@@ -160,10 +168,13 @@ impl World {
                     .is_press()
                     .then(|| Around { frame: Frame::Window, texts: vec!["Laporan".into()] }),
                 spot: None,
+                enters: None,
+                origin: action.control().and_then(|control| control.origin.clone()),
             }),
             asked_spot: None,
             other_runs: 0,
             consume: Ok(()),
+            scope: (RUN, STEP),
             consumed: Cell::new(0),
             visited: RefCell::default(),
         }
@@ -257,7 +268,7 @@ impl Live for World {
     }
     fn consume(&self, scope: &StepScope) -> Result<(), Denied> {
         self.visit("consume");
-        assert_eq!((scope.run_id.as_str(), scope.step_run_id.as_str()), (RUN, STEP));
+        assert_eq!((scope.run_id.as_str(), scope.step_run_id.as_str()), self.scope);
         self.consumed.set(self.consumed.get() + 1);
         self.consume
     }

@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 
-use cosmus_domain::{crew::stuck, work::TaskStatus};
+use cosmus_domain::{cost::about, crew::stuck, work::TaskStatus};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -91,6 +91,10 @@ cosmus_domain::keyed! {
         ScheduleHeld = "schedule_held",
         /// Tugas dari jadwal sudah dibuat, tetapi harus dimulai orangnya.
         ScheduleDrafted = "schedule_drafted",
+        /// Syarat sebuah pantauan terpenuhi.
+        VigilMet = "vigil_met",
+        /// Pantauannya berakhir tanpa itu. Kodenya alasannya, dan kosong bila waktunya habis.
+        VigilEnded = "vigil_ended",
     }
     /// Yang dilakukan sebuah tombol di pesan kerja.
     Act {
@@ -187,6 +191,9 @@ pub struct CloudQuestion {
     pub readings: usize,
     pub characters: usize,
     pub input_ceiling: i64,
+    /// Biaya terbesarnya, dalam sepersejuta dolar. Kosong pada pertanyaan dari versi yang belum menghitungnya.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<i64>,
     pub output_tokens: i64,
     /// Untuk memeriksa hasil agen lain, bukan mengerjakannya. Hanya ditulis bila benar, karena pesan yang tersimpan harus
     /// terbaca persis seperti saat ditulis.
@@ -541,6 +548,11 @@ const fn missing(why: Why) -> Option<(&'static str, &'static str)> {
             "belum jelas percakapan mana yang harus dibalas",
             "Balas pesan ini dengan nama percakapannya, seperti yang tertulis di daftar percakapan aplikasinya.",
         ),
+        Why::ChatMissing => (
+            "percakapan dengan nama itu tidak ketemu di daftar percakapannya",
+            "Balas pesan ini dengan namanya, persis seperti di aplikasinya. Atau buka percakapannya di komputer, lalu \
+             balas dengan nama yang sama. Percakapan yang diarsipkan tidak ikut dicari.",
+        ),
         Why::ManyChats => (
             "lebih dari satu percakapan cocok dengan nama yang Anda tulis",
             "Balas pesan ini dengan nama lengkap percakapannya, seperti yang tertulis di aplikasinya.",
@@ -647,6 +659,8 @@ fn reason(code: &str) -> &'static str {
         "PROVIDER_UNREACHABLE" => "Provider tidak bisa dihubungi.",
         "CREDENTIAL_REJECTED" | "CREDENTIAL_MISSING" => "Kunci API-nya perlu diperiksa di Pengaturan.",
         "NETWORK_DISABLED" => "Pengiriman ke cloud sedang dimatikan.",
+        "COST_UNKNOWN" => refusal(Why::NoPrice),
+        "COST_DAILY_LIMIT" | "COST_MONTHLY_LIMIT" => refusal(Why::CostLimit),
         "APPROVAL_EXPIRED" | "APPROVAL_REQUIRED" => "Persetujuan kirimnya sudah tidak berlaku.",
         "INTERRUPTED" => "COSMUS tertutup di tengah jalan.",
         "MEMORY_LIMIT" => "Modelnya butuh memori lebih banyak dari batas amannya.",
@@ -673,6 +687,7 @@ fn stopped(code: &str) -> &'static str {
         "permission_missing" | "screen_permission_missing" => {
             "macOS belum memberi COSMUS izin Aksesibilitas atau Perekaman Layar."
         }
+        "person_active" => "Mouse atau papan ketik komputernya sedang dipakai, jadi COSMUS mengalah.",
         "prohibited" | "prohibited_here" => "Tindakan itu hanya boleh Anda lakukan sendiri.",
         "restarted" => "COSMUS tertutup sebelum semuanya selesai.",
         _ => "Alasannya ada di halaman Workflow di komputer.",
@@ -843,6 +858,10 @@ fn unsent(code: &str) -> &'static str {
              selama balasannya dikirim."
         }
         "not_sent" => "Aplikasinya tidak menerima Enter, jadi tulisannya ditarik lagi.",
+        "person_active" => {
+            "Mouse atau papan ketik komputernya sedang dipakai, jadi pesannya tidak dikirim. Tekan Kirim lagi bila sudah \
+             selesai."
+        }
         "approval_expired" => {
             "Waktunya 5 menit sesudah tombol ditekan sudah lewat, atau izinnya berubah. Tekan Kirim lagi."
         }
@@ -863,7 +882,7 @@ pub fn held(facts: &TaskFacts, is_stuck: bool) -> String {
     ))
 }
 
-/// Kabar kantor. `name` adalah nama agen dengan perannya, atau judul jadwalnya.
+/// Kabar kantor. `name` adalah nama agen dengan perannya, judul jadwalnya, atau aplikasi yang dipantau.
 pub fn office(event: OfficeEvent, name: Option<&str>, code: Option<&str>) -> String {
     let titled = || name.map_or("Jadwal".into(), |name| format!("Jadwal “{}”", short(name, TITLE_CHARS)));
     match event {
@@ -901,7 +920,28 @@ pub fn office(event: OfficeEvent, name: Option<&str>, code: Option<&str>) -> Str
                 titled()
             ),
         ),
+        OfficeEvent::VigilMet => signed(
+            None,
+            &format!(
+                "Pantauan di {} terpenuhi. Yang terlihat ada di halaman Workflow di komputer, karena isi jendelanya \
+                 tidak dikirim ke sini.",
+                watched(name)
+            ),
+        ),
+        OfficeEvent::VigilEnded => {
+            let why = match code {
+                None => "waktunya habis dan syaratnya belum terpenuhi",
+                Some("restarted") => "COSMUS sempat tertutup, jadi yang muncul selama itu tidak terlihat",
+                Some("stopped") => "otomasi dihentikan",
+                Some(_) => "aplikasinya atau izinnya berubah",
+            };
+            signed(None, &format!("Pantauan di {} berakhir: {why}.", watched(name)))
+        }
     }
+}
+
+fn watched(name: Option<&str>) -> String {
+    name.map_or_else(|| "sebuah aplikasi".into(), |name| short(name, TITLE_CHARS))
 }
 
 /// Mengapa sebuah jadwal tidak berjalan.
@@ -944,9 +984,11 @@ pub fn cloud(facts: &TaskFacts, question: &CloudQuestion) -> String {
             format!("Sesudah itu kirim /work {} cloud.", facts.reference),
         ),
     };
+    let cost =
+        question.cost.map_or_else(String::new, |cost| format!("\nBiaya paling banyak {}", about(cost)));
     let text = format!(
         "Minta izin mengirim {what}.\n\nTujuan: {host}\nModel: {model}\nYang dikirim: {}, seluruhnya {} huruf\nPaling \
-         banyak {} token masukan dan {} token jawaban\n\nIsi lengkapnya bisa dilihat di halaman tugas di komputer. \
+         banyak {} token masukan dan {} token jawaban{cost}\n\nIsi lengkapnya bisa dilihat di halaman tugas di komputer. \
          Tombol ini berlaku 5 menit. {afterwards}",
         sent.join(", "),
         crate::report::grouped(i64::try_from(question.characters).unwrap_or(i64::MAX)),

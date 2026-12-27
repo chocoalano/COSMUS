@@ -474,6 +474,11 @@ async fn a_connection_check_reads_the_model_and_nothing_else() {
 fn the_input_ceiling_counts_bytes() {
     let request = Request { system: "é".into(), prompt: "☕a".into(), ..request() };
     assert_eq!(cloud::input_ceiling(&request), 6 + cloud::FRAMING_TOKENS);
+    // Bentuk jawaban yang diminta ikut dikirim, jadi ikut dihitung.
+    let schema = serde_json::json!({ "type": "object" });
+    let bytes = i64::try_from(schema.to_string().len()).unwrap();
+    let request = Request { shape: Some(Shape { name: "uji", schema }), ..request };
+    assert_eq!(cloud::input_ceiling(&request), 6 + bytes + cloud::FRAMING_TOKENS);
 }
 
 #[test]

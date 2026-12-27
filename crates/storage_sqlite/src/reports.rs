@@ -14,7 +14,9 @@ use serde_json::json;
 use crate::{
     Actor, AppGrant, How, NOTHING_LEFT, StoreError, TaskDraft, Terms, Workspace,
     automation::{targets, texts_of},
-    chat::{is_from_an_app, is_plan},
+    chat::{has_app_material, is_plan},
+    connectors::GAVE_REPLIES,
+    control::GAVE_MATERIAL,
     inbox::HAS_LATER,
     work::{insert_task, stored_task},
 };
@@ -189,11 +191,17 @@ pub(crate) fn lack_of(conn: &Connection, task_id: &str) -> Result<Option<Lack>, 
         .optional()?;
     let text = format!("{}\n{}", task.title, task.instructions);
     let Some(unread) = unread_source(conn, &text, born_of.as_deref())? else { return Ok(None) };
-    let has_other = "SELECT 1 FROM flow_reports WHERE task_id = ?1 \
+    let has_other = format!(
+        "SELECT 1 FROM flow_reports WHERE task_id = ?1 \
+                     UNION ALL SELECT 1 FROM control_sessions c JOIN task_runs k ON k.id = c.run_id \
+                       WHERE k.task_id = ?1 AND {GAVE_MATERIAL} \
+                     UNION ALL SELECT 1 FROM connector_missions c JOIN task_runs k ON k.id = c.run_id \
+                       WHERE k.task_id = ?1 AND {GAVE_REPLIES} \
                      UNION ALL SELECT 1 FROM task_dependencies d WHERE d.task_id = ?1 AND NOT EXISTS ( \
                        SELECT 1 FROM task_reviews v WHERE v.task_id = d.prerequisite_task_id \
-                       AND v.decision = 'approved')";
-    if is_plan(conn, task_id)? || conn.prepare_cached(has_other)?.exists([task_id])? {
+                       AND v.decision = 'approved')"
+    );
+    if is_plan(conn, task_id)? || conn.prepare_cached(&has_other)?.exists([task_id])? {
         return Ok(None);
     }
     let runs: Vec<String> = conn
@@ -300,7 +308,7 @@ pub fn app_to_read<'a>(text: &str, apps: &'a [AppGrant]) -> Option<&'a AppGrant>
 /// Run ini bekerja dengan bacaan dari aplikasi lain, atau dengan dokumen yang dipilih orangnya.
 fn has_material(conn: &Connection, run_id: &str) -> Result<bool, StoreError> {
     let picked = "SELECT 1 FROM run_context WHERE run_id = ?1";
-    Ok(conn.prepare_cached(picked)?.exists([run_id])? || is_from_an_app(conn, run_id)?)
+    Ok(conn.prepare_cached(picked)?.exists([run_id])? || has_app_material(conn, run_id)?)
 }
 
 /// Kosong bila tugas ini bukan laporan.

@@ -79,7 +79,8 @@ impl Render for Shell {
         self.has_lights = cfg!(target_os = "macos") && !window.is_fullscreen();
         self.width = window.viewport_size().width.into();
         self.height = window.viewport_size().height.into();
-        div()
+        self.before_drawing_voice();
+        let drawn = div()
             .id("cosmus")
             .role(Role::Application)
             .aria_label("COSMUS")
@@ -100,6 +101,9 @@ impl Render for Shell {
                 } else {
                     shell.close_sending(window, cx);
                     shell.close_consent(window, cx);
+                    shell.close_control(window, cx);
+                    shell.close_vigil(window, cx);
+                    shell.close_mission(window, cx);
                 }
             }))
             .on_action(cx.listener(|shell, _: &StopAutomation, window, cx| shell.stop_automation(window, cx)))
@@ -126,6 +130,7 @@ impl Render for Shell {
                 Screen::Legal => self.signed_in(cx),
                 Screen::Locked => self.locked(cx),
                 Screen::Workspace
+                | Screen::Queue
                 | Screen::Crew
                 | Screen::History
                 | Screen::Tasks
@@ -136,7 +141,9 @@ impl Render for Shell {
                 | Screen::Models
                 | Screen::Home
                 | Screen::Settings => self.signed_in(cx),
-            })
+            });
+        self.after_drawing_voice(cx);
+        drawn
     }
 }
 
@@ -300,7 +307,8 @@ impl Shell {
     fn browser(&self, cx: &mut Context<Self>) -> AnyElement {
         let left = self.time_left(cx);
         let headline = self.waiting.as_ref().map_or("", |waiting| waiting.headline);
-        let is_slow = cosmus_app_core::LOGIN_TIME - left >= HINT_AFTER;
+        let is_account = self.waiting.as_ref().is_some_and(|waiting| waiting.is_account);
+        let is_slow = is_account && cosmus_app_core::LOGIN_TIME - left >= HINT_AFTER;
         self.centered(
             div()
                 .child(title("judul", "Lanjutkan di browser"))
@@ -452,6 +460,7 @@ impl Shell {
             (_, Screen::Settings) => self.settings_page(snapshot, cx),
             #[cfg(feature = "pilot")]
             (_, Screen::Legal) => self.legal_page(cx),
+            (Some(opened), Screen::Queue) => self.queue_page(opened, cx),
             (Some(opened), Screen::Crew) => self.crew_page(opened, cx),
             (Some(opened), Screen::History) => self.history_page(opened, cx),
             (Some(opened), Screen::Tasks) => self.tasks_page(opened, cx),
@@ -494,6 +503,7 @@ impl Shell {
                         .children(self.notice.as_ref().filter(|_| !self.has_account_panel).map(|message| {
                             div().flex_none().px(px(MARGIN)).pt(px(MARGIN)).child(notice("pesan", message))
                         }))
+                        .children(self.reading_bar(cx))
                         .children(
                             snapshot.opened.as_ref().and_then(|opened| self.standing_notices(opened, cx)),
                         )
@@ -535,7 +545,10 @@ impl Shell {
             (false, false) => 56.,
         };
         let item = |id: &'static str, mark, label: &'static str, page, cx: &mut Context<Self>| {
-            let is_current = self.page == page || (page == Page::Tasks && self.page == Page::Workflows);
+            let is_within = |outer, inner| page == outer && self.page == inner;
+            let is_current = self.page == page
+                || is_within(Page::Tasks, Page::Workflows)
+                || is_within(Page::Office, Page::Queue);
             let color = if is_current { palette.focus } else { palette.muted_foreground };
             button(
                 id,
@@ -638,16 +651,33 @@ impl Shell {
             .then(|| text::automation(is_stopped, snapshot.automation.readiness));
         let full = format!("{name} · {}", status.text);
         let account = self.account_words(&name, &status, is_tight);
-        let waiting = self.waiting_flows().count();
-        // Di Kantor, antreannya sendiri yang punya tombolnya.
-        let first = self.waiting_flows().next().map(|flow| flow.id.clone());
-        let approvals = first.filter(|_| self.screen() != Screen::Workspace).map(|run_id| {
+        let waiting = self.waiting_flows().count()
+            + self.waiting_controls().count()
+            + self.waiting_calls().count()
+            + self.guest_requests().len();
+        // Di Kantor dan di daftarnya sendiri, tiap permintaan sudah punya tombolnya.
+        let first = (waiting > 0).then(|| self.waiting_flows().next().map(|flow| flow.id.clone()));
+        let is_listed = matches!(self.screen(), Screen::Workspace | Screen::Queue);
+        let approvals = first.filter(|_| !is_listed).map(|flow| {
+            let step = self.waiting_controls().next().map(|(_, step)| step.id.clone());
+            let call = self.waiting_calls().next().map(|(_, call)| call.id.clone());
+            let request = self.guest_requests().first().map(|request| request.id.clone());
             button(
                 "persetujuan",
                 format!("Persetujuan · {waiting}"),
                 Look::Primary,
                 self.busy.is_none(),
-                cx.listener(move |shell, _, window, cx| shell.open_consent(run_id.clone(), window, cx)),
+                cx.listener(move |shell, _, window, cx| {
+                    // Satu permintaan langsung dibuka. Lebih dari satu dipilih dulu dari daftarnya.
+                    match (&flow, &step, &call, &request) {
+                        _ if waiting > 1 => shell.turn_to(Page::Queue, window, cx),
+                        (Some(run_id), ..) => shell.open_consent(run_id.clone(), window, cx),
+                        (_, Some(step), ..) => shell.open_control_step(step, window, cx),
+                        (_, _, Some(call), _) => shell.open_call(call, window, cx),
+                        (.., Some(request)) => shell.open_guest_request(request, window, cx),
+                        (None, None, None, None) => {}
+                    }
+                }),
             )
             .h(px(36.))
         });
@@ -925,20 +955,30 @@ impl Shell {
         match split(content_width(self.width)) {
             Some((main, side)) => {
                 let (queue, watch, recent) = self.watch_cards(opened, side, cx);
+                let ready = self.ready_card(opened, side, cx);
                 div()
                     .w_full()
                     .flex()
                     .items_start()
                     .gap(px(GAP))
                     .child(column().w(px(main)).flex_none().children(setup).children(office))
-                    .child(column().w(px(side)).flex_none().child(queue).child(watch).child(recent))
+                    .child(
+                        column()
+                            .w(px(side))
+                            .flex_none()
+                            .child(queue)
+                            .children(ready)
+                            .child(watch)
+                            .child(recent),
+                    )
             }
             None => {
                 let (queue, watch, recent) = self.watch_cards(opened, content_width(self.width), cx);
+                let ready = self.ready_card(opened, content_width(self.width), cx);
                 let is_waiting = self.waits_for_me(opened) > 0;
                 let (above, below) = if is_waiting { (Some(queue), None) } else { (None, Some(queue)) };
                 let page = column().w_full().children(above).children(setup).children(office);
-                page.children(below).child(watch).child(recent)
+                page.children(ready).children(below).child(watch).child(recent)
             }
         }
     }

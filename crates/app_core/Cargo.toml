@@ -13,14 +13,18 @@ harness = false
 
 [features]
 # Uji coba tanpa SSO. Build produksi tidak memuatnya, lihat docs/12-pilot-macos.md.
-pilot = ["dep:cosmus-pilot", "dep:serde", "cosmus-sso-client/pilot", "cosmus-storage-sqlite/pilot"]
+pilot = ["dep:cosmus-pilot", "cosmus-sso-client/pilot", "cosmus-storage-sqlite/pilot"]
 
 [dependencies]
+base64.workspace = true
 chrono.workspace = true
 cosmus-ai-gateway.workspace = true
 cosmus-approval.workspace = true
+cosmus-connectors.workspace = true
+cosmus-documents.workspace = true
 cosmus-domain.workspace = true
 cosmus-egress.workspace = true
+cosmus-guest-door.workspace = true
 cosmus-local-runtime.workspace = true
 cosmus-notifications.workspace = true
 cosmus-pilot = { workspace = true, optional = true }
@@ -30,22 +34,25 @@ cosmus-secure-store.workspace = true
 cosmus-sso-client.workspace = true
 cosmus-storage-sqlite.workspace = true
 cosmus-telegram-bridge.workspace = true
+cosmus-updater.workspace = true
+cosmus-voice.workspace = true
 cosmus-workflow-engine.workspace = true
 dirs.workspace = true
 getrandom.workspace = true
 secrecy.workspace = true
-serde = { workspace = true, optional = true }
+serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
-base64.workspace = true
 cosmus-egress = { workspace = true, features = ["test-support"] }
 cosmus-platform-bridge = { workspace = true, features = ["test-support"] }
 cosmus-presence = { workspace = true, features = ["test-support"] }
+miniz_oxide.workspace = true
 openidconnect.workspace = true
-sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 url.workspace = true

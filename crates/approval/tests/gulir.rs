@@ -166,6 +166,10 @@ fn a_tour_ends_even_with_many_long_conversations() {
     let step = World::of(tour(&names, 5)).authorize().unwrap().start(now).unwrap();
     assert!(step.is_current_at(now + Duration::from_secs(239)));
     assert!(!step.is_current_at(now + Duration::from_secs(241)));
+    let two = World::of(tour(&names[..2], 1)).authorize().unwrap().start(now).unwrap();
+    assert!(!two.is_current_at(now + Duration::from_secs(33)));
+    // Yang disebut orangnya sendiri boleh dicari lebih jauh di daftarnya, dan tetap ada ujungnya.
     let one = World::of(tour(&names[..1], 1)).authorize().unwrap().start(now).unwrap();
-    assert!(!one.is_current_at(now + Duration::from_secs(22)));
+    assert!(one.is_current_at(now + Duration::from_secs(55)));
+    assert!(!one.is_current_at(now + Duration::from_secs(57)));
 }

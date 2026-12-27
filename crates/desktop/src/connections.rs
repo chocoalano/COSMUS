@@ -1,16 +1,20 @@
 //! Model cloud di Pengaturan: izin ruang kerja, daftar koneksi, dan isian untuk menghubungkan yang baru.
 
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use cosmus_app_core::{
-    AddressError, AppService, BaseUrl, Confirmation, ModelProfile, NewModel, OpenedWorkspace, can_check,
+    AddressError, AppService, BaseUrl, CliError, Confirmation, ModelProfile, NewModel, Offered,
+    OpenedWorkspace, can_check,
+    cost::Price,
+    read_cli,
     rules::{Ability, Provider, Region},
-    whole_workspace,
+    spelled, whole_workspace,
 };
 use gpui::{Context, Div, Entity, Role, Stateful, Window, div, prelude::*, px};
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::{
+    costs::{Money, PRICE_HELP, priced},
     feed::Feed,
     preferences::switch,
     safekeeping::{Said, confirm, said},
@@ -28,14 +32,26 @@ const BASE_CHARS: usize = 200;
 const BASE_HELP: &str = "Contohnya https://ai.contoh.com/v1. Alamatnya harus HTTPS di internet publik, dan tidak bisa diganti setelah \
      terhubung.";
 const KEY_HELP: &str = "Isi dengan nilai OPENAI_API_KEY dari layanan itu.";
+const CLI_HELP: &str = "Bila kunci Anda sudah tertulis di konfigurasi terminal, COSMUS bisa mengambilnya. Yang dibaca hanya \
+     OPENAI_API_KEY dan OPENAI_API_BASE dari file yang Anda pilih, satu kali. File itu tidak dijalankan dan tidak diubah.";
+/// Dialog macOS menyembunyikan nama yang diawali titik.
+const HIDDEN_HELP: &str = if cfg!(target_os = "macos") {
+    " Di dialog, tekan Cmd Shift titik untuk melihat file tersembunyi."
+} else {
+    ""
+};
 
 /// Isian koneksi baru. Provider tidak dipilihkan, supaya kunci tidak terkirim ke provider yang salah.
+/// Bagian ini di halaman Pengaturan.
+pub(crate) const CLOUD: &str = "cloud";
+
 pub(crate) struct Link {
     provider: Option<Provider>,
     region: Option<Region>,
     base: Entity<TextField>,
     model: Entity<TextField>,
     pub key: Entity<TextField>,
+    pub money: Money,
     /// Koneksi yang diputus bila tombolnya ditekan sekali lagi.
     parting: Option<String>,
 }
@@ -50,6 +66,7 @@ impl Link {
             base: field("alamat-dasar", Kind::Text, "Alamat dasar (OPENAI_API_BASE)", BASE_CHARS),
             model: field("id-model", Kind::Text, "ID model", MODEL_CHARS),
             key: field("kunci-api", Kind::Passphrase, "Kunci API", KEY_CHARS),
+            money: Money::new(cx),
             parting: None,
         }
     }
@@ -82,13 +99,18 @@ impl Shell {
         let (Some(provider), region) = (link.provider, link.region) else { return };
         let model = link.model.read(cx).text().to_owned();
         let base = (provider == Provider::Compatible).then(|| link.base.read(cx).text().to_owned());
+        let price = link.money.new_price(cx);
         let key = link.key.update(cx, |field, cx| field.take_secret(window, cx));
         // Isian yang salah diketahui sebelum orangnya diminta membuktikan diri.
-        let new = match NewModel::new(provider, region, base.as_deref(), &model, &key) {
+        // Harga yang kosong ditanyakan paling akhir, sesudah tujuan dan kuncinya benar.
+        let sample = price.as_ref().copied().unwrap_or(Price { input: 0, output: 0 });
+        let new = NewModel::new(provider, region, base.as_deref(), &model, &key, sample);
+        let new = new.map_err(|error| text::app_error(&error)).and_then(|new| price.map(|_| new));
+        let new = match new {
             Ok(new) => new,
-            Err(error) => {
+            Err(notice) => {
                 self.give_back_key(&key, window, cx);
-                self.note(&error);
+                self.notice = Some(notice);
                 cx.notify();
                 return;
             }
@@ -102,7 +124,8 @@ impl Shell {
             if result.is_err() {
                 shell.give_back_key(&key, window, cx);
             } else if let Some(desk) = &mut shell.desk {
-                for field in [&desk.link.model, &desk.link.base] {
+                let [input, output] = &desk.link.money.new;
+                for field in [&desk.link.model, &desk.link.base, input, output] {
                     field.update(cx, |field, cx| field.clear(window, cx));
                 }
                 (desk.link.provider, desk.link.region) = (None, None);
@@ -120,8 +143,8 @@ impl Shell {
     }
 
     /// Mengisi kolom dari `OPENAI_API_BASE` dan `OPENAI_API_KEY`. Pengguna tetap memeriksanya sebelum menghubungkan.
-    fn fill_offered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(desk), Some(offered)) = (&mut self.desk, self.feed.app.offered()) else { return };
+    fn fill_offered(&mut self, offered: &Offered, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(desk) = &mut self.desk else { return };
         let base = offered.base.as_deref();
         let provider = match base.map(BaseUrl::parse) {
             None => Provider::OpenAi,
@@ -134,6 +157,25 @@ impl Shell {
         let key = offered.key.expose_secret();
         desk.link.key.update(cx, |field, cx| field.set_text(key, window, cx));
         cx.notify();
+    }
+
+    /// Membaca satu file yang dipilih orangnya. Hasilnya sama dengan mengisi kolomnya sendiri.
+    fn take_from(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let name = file_name(&path);
+        let then = move |shell: &mut Self, taken, window: &mut Window, cx: &mut Context<Self>| {
+            shell.notice = Some(match taken {
+                Ok(offered) => {
+                    shell.fill_offered(&offered, window, cx);
+                    let text = format!(
+                        "Kolomnya terisi dari {name}. Belum ada yang tersambung. Periksa alamatnya, isi ID model, lalu \
+                         tekan Hubungkan."
+                    );
+                    Notice::new(Tone::Good, text)
+                }
+                Err(error) => Notice::new(Tone::Attention, not_taken(error, &name)),
+            });
+        };
+        self.run("Membaca file…", move |_| read_cli(&path), then, window, cx);
     }
 
     fn check_model(&mut self, model: &ModelProfile, window: &mut Window, cx: &mut Context<Self>) {
@@ -187,13 +229,18 @@ impl Shell {
         let rows = models.enumerate().map(|(index, model)| {
             let row = connection(index, model);
             if may_change {
-                row.children(self.connection_actions(index, model, link, is_allowed, cx))
+                let row = row
+                    .child(self.price_button(index, model, cx))
+                    .children(self.connection_actions(index, model, link, is_allowed, cx));
+                div().flex().flex_col().gap_3().child(row).children(self.price_form(model, cx))
             } else {
-                row
+                div().child(row)
             }
         });
         let rows: Vec<_> = rows.collect();
         let section = section("cloud-judul", "Model cloud")
+            .relative()
+            .child(self.scroll.mark(CLOUD))
             .child(muted(
                 "cloud-bantuan",
                 "Isi hanya keluar dari perangkat ini setelah Anda melihat seluruhnya dan menyetujuinya, satu \
@@ -208,7 +255,8 @@ impl Shell {
                 cx.listener(move |shell, _, window, cx| shell.turn_cloud(!is_allowed, window, cx)),
             ))
             .when(rows.is_empty(), |section| section.child(line("tanpa-cloud", "Belum ada model cloud.")))
-            .children(rows);
+            .children(rows)
+            .children(self.cost_section(&opened.board.costs, may_change, cx));
         Some(if may_change {
             section.child(self.link_form(link, cx))
         } else {
@@ -278,9 +326,38 @@ impl Shell {
                 "Isi dari OPENAI_API_KEY",
                 Look::Secondary,
                 self.busy.is_none(),
-                cx.listener(|shell, _, window, cx| shell.fill_offered(window, cx)),
+                cx.listener(|shell, _, window, cx| {
+                    if let Some(offered) = shell.feed.app.offered().cloned() {
+                        shell.fill_offered(&offered, window, cx);
+                    }
+                }),
             )
         });
+        let is_ready = self.busy.is_none();
+        let known = self.feed.app.cli_files().into_iter().enumerate().map(|(index, path)| {
+            button(
+                format!("ambil-dari-{index}"),
+                format!("Ambil dari {}", file_name(&path)),
+                Look::Secondary,
+                is_ready,
+                cx.listener(move |shell, _, window, cx| shell.take_from(path.clone(), window, cx)),
+            )
+        });
+        let known: Vec<_> = known.collect();
+        let other = button(
+            "ambil-dari-file",
+            if known.is_empty() { "Ambil dari file" } else { "Pilih file lain" },
+            Look::Plain,
+            is_ready,
+            cx.listener(|shell, _, window, cx| {
+                shell.pick_file(
+                    "Ambil",
+                    |shell, path, window, cx| shell.take_from(path, window, cx),
+                    window,
+                    cx,
+                );
+            }),
+        );
         let regions: Vec<_> = regions.filter(|_| has_region).collect();
         let warning = link.provider.and_then(text::provider_note);
         let example = link.provider.map_or("Pilih providernya dulu.", text::model_example);
@@ -292,7 +369,8 @@ impl Shell {
             .border_t_1()
             .border_color(theme::now().border)
             .child(muted("hubungkan-label", "Hubungkan model dengan kunci API Anda sendiri"))
-            .children(offer.map(|offer| div().flex().child(offer)))
+            .child(muted("terminal-bantuan", format!("{CLI_HELP}{HIDDEN_HELP}")).max_w(px(760.)))
+            .child(div().flex().flex_wrap().gap_3().children(offer).children(known).child(other))
             .child(group("penyedia", "Provider").children(providers))
             .when(has_region, |form| form.child(group("region", "Region").children(regions)))
             .children(warning.map(|text| notice("penyedia-catatan", &Notice::new(Tone::Attention, text))))
@@ -308,7 +386,9 @@ impl Shell {
                     .child(link.model.clone())
                     .child(muted("id-model-contoh", example))
                     .child(link.key.clone())
-                    .when(is_open, |fields| fields.child(muted("kunci-contoh", KEY_HELP))),
+                    .when(is_open, |fields| fields.child(muted("kunci-contoh", KEY_HELP)))
+                    .children(link.money.new.clone())
+                    .child(muted("harga-bantuan", PRICE_HELP)),
             )
             .child(div().flex().child(button(
                 "hubungkan",
@@ -320,13 +400,33 @@ impl Shell {
     }
 }
 
+/// Nama file tanpa letaknya. `auth.json` sendiri tidak mengatakan milik siapa.
+fn file_name(path: &std::path::Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let name = spelled(&name).into_owned();
+    if path.ends_with(".codex/auth.json") { format!("{name} milik Codex") } else { name }
+}
+
+fn not_taken(error: CliError, name: &str) -> String {
+    match error {
+        CliError::NoKey => format!("Tidak ada OPENAI_API_KEY di {name}."),
+        CliError::Computed => format!(
+            "Nilai di {name} ditulis sebagai perintah atau variabel lain. COSMUS tidak menjalankannya, jadi tempel \
+             kuncinya di kolom."
+        ),
+        CliError::TooLarge => format!("{name} terlalu besar untuk sebuah konfigurasi. Paling besar 256 KB."),
+        CliError::Unreadable => format!("{name} tidak bisa dibaca."),
+    }
+}
+
 /// Kalimat dialog OS. Menyebut tujuan dan modelnya, karena dialog itu bisa muncul di atas aplikasi lain.
 fn reason(new: &NewModel) -> String {
     let to = new.connection();
     format!(
-        "menghubungkan model {} di {}",
+        "menghubungkan model {} di {}, {}",
         to.model_ref,
-        text::place(to.provider, to.region, to.base.as_ref())
+        text::place(to.provider, to.region, to.base.as_ref()),
+        priced(new.price())
     )
 }
 
@@ -356,6 +456,10 @@ fn connection(index: usize, model: &ModelProfile) -> Stateful<Div> {
     };
     let base = model.cloud.as_ref().and_then(|cloud| cloud.base.as_ref());
     let about = base.map_or_else(|| about.to_owned(), |base| format!("Isi dikirim ke {base}. {about}"));
+    let price = model.price.map_or_else(
+        || "Harganya belum diisi, jadi COSMUS belum mengirim apa pun ke model ini.".to_owned(),
+        |price| format!("Harga {}.", priced(price)),
+    );
     div()
         .id(("koneksi", index))
         .role(Role::Group)
@@ -364,7 +468,14 @@ fn connection(index: usize, model: &ModelProfile) -> Stateful<Div> {
         .flex_wrap()
         .items_center()
         .gap_3()
-        .child(div().flex_1().min_w(px(220.)).child(line("nama", name)).child(muted("keterangan", about)))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(220.))
+                .child(line("nama", name))
+                .child(muted("keterangan", about))
+                .child(muted("harga", price)),
+        )
 }
 
 fn option(

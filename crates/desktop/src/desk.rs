@@ -4,26 +4,31 @@
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use cosmus_app_core::{
-    AppError, AppGrant, AppService, Board, Continued, Errand, HandedOut, Hit, Model, ModelProfile, NewReview,
-    OpenedWorkspace, PAGE_CHARS, Part, Run, Source, SuggestError, Task, TaskDraft, Terms, UsedSource, View,
-    app_to_read, is_date, new_id,
+    AppError, AppGrant, AppService, Board, Continued, Errand, HandedOut, Hit, Imported, Model, ModelProfile,
+    NewReview, OpenedWorkspace, PAGE_CHARS, Part, ResultForm, Run, Source, StoreError, SuggestError, Task,
+    TaskDraft, Terms, UsedSource, View, app_to_read, is_date, new_id,
     rules::{
         Ability, Decision, INSTRUCTION_CHARS, NOTE_CHARS, Priority, Role, Route, TITLE_CHARS, TaskStatus,
         Template,
     },
     shown,
 };
-use gpui::{App, Context, Entity, Focusable, PathPromptOptions, Subscription, Window, prelude::*};
+use gpui::{
+    App, Context, Entity, FocusHandle, Focusable, PathPromptOptions, Subscription, Window, prelude::*,
+};
 
 use crate::{
     connections::Link,
     crew::CrewDesk,
     feed::Feed,
     flows::FlowDesk,
+    guests::GuestsDesk,
     history::HistoryDesk,
     inbox::InboxDesk,
+    phrases::PhraseDesk,
     removal::{Removal, Target},
     sending::Sending,
+    services::ServicesDesk,
     shell::{Page, Shell},
     telegram::BotDesk,
     text::{self, Notice, Tone},
@@ -69,8 +74,15 @@ pub(crate) struct Desk {
     /// Rentang hari di halaman Pemakaian.
     pub days: Option<i64>,
     pub link: Link,
+    pub services: ServicesDesk,
+    pub guests: GuestsDesk,
+    pub phrases: PhraseDesk,
     /// Model yang dipilih untuk mengerjakan tugas. `None` berarti model lokal yang pertama.
     pub model: Option<Choice>,
+    /// Pilihan model cloud yang pertama di rincian tugas.
+    pub first_model: FocusHandle,
+    /// Tugas yang pratinjaunya dibuka begitu halamannya terbaca.
+    pub previews: Option<String>,
     pub sending: Option<Sending>,
     pub flows: FlowDesk,
     pub inbox: InboxDesk,
@@ -105,36 +117,48 @@ pub(crate) struct Form {
     pub reads_first: bool,
 }
 
+/// Kolom perintah untuk agen, yang juga boleh diisi dengan bicara.
+fn commanding(
+    id: &'static str,
+    label: &'static str,
+    placeholder: &'static str,
+    chars: usize,
+    rows: usize,
+    cx: &mut Context<Shell>,
+) -> Entity<TextField> {
+    cx.new(|cx| TextField::new(id, Kind::Lines, label, placeholder, chars, cx).rows(rows).takes_speech())
+}
+
 impl Desk {
     fn new(workspace_id: String, window: &mut Window, cx: &mut Context<Shell>) -> Self {
-        let mut field = |id, kind, label, placeholder, chars, rows| {
+        let field = |id, kind, label, placeholder, chars, rows, cx: &mut Context<Shell>| {
             cx.new(|cx| TextField::new(id, kind, label, placeholder, chars, cx).rows(rows))
         };
         let project_name =
-            field("nama-proyek", Kind::Text, "Nama proyek", "Nama proyek baru", TITLE_CHARS, 1);
-        let title = field("judul-tugas", Kind::Text, "Judul tugas", "Judul tugas", TITLE_CHARS, 1);
-        let instructions = field(
+            field("nama-proyek", Kind::Text, "Nama proyek", "Nama proyek baru", TITLE_CHARS, 1, cx);
+        let title = field("judul-tugas", Kind::Text, "Judul tugas", "Judul tugas", TITLE_CHARS, 1, cx);
+        let instructions = commanding(
             "instruksi",
-            Kind::Lines,
             "Instruksi",
             "Apa yang harus dikerjakan, dan seperti apa hasil yang baik?",
             INSTRUCTION_CHARS,
             8,
+            cx,
         );
-        let due = field("tenggat", Kind::Text, "Tenggat", "2026-12-31, atau kosongkan", 10, 1);
-        let find = field("cari-tugas", Kind::Text, "Cari tugas", "Cari tugas", QUERY_CHARS, 1);
-        let note = field(
+        let due = field("tenggat", Kind::Text, "Tenggat", "2026-12-31, atau kosongkan", 10, 1, cx);
+        let find = field("cari-tugas", Kind::Text, "Cari tugas", "Cari tugas", QUERY_CHARS, 1, cx);
+        let note = commanding(
             "catatan",
-            Kind::Lines,
             "Catatan untuk hasil ini",
             "Catatan untuk agennya. Wajib diisi bila minta dikerjakan lagi.",
             NOTE_CHARS,
             3,
+            cx,
         );
-        let query = field("cari", Kind::Text, "Cari di dokumen", "Cari di dokumen", QUERY_CHARS, 1);
+        let query = field("cari", Kind::Text, "Cari di dokumen", "Cari di dokumen", QUERY_CHARS, 1, cx);
         let typed_name =
-            field("nama-hapus", Kind::Text, "Nama yang akan dihapus", "Ketik namanya", TITLE_CHARS, 1);
-        let reader = field("bacaan", Kind::Reader, "Isi dokumen", "Dokumen ini kosong.", PAGE_CHARS, 18);
+            field("nama-hapus", Kind::Text, "Nama yang akan dihapus", "Ketik namanya", TITLE_CHARS, 1, cx);
+        let reader = field("bacaan", Kind::Reader, "Isi dokumen", "Dokumen ini kosong.", PAGE_CHARS, 18, cx);
         let subscriptions = vec![
             cx.subscribe_in(&project_name, window, |shell, _, _: &Submitted, window, cx| {
                 shell.create_project(window, cx);
@@ -164,7 +188,12 @@ impl Desk {
             shows_archive: false,
             days: None,
             link: Link::new(cx),
+            services: ServicesDesk::new(cx),
+            guests: GuestsDesk::new(cx),
+            phrases: PhraseDesk::new(cx),
             model: None,
+            first_model: cx.focus_handle(),
+            previews: None,
             sending: None,
             flows: FlowDesk::new(cx),
             inbox: InboxDesk::new(cx),
@@ -262,6 +291,7 @@ impl Shell {
                     shell.look_next(window, cx);
                 } else {
                     shell.next_view = None;
+                    shell.resume_preview(window, cx);
                 }
                 cx.notify();
             });
@@ -464,6 +494,7 @@ impl Shell {
 
     pub(crate) fn leave_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.notice = None;
+        self.forget_dictation();
         if let Some(desk) = &mut self.desk {
             desk.form = None;
             desk.title.update(cx, |field, cx| field.clear(window, cx));
@@ -554,7 +585,8 @@ impl Shell {
                 None => app.create_task(&project_id, &draft, &key),
             }
         };
-        let then = |shell: &mut Self, id, window: &mut Window, cx: &mut Context<Self>| {
+        let then = |shell: &mut Self, id: String, window: &mut Window, cx: &mut Context<Self>| {
+            shell.dictated_task(&id);
             shell.leave_form(window, cx);
             shell.choose_task(id, window, cx);
         };
@@ -595,6 +627,16 @@ impl Shell {
     /// Cuplikan yang dipilih sudah menjadi milik run-nya.
     pub(crate) fn was_started(&mut self, task: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.forget_choices(window, cx);
+        self.drop_picked(task);
+    }
+
+    /// Cuplikan yang dipilih untuk tugas ini dan belum dipakai.
+    pub(crate) fn picked_for(&self, task: &str) -> Option<Vec<Source>> {
+        let picked = self.desk.as_ref()?.picked.get(task)?;
+        Some(picked.iter().map(|excerpt| excerpt.source.clone()).collect())
+    }
+
+    pub(crate) fn drop_picked(&mut self, task: &str) {
         if let Some(desk) = &mut self.desk {
             desk.picked.remove(task);
         }
@@ -869,6 +911,69 @@ impl Shell {
         .detach();
     }
 
+    /// Tempat yang dipilih orangnya untuk berkas baru. Dialognya milik OS, yang juga bertanya sebelum menimpa.
+    pub(crate) fn pick_new_file(
+        &mut self,
+        name: &str,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy.is_some() {
+            return;
+        }
+        let folder = std::env::home_dir().unwrap_or_default();
+        let answer = cx.prompt_for_new_path(&folder, Some(name));
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update_in(cx, |shell, window, cx| match answer {
+                Ok(Ok(Some(path))) => then(shell, path, window, cx),
+                Ok(Ok(None)) | Err(_) => {}
+                Ok(Err(_)) => shell.no_dialog(cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Menulis isi yang sudah dicatat keluar ke berkas pilihan orangnya.
+    pub(crate) fn save_file(
+        &mut self,
+        path: PathBuf,
+        content: impl FnOnce(&AppService) -> Result<String, AppError> + Send + 'static,
+        saved: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let work = move |app: &AppService| {
+            std::fs::write(path, content(app)?).map_err(|error| AppError::from(StoreError::from(error)))
+        };
+        let then = move |shell: &mut Self, (), _: &mut Window, _: &mut Context<Self>| {
+            shell.notice = Some(Notice::new(Tone::Good, saved));
+        };
+        self.act("Menyimpan…", work, then, window, cx);
+    }
+
+    /// Menyimpan satu hasil sebagai Markdown, atau salah satu tabelnya sebagai CSV.
+    pub(crate) fn save_result(
+        &mut self,
+        title: &str,
+        run_id: String,
+        form: ResultForm,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = text::file_name(title);
+        let name = match form {
+            ResultForm::Text => format!("{title}.md"),
+            ResultForm::Table(at) => format!("{title} - tabel {}.csv", at + 1),
+        };
+        let then = move |shell: &mut Self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>| {
+            let content = move |app: &AppService| app.export_result(&run_id, form);
+            shell.save_file(path, content, "Hasil tersimpan ke file.", window, cx);
+        };
+        self.pick_new_file(&name, then, window, cx);
+    }
+
     pub(crate) fn no_dialog(&mut self, cx: &mut Context<Self>) {
         self.notice = Some(Notice::new(Tone::Danger, "Dialog berkas tidak bisa dibuka di perangkat ini."));
         cx.notify();
@@ -878,8 +983,9 @@ impl Shell {
         let Some(project_id) = self.board().and_then(|board| board.view.project_id.clone()) else { return };
         let import = move |shell: &mut Self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>| {
             let key = new_id();
-            let then = |shell: &mut Self, id: String, window: &mut Window, cx: &mut Context<Self>| {
-                shell.read_document(&id, window, cx);
+            let then = |shell: &mut Self, new: Imported, window: &mut Window, cx: &mut Context<Self>| {
+                shell.read_document(&new.id, window, cx);
+                shell.notice = text::imported(&new.notes);
             };
             let work = move |app: &AppService| app.import_file(&project_id, &path, &key);
             shell.act("Mengimpor…", work, then, window, cx);
@@ -893,8 +999,9 @@ impl Shell {
         let latest = reading.versions.iter().map(|version| version.number).max().unwrap_or_default();
         let import = move |shell: &mut Self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>| {
             let document = id.clone();
-            let then = move |shell: &mut Self, _: String, window: &mut Window, cx: &mut Context<Self>| {
+            let then = move |shell: &mut Self, new: Imported, window: &mut Window, cx: &mut Context<Self>| {
                 shell.read_document(&document, window, cx);
+                shell.notice = text::imported(&new.notes);
             };
             let work = move |app: &AppService| app.import_version(&id, latest, &path);
             shell.act("Mengimpor…", work, then, window, cx);

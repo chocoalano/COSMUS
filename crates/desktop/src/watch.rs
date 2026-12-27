@@ -3,7 +3,8 @@
 use std::{collections::HashMap, iter};
 
 use cosmus_app_core::{
-    Activity, Agent, Assignment, Board, Flow, Load, OpenedWorkspace, Outcome, Sample, Subject, WorkerState,
+    Activity, Agent, Assignment, Board, ControlRun, ControlStep, Flow, GuestRequest, Load, MissionCall,
+    MissionRun, OpenedWorkspace, Outcome, Sample, Subject, WorkerState,
     automation::FlowStatus,
     rules::{Ability, TaskStatus},
     spelled,
@@ -15,13 +16,16 @@ use gpui::{
 };
 
 use crate::{
+    control,
     flows::Shown,
+    guests, missions,
     shell::{Page, Shell},
     sprites::{Look as Character, sprite},
     text::{self, Notice, Tone},
     theme,
     widgets::{
-        self, Icon, Look, button, chip, digits, disc, heading, icon, line, muted, panel, pill, pressable,
+        self, Control, Icon, Look, button, chip, digits, disc, heading, icon, line, muted, panel, pill,
+        pressable,
     },
 };
 
@@ -38,23 +42,51 @@ const UNREAD: &str = "Data belum tersedia";
 const MEASURING: &str = "Mengukur…";
 
 /// Yang menunggu keputusan pengguna ini.
-enum Wanted<'a> {
+pub(crate) enum Wanted<'a> {
     /// Otorisasi: langkah yang akan dijalankan di aplikasi lain, atau dikirim.
     Act(&'a Flow),
+    /// Satu langkah yang dipilih AI. Jawabannya hanya ditunggu lima menit.
+    Allow(&'a ControlRun, &'a ControlStep),
+    /// Sesi yang diminta agen coding. Berakhir sendiri sesudah lima menit.
+    Host(&'a GuestRequest),
+    /// Satu panggilan connector yang dipilih AI. Juga hanya ditunggu lima menit.
+    Call(&'a MissionRun, &'a MissionCall),
+    /// Run dengan langkah yang akibatnya hanya bisa dipastikan orang.
+    Check(&'a Flow),
     /// Hasil atau draf seorang agen.
     Read(&'a Agent, &'a Assignment),
 }
 
 impl Shell {
-    /// Otorisasi lebih dulu, lalu hasil menurut judulnya.
-    fn wanted<'a>(&'a self, opened: &'a OpenedWorkspace) -> Vec<Wanted<'a>> {
+    /// Langkah AI lebih dulu karena waktunya paling pendek, lalu otorisasi lain dan yang perlu dipastikan, masing-masing
+    /// dari yang paling lama menunggu. Terakhir hasil
+    /// menurut judulnya.
+    pub(crate) fn wanted<'a>(&'a self, opened: &'a OpenedWorkspace) -> Vec<Wanted<'a>> {
         let may_review = self.may(Ability::Review);
         let work = |agent: &'a Agent| Some((agent, opened.board.assignments.get(&agent.id)?));
         let mut results: Vec<_> = opened.office.agents.iter().filter_map(work).collect();
         results.retain(|(_, work)| may_review && work.status == TaskStatus::Review);
         results.sort_by(|(_, a), (_, b)| a.title.cmp(&b.title));
         let results = results.into_iter().map(|(agent, work)| Wanted::Read(agent, work));
-        self.waiting_flows().map(Wanted::Act).chain(results).collect()
+        // Papannya mulai dari yang terbaru.
+        let mut asks: Vec<_> = self.waiting_flows().collect();
+        asks.reverse();
+        asks.sort_by_key(|flow| flow.created_at_ms);
+        let may_resolve = self.may(Ability::RequestRun);
+        let is_unsure = |flow: &&Flow| may_resolve && flow.status == FlowStatus::NeedsConfirmation;
+        let mut unsure: Vec<_> = opened.board.flows.iter().rev().filter(is_unsure).collect();
+        unsure.sort_by_key(|flow| flow.created_at_ms);
+        let unsure = unsure.into_iter().map(Wanted::Check);
+        let steps = self.waiting_controls().map(|(run, step)| Wanted::Allow(run, step));
+        let calls = self.waiting_calls().map(|(run, call)| Wanted::Call(run, call));
+        let hosts = self.guest_requests().iter().map(Wanted::Host);
+        steps
+            .chain(calls)
+            .chain(hosts)
+            .chain(asks.into_iter().map(Wanted::Act))
+            .chain(unsure)
+            .chain(results)
+            .collect()
     }
 
     /// Berapa yang menunggu keputusan pengguna ini, sama seperti di kartu antreannya.
@@ -65,10 +97,11 @@ impl Shell {
     /// Agen yang permintaannya ada di antrean, beserta keadaannya. Yang tidak punya permintaan tidak disebut.
     pub(crate) fn agents_waiting(&self, opened: &OpenedWorkspace) -> HashMap<String, Notice> {
         let of = |wanted: &Wanted<'_>| match wanted {
-            Wanted::Act(flow) => {
+            Wanted::Act(flow) | Wanted::Check(flow) => {
                 let agent = reporter(flow, opened)?;
                 Some((agent.id.clone(), text::flow_status(flow.status)))
             }
+            Wanted::Allow(..) | Wanted::Call(..) | Wanted::Host(_) => None,
             Wanted::Read(agent, work) if work.is_stuck => {
                 Some((agent.id.clone(), Notice::new(Tone::Attention, "Butuh bantuan Anda")))
             }
@@ -130,10 +163,10 @@ impl Shell {
             .when(left > 0, |card| {
                 let more = button(
                     "antrean-sisa",
-                    format!("Lihat {} lagi di Tugas", text::count(left)),
+                    format!("Lihat semua ({})", text::count(total)),
                     Look::Plain,
                     true,
-                    cx.listener(|shell, _, window, cx| shell.turn_to(Page::Tasks, window, cx)),
+                    cx.listener(|shell, _, window, cx| shell.turn_to(Page::Queue, window, cx)),
                 );
                 card.child(more.w_full().text_color(palette.focus))
             })
@@ -149,28 +182,39 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let now = self.feed.app.now_ms();
-        let (mark, title, detail, review) = match wanted {
-            Wanted::Act(flow) => {
-                let run_id = flow.id.clone();
+        let id = match wanted {
+            Wanted::Act(_) => format!("antrean-otomasi-{index}"),
+            Wanted::Allow(..) => format!("antrean-langkah-{index}"),
+            Wanted::Call(..) => format!("antrean-panggilan-{index}"),
+            Wanted::Host(_) => format!("antrean-agen-{index}"),
+            Wanted::Check(_) => format!("antrean-pasti-{index}"),
+            Wanted::Read(..) => format!("antrean-hasil-{index}"),
+        };
+        let review = self.review_button(id, wanted, cx);
+        let (mark, title, detail) = match wanted {
+            Wanted::Act(flow) | Wanted::Check(flow) => {
+                let is_unsure = matches!(wanted, Wanted::Check(_));
+                let tone = if is_unsure { Tone::Danger } else { Tone::Attention };
                 let title = spelled(&flow.title).into_owned();
                 let detail = [who_asks(flow, opened), apps(flow), text::ago(flow.created_at_ms, now)];
-                let open =
-                    cx.listener(move |shell, _, window, cx| shell.open_consent(run_id.clone(), window, cx));
-                let review = button(
-                    format!("antrean-otomasi-{index}"),
-                    "Tinjau tindakan",
-                    Look::Primary,
-                    self.busy.is_none(),
-                    open,
-                );
-                let review = review.aria_label(format!("Tinjau tindakan: {title}"));
-                (disc(Icon::App, Tone::Attention).into_any_element(), title, detail.join(" · "), review)
+                (disc(Icon::App, tone).into_any_element(), title, detail.join(" · "))
+            }
+            Wanted::Allow(run, step) => {
+                let (title, deed, _) = control::asked(run, step);
+                let detail = format!("{deed} · {}", text::ago(step.created_at_ms, now));
+                (disc(Icon::App, Tone::Attention).into_any_element(), title, detail)
+            }
+            Wanted::Call(run, call) => {
+                let detail =
+                    format!("{} · {}", missions::called(run, call), text::ago(call.created_at_ms, now));
+                (disc(Icon::App, Tone::Attention).into_any_element(), missions::name_of(run), detail)
+            }
+            Wanted::Host(request) => {
+                let (title, goal) = guests::asked(request);
+                let detail = format!("{goal} · {}", text::ago(request.asked_at_ms, now));
+                (disc(Icon::App, Tone::Attention).into_any_element(), title, detail)
             }
             Wanted::Read(agent, work) => {
-                let (project, task) = (work.project_id.clone(), work.task_id.clone());
-                let open = cx.listener(move |shell, _, window, cx| {
-                    shell.open_task(project.clone(), task.clone(), window, cx);
-                });
                 let from = if work.is_stuck {
                     format!("{} butuh bantuan Anda", agent.name)
                 } else {
@@ -178,17 +222,9 @@ impl Shell {
                 };
                 let ready = finished_at(&opened.board, &work.task_id).map(|at_ms| text::ago(at_ms, now));
                 let detail = iter::once(from).chain(ready).collect::<Vec<_>>().join(" · ");
-                let review = button(
-                    format!("antrean-hasil-{index}"),
-                    "Tinjau hasil",
-                    Look::Primary,
-                    self.busy.is_none(),
-                    open,
-                );
-                let review = review.aria_label(format!("Tinjau hasil: {}", work.title));
                 let face = sprite(Character::of(&agent.sprite), Facing::Down, None, 1.);
                 let face = div().w(px(34.)).flex_none().flex().justify_center().child(face);
-                (face.into_any_element(), work.title.clone(), detail, review)
+                (face.into_any_element(), work.title.clone(), detail)
             }
         };
         let words = div()
@@ -209,6 +245,55 @@ impl Shell {
             row.child(summary.child(review))
         } else {
             row.flex().flex_col().gap(px(10.)).child(summary).child(review.w_full())
+        }
+    }
+
+    /// Membuka rincian satu permintaan. Tidak pernah menjawabnya.
+    pub(crate) fn review_button(&self, id: String, wanted: &Wanted<'_>, cx: &mut Context<Self>) -> Control {
+        let is_ready = self.busy.is_none();
+        match wanted {
+            Wanted::Act(flow) => {
+                let run_id = flow.id.clone();
+                let open =
+                    cx.listener(move |shell, _, window, cx| shell.open_consent(run_id.clone(), window, cx));
+                button(id, "Tinjau tindakan", Look::Primary, is_ready, open)
+                    .aria_label(format!("Tinjau tindakan: {}", spelled(&flow.title)))
+            }
+            Wanted::Allow(run, step) => {
+                let (step_id, (title, ..)) = (step.id.clone(), control::asked(run, step));
+                let open =
+                    cx.listener(move |shell, _, window, cx| shell.open_control_step(&step_id, window, cx));
+                button(id, "Tinjau langkah", Look::Primary, is_ready, open)
+                    .aria_label(format!("Tinjau langkah {}: {title}", step.number))
+            }
+            Wanted::Call(run, call) => {
+                let (call_id, title) = (call.id.clone(), missions::name_of(run));
+                let open = cx.listener(move |shell, _, window, cx| shell.open_call(&call_id, window, cx));
+                button(id, "Tinjau panggilan", Look::Primary, is_ready, open)
+                    .aria_label(format!("Tinjau panggilan {}: {title}", call.number))
+            }
+            Wanted::Host(request) => {
+                let (request_id, (title, _)) = (request.id.clone(), guests::asked(request));
+                let open = cx.listener(move |shell, _, window, cx| {
+                    shell.open_guest_request(&request_id, window, cx);
+                });
+                button(id, "Tinjau permintaan", Look::Primary, is_ready, open)
+                    .aria_label(format!("Tinjau permintaan: {title}"))
+            }
+            Wanted::Check(flow) => {
+                let subject = Subject::Flow(flow.id.clone());
+                let open = cx.listener(move |shell, _, window, cx| shell.open_subject(&subject, window, cx));
+                button(id, "Pastikan hasilnya", Look::Primary, is_ready, open)
+                    .aria_label(format!("Pastikan hasilnya: {}", spelled(&flow.title)))
+            }
+            Wanted::Read(_, work) => {
+                let (project, task) = (work.project_id.clone(), work.task_id.clone());
+                let open = cx.listener(move |shell, _, window, cx| {
+                    shell.open_task(project.clone(), task.clone(), window, cx);
+                });
+                button(id, "Tinjau hasil", Look::Primary, is_ready, open)
+                    .aria_label(format!("Tinjau hasil: {}", work.title))
+            }
         }
     }
 
@@ -443,7 +528,7 @@ fn apps(flow: &Flow) -> String {
 }
 
 /// Kapan hasilnya jadi. Yang sudah tidak ada di aktivitas terbaru tidak ditebak.
-fn finished_at(board: &Board, task: &str) -> Option<i64> {
+pub(crate) fn finished_at(board: &Board, task: &str) -> Option<i64> {
     let is_end = |entry: &&Activity| {
         let of_task = matches!(&entry.subject, Subject::Task { task_id, .. } if task_id == task);
         of_task && entry.action == "run.succeeded"
@@ -492,7 +577,7 @@ fn sign(entry: &Activity, end: &Notice) -> Icon {
     }
 }
 
-fn card(id: &'static str, label: &'static str) -> Stateful<Div> {
+pub(crate) fn card(id: &'static str, label: &'static str) -> Stateful<Div> {
     panel()
         .id(id)
         .debug_selector(|| id.into())
@@ -506,7 +591,7 @@ fn card(id: &'static str, label: &'static str) -> Stateful<Div> {
 }
 
 /// Judul kartu di kiri dan yang menyertainya di kanan.
-fn headline(title: Stateful<Div>) -> Div {
+pub(crate) fn headline(title: Stateful<Div>) -> Div {
     div()
         .w_full()
         .min_h(px(28.))

@@ -1,0 +1,27 @@
+[package]
+name = "cosmus-release-tool"
+description = "Perakit berkas pembaruan bertanda tangan. Hanya untuk pemilik produk, tidak pernah ikut paket aplikasi."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cosmus-paket"
+path = "src/main.rs"
+
+[features]
+# Untuk paket uji coba, yang punya satu database lebih banyak.
+pilot = ["cosmus-storage-sqlite/pilot"]
+
+[dependencies]
+cosmus-secure-store.workspace = true
+cosmus-storage-sqlite.workspace = true
+cosmus-updater.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

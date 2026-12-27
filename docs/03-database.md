@@ -7,6 +7,7 @@ data/
   registry.db                              # SQLCipher, kunci registry_key
   workspaces/<workspace_id>/workspace.db   # SQLCipher, kunci DEK workspace
   workspaces/<workspace_id>/artifacts/     # XChaCha20-Poly1305 per file
+  workspaces/<workspace_id>/rekaman/       # sama, dan tidak ikut cadangan
   workspaces/<workspace_id>.lama-<waktu>/  # folder yang digantikan pemulihan, tidak dihapus
   pemulihan/                               # staging cadangan, dibersihkan setelah dipakai
 cache/
@@ -49,6 +50,28 @@ Satu artefak adalah satu file bernama UUID-nya, dengan izin `0600`.
 | 32 dan seterusnya | Isi XChaCha20-Poly1305 beserta tag 16 byte |
 
 Kuncinya diturunkan dari DEK dan ID artefak, sehingga file yang diubah, dipotong, dipindah ke ID lain, atau disalin dari workspace lain tidak terbuka. File ditulis ke `<id>.part`, di-sync, lalu diganti namanya. Artefak yang sudah ada tidak pernah ditimpa. Seluruh isi dimuat ke memori, cukup untuk impor 5 MiB.
+
+### Menaikkan susunan data
+
+`user_version` di setiap database adalah jumlah migrasi yang sudah dijalankan. Database yang lebih maju dari yang dikenal aplikasinya ditolak dengan `SchemaTooNew`, dan isinya tidak berubah.
+
+Sebelum migrasi pertama pada workspace yang sudah berisi, `Workspace::open` menulis salinannya ke `cadangan/<id>/<waktu>`: database dengan susunan lama dan semua artefaknya, dengan kunci yang sama. Salinannya dibuka lagi dan diperiksa dengan `integrity_check`. Bila salinan itu gagal dibuat, misalnya karena disk penuh, migrasinya tidak dimulai dan workspace-nya tetap seperti semula. Salinan ini terdaftar sebagai cadangan otomatis, jadi versi sebelumnya juga bisa memulihkannya. Memulihkannya tidak mengubah salinannya sendiri.
+
+`registry.db` tidak disalin. Isinya akun, organisasi, dan daftar workspace, dan yang rusak tidak dibuka.
+
+`schemas()` menyebut jumlah migrasi tiap database. Angka itu ikut ditandatangani di berkas pembaruan, supaya versi yang tidak bisa membuka data di perangkat ini ditolak sebelum dipasang.
+
+### Format berkas pembaruan
+
+| Bagian | Isi |
+| --- | --- |
+| 0–7 | Penanda format `COSMUSU1` |
+| 8–11 | Panjang keterangan, `u32` little-endian, paling besar 16 KiB |
+| Keterangan | JSON: `id`, `version` dengan nomor build, `target`, `system`, `schemas`, dan `payload` berisi ukuran, SHA-256, dan ukuran sesudah dibuka |
+| Tanda tangan | Ed25519, 64 byte, atas `cosmus/pembaruan/v1` dan keterangannya |
+| Isi | Folder dan berkas biasa, masing-masing dengan jenis, nama, ukuran, dan isi terkompresi. Tautan tidak punya jenis |
+
+Keterangan baru diurai sesudah tanda tangannya sah, dan isi baru disalin sesudah keterangannya diterima. Berkas yang terpotong atau punya sisa di belakang ditolak.
 
 ## ERD ringkas
 
@@ -416,6 +439,20 @@ Migrasi kesembilan registry, untuk pemberitahuan di luar jendela COSMUS. Perangk
 -- Pemberitahuan OS dan lencana Dock hanya berisi jumlah. Suaranya pilihan tersendiri.
 ALTER TABLE device_settings ADD COLUMN notifies INTEGER NOT NULL DEFAULT 1 CHECK (notifies IN (0,1));
 ALTER TABLE device_settings ADD COLUMN notify_sound INTEGER NOT NULL DEFAULT 0 CHECK (notify_sound IN (0,1));
+```
+
+Migrasi kesepuluh registry, untuk suara. Hasil dikte dan suaranya sendiri tidak pernah disimpan.
+
+```sql
+-- Hasil tugas yang didikte dibacakan begitu siap. Mati sampai orangnya menyalakannya.
+ALTER TABLE device_settings ADD COLUMN reads_dictated INTEGER NOT NULL DEFAULT 0 CHECK (reads_dictated IN (0,1));
+```
+
+Migrasi kesebelas registry, untuk kecepatan Kendali AI.
+
+```sql
+-- Tempat tiap langkah ditandai sebentar di layar sebelum dikerjakan. Mati sampai orangnya menyalakannya.
+ALTER TABLE device_settings ADD COLUMN is_calm INTEGER NOT NULL DEFAULT 0 CHECK (is_calm IN (0,1));
 ```
 
 ## SQL workspace inti
@@ -1738,6 +1775,8 @@ END;
 
 Migrasi workspace kesembilan, ditambahkan di M9. Aksi `screen.read`, `screen.type`, dan `screen.press` disimpan dengan `surface='screen'` dan `action_key` padanannya, yaitu `ui.read`, `ui.set_text`, dan `ui.invoke`. Daftar `action_key` tidak berubah, sehingga tabelnya tidak perlu dibangun ulang. Selain membaca, langkah layar selalu berkelas `external_send`.
 
+Aksi `ui.select`, `ui.menu`, `ui.key`, `ui.shortcut`, `app.open_file`, `app.open_url`, dan `screen.drag` ditambahkan kemudian tanpa migrasi. `ui.select` disimpan sebagai `ui.set_text`, `app.open_file` dan `app.open_url` sebagai `app.launch`, dan yang lainnya sebagai `ui.invoke`. Semuanya dengan `surface='ui'`, kecuali `screen.drag` dengan `surface='screen'`. Aksi yang sebenarnya ada di `plan_json`, yang digest-nya diikat persetujuan, dan di `automation_targets` untuk izinnya. COSMUS yang lebih lama menolak rencana yang memuatnya, karena jenis aksinya tidak dikenal.
+
 `plan_offers` menyimpan daftar yang dilihat model saat sebuah usulan diminta. Isinya tulisan, bukan gambar. `plan_suggestions` menghubungkan versi workflow dengan run yang mengusulkannya, dan satu run hanya bisa menjadi satu workflow.
 
 ```sql
@@ -1974,7 +2013,7 @@ Migrasi keempat belas workspace. Barisnya tetap ada tanpa isi, karena persetujua
 | Yang dihapus | Syarat | Yang hilang | Yang tetap |
 | --- | --- | --- | --- |
 | Dokumen | Tidak dipakai run yang antre atau berjalan | Judul, semua versi, dan indeks pencariannya | Hasil yang pernah mengutipnya, tanpa kutipannya |
-| Tugas | Tidak antre atau berjalan, dan tugas yang menunggunya dilepas dengan sadar | Judul, instruksi, hasil, catatan tinjauan, dan daftar yang dilihat model | Keputusan tinjauan, pemakaian token, XP, audit |
+| Tugas | Tidak antre atau berjalan, dan tugas yang menunggunya dilepas dengan sadar | Judul, instruksi, hasil, catatan tinjauan, daftar yang dilihat model, dan dokumen pengetahuan dari hasilnya | Keputusan tinjauan, pemakaian token, XP, audit |
 | Proyek | Sudah diarsipkan, tidak ada pekerjaan yang berjalan atau langkah yang belum dipastikan, dan namanya diketik ulang | Semua dokumen, tugas, workflow, dan rencana run di dalamnya. Aturan notifikasi yang menuju ke sana ikut dicabut | Sama seperti di atas |
 | Ruang kerja | Lihat [ruang kerja yang dihapus](#ruang-kerja-yang-dihapus) | Semuanya | Satu baris tanpa nama di registry |
 
@@ -2211,6 +2250,8 @@ ALTER TABLE tasks ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal' CHECK (prio
 | Data | Dihapus |
 | --- | --- |
 | Teks yang dibaca dari aplikasi lain, dan daftar yang dilihat model | 7 hari sesudah run selesai atau daftarnya dibuat |
+| Baris yang cocok di sebuah pantauan | 7 hari sesudah pantauannya berakhir |
+| Rekaman sesi Kendali AI | 7 hari sesudah gambar terakhirnya, saat tugasnya dihapus, atau saat orangnya menghapusnya |
 | Notifikasi | Menurut pilihan pemilik di setiap sumber |
 | Kunci permintaan untuk mengenali pengulangan | 30 hari |
 | Jurnal perubahan selain riwayat tugas | 180 hari |
@@ -2883,6 +2924,812 @@ CREATE TRIGGER approval_telegram_needs_its_button BEFORE INSERT ON approval_deci
   ))
 BEGIN
   SELECT RAISE(ABORT, 'a chat decision comes from its own button or order');
+END;
+```
+
+### Pengetahuan dari hasil
+
+Migrasi 24 menyimpan asal pengetahuan. Hasil yang disetujui ditulis sebagai dokumen baru di transaksi keputusannya, dan `learned_documents` mengikatnya ke tugasnya. Usulan langkah dan pembagian tugas tidak disimpan. Tugas model yang dimulai tanpa cuplikan mencari dokumen ini di proyek yang sama, lalu `run_context` mencatat paling banyak tiga cuplikan yang ikut. Yang dipelajari sesudah ID run dibuat tidak ikut, sehingga isi yang sudah ditanyakan ke orangnya tidak berubah.
+
+```sql
+-- Hasil yang disetujui orangnya menjadi satu dokumen di proyeknya, dan ikut terhapus bersama tugasnya.
+CREATE TABLE learned_documents (
+  document_id TEXT PRIMARY KEY REFERENCES documents(id),
+  task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id)
+) STRICT;
+CREATE TRIGGER learned_documents_need_approval BEFORE INSERT ON learned_documents
+  WHEN NOT EXISTS (
+    SELECT 1 FROM task_reviews v JOIN documents d ON d.id = new.document_id
+    JOIN tasks t ON t.id = v.task_id AND t.project_id = d.project_id
+    WHERE v.task_id = new.task_id AND v.decision = 'approved')
+BEGIN
+  SELECT RAISE(ABORT, 'only approved work becomes knowledge');
+END;
+CREATE TRIGGER learned_documents_final BEFORE UPDATE ON learned_documents
+BEGIN
+  SELECT RAISE(ABORT, 'where knowledge came from is final');
+END;
+CREATE TRIGGER learned_documents_stay BEFORE DELETE ON learned_documents
+BEGIN
+  SELECT RAISE(ABORT, 'where knowledge came from is kept');
+END;
+
+-- Tanpa baris berarti nilai bawaannya, yaitu menyala.
+CREATE TABLE knowledge_settings (
+  slot INTEGER PRIMARY KEY CHECK (slot = 1),
+  recalls INTEGER NOT NULL CHECK (recalls IN (0,1)),
+  updated_at_ms INTEGER NOT NULL
+) STRICT;
+```
+
+### Kendali AI
+
+Migrasi 25 menyimpan sesi Kendali AI. Satu sesi adalah satu run tugas biasa ditambah satu baris `control_sessions`, yang mengikat tujuan, aplikasi, model, alamat, dan batasnya ke satu bukti kehadiran. `control_rounds` menyimpan persis apa yang dikirim ke modelnya, dan `control_steps` menyimpan setiap langkah yang dipilihnya, termasuk yang ditolak. Langkah yang menyentuh orang lain berstatus `waiting` sampai ada jawaban dengan bukti kehadirannya sendiri. Teks dari aplikasi dikosongkan sesudah masa simpannya, dan semuanya dikosongkan bersama tugasnya.
+
+```sql
+-- Kendali AI: satu persetujuan untuk satu tujuan di satu aplikasi. Runnya run tugas biasa, jadi hasilnya diperiksa dan
+-- ditinjau seperti hasil lain. Untuk model cloud, digest persetujuannya juga menjadi digest pengirimannya.
+CREATE TABLE control_sessions (
+  run_id TEXT PRIMARY KEY REFERENCES task_runs(id),
+  target_id TEXT NOT NULL REFERENCES automation_targets(id),
+  mandate_json TEXT NOT NULL CHECK (json_valid(mandate_json)),
+  mandate_digest TEXT NOT NULL CHECK (length(mandate_digest) = 64),
+  proof_id TEXT NOT NULL UNIQUE REFERENCES presence_proofs(id),
+  kill_switch_epoch INTEGER NOT NULL CHECK (kill_switch_epoch >= 0),
+  approved_at_ms INTEGER NOT NULL,
+  waited_ms INTEGER NOT NULL DEFAULT 0 CHECK (waited_ms >= 0)
+) STRICT;
+CREATE TRIGGER control_sessions_need_presence BEFORE INSERT ON control_sessions
+  WHEN NOT EXISTS (
+    SELECT 1 FROM task_runs r JOIN presence_proofs p ON p.id = new.proof_id
+    JOIN workspace_members m ON m.principal_id = r.requested_by AND m.active = 1 AND m.role IN ('owner','admin')
+    WHERE r.id = new.run_id AND r.status = 'queued' AND r.route IN ('gguf','cloud')
+      AND (r.route = 'gguf' OR r.egress_digest = new.mandate_digest)
+      AND p.purpose = 'automation_run' AND p.subject_id = r.id AND p.principal_id = r.requested_by
+      AND new.approved_at_ms >= p.verified_at_ms AND new.approved_at_ms < p.expires_at_ms)
+BEGIN
+  SELECT RAISE(ABORT, 'a control session needs a confirmed approval');
+END;
+CREATE TRIGGER control_sessions_immutable
+  BEFORE UPDATE OF run_id, target_id, mandate_json, mandate_digest, proof_id, kill_switch_epoch, approved_at_ms
+  ON control_sessions
+  WHEN new.mandate_json <> '{}'
+    OR (new.run_id, new.target_id, new.mandate_digest, new.proof_id, new.kill_switch_epoch, new.approved_at_ms)
+      IS NOT (old.run_id, old.target_id, old.mandate_digest, old.proof_id, old.kill_switch_epoch, old.approved_at_ms)
+    OR NOT EXISTS (
+      SELECT 1 FROM task_runs r JOIN tasks t ON t.id = r.task_id WHERE r.id = old.run_id AND t.deleted_at_ms IS NOT NULL)
+BEGIN
+  SELECT RAISE(ABORT, 'a control session is immutable');
+END;
+CREATE TRIGGER control_sessions_stay BEFORE DELETE ON control_sessions
+BEGIN
+  SELECT RAISE(ABORT, 'control sessions are kept');
+END;
+
+-- Yang dikirim ke model di satu putaran, supaya orangnya bisa melihat persis apa yang keluar.
+CREATE TABLE control_rounds (
+  call_id TEXT PRIMARY KEY REFERENCES model_calls(id),
+  run_id TEXT NOT NULL REFERENCES control_sessions(run_id),
+  sent_digest TEXT NOT NULL CHECK (length(sent_digest) = 64),
+  sent_text TEXT,
+  sent_at_ms INTEGER NOT NULL
+) STRICT;
+CREATE INDEX control_rounds_run_idx ON control_rounds(run_id, sent_at_ms, call_id);
+CREATE TRIGGER control_rounds_own_call BEFORE INSERT ON control_rounds
+  WHEN new.sent_text IS NULL OR NOT EXISTS (SELECT 1 FROM model_calls WHERE id = new.call_id AND run_id = new.run_id)
+BEGIN
+  SELECT RAISE(ABORT, 'a control round belongs to a call of its run');
+END;
+CREATE TRIGGER control_rounds_only_blank BEFORE UPDATE ON control_rounds
+  WHEN new.sent_text IS NOT NULL
+    OR (new.call_id, new.run_id, new.sent_digest, new.sent_at_ms)
+      IS NOT (old.call_id, old.run_id, old.sent_digest, old.sent_at_ms)
+BEGIN
+  SELECT RAISE(ABORT, 'a control round is immutable');
+END;
+CREATE TRIGGER control_rounds_stay BEFORE DELETE ON control_rounds
+BEGIN
+  SELECT RAISE(ABORT, 'control rounds are kept');
+END;
+CREATE TRIGGER model_calls_control_is_shown BEFORE UPDATE OF status ON model_calls
+  WHEN new.status = 'dispatched' AND EXISTS (SELECT 1 FROM control_sessions WHERE run_id = new.run_id)
+    AND NOT EXISTS (SELECT 1 FROM control_rounds WHERE call_id = new.id)
+BEGIN
+  SELECT RAISE(ABORT, 'what a control session sends must be kept');
+END;
+
+-- Satu langkah yang dipilih model, apa pun akhirnya.
+CREATE TABLE control_steps (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES control_sessions(run_id),
+  ordinal INTEGER NOT NULL CHECK (ordinal BETWEEN 1 AND 60),
+  action_key TEXT NOT NULL CHECK (action_key IN ('app.launch','window.focus','ui.read','ui.set_text','ui.invoke',
+    'screen.read','screen.type','screen.press','screen.scroll','screen.tour','screen.reply')),
+  step_json TEXT NOT NULL CHECK (json_valid(step_json)),
+  step_digest TEXT NOT NULL CHECK (length(step_digest) = 64),
+  status TEXT NOT NULL CHECK (status IN ('ready','waiting','allowed','declined','dispatching','shown','done',
+    'unproven','failed','refused')),
+  code TEXT,
+  answer_proof_id TEXT UNIQUE REFERENCES presence_proofs(id),
+  answered_at_ms INTEGER,
+  seen_text TEXT,
+  created_at_ms INTEGER NOT NULL,
+  started_at_ms INTEGER,
+  ended_at_ms INTEGER,
+  UNIQUE (run_id, ordinal)
+) STRICT;
+CREATE UNIQUE INDEX control_steps_one_at_a_time_idx ON control_steps(run_id)
+  WHERE status IN ('ready','waiting','allowed','dispatching','shown');
+CREATE TRIGGER control_steps_start_fresh BEFORE INSERT ON control_steps
+  WHEN new.status NOT IN ('ready','waiting','shown','refused')
+    -- Sesi yang hanya menunjuk tidak punya langkah yang bisa dijalankan, dan sesi lain tidak punya yang ditunjuk.
+    OR (new.status <> 'refused' AND (new.status = 'shown') IS NOT coalesce((
+      SELECT json_extract(mandate_json, '$.manner') = 'points' FROM control_sessions WHERE run_id = new.run_id), 0))
+    OR (new.action_key = 'screen.reply' AND new.status = 'ready')
+    OR new.answer_proof_id IS NOT NULL OR new.started_at_ms IS NOT NULL OR new.seen_text IS NOT NULL
+    OR coalesce((SELECT status FROM task_runs WHERE id = new.run_id), '') <> 'running'
+BEGIN
+  SELECT RAISE(ABORT, 'a control step starts in a running session');
+END;
+CREATE TRIGGER control_steps_follow_the_path BEFORE UPDATE OF status ON control_steps
+  WHEN new.status <> old.status AND NOT (
+    (old.status = 'ready' AND new.status IN ('dispatching','refused','failed'))
+    OR (old.status = 'waiting' AND new.status IN ('allowed','declined','refused','failed'))
+    OR (old.status = 'allowed' AND new.status IN ('dispatching','refused','failed'))
+    OR (old.status = 'dispatching' AND new.status IN ('done','unproven','failed'))
+    OR (old.status = 'shown' AND new.status IN ('done','unproven','refused','failed'))
+  )
+BEGIN
+  SELECT RAISE(ABORT, 'a control step cannot skip a state');
+END;
+CREATE TRIGGER control_steps_need_an_answer BEFORE UPDATE OF status ON control_steps
+  WHEN new.status = 'allowed' AND NOT EXISTS (
+    SELECT 1 FROM presence_proofs p JOIN task_runs r ON r.id = new.run_id AND r.requested_by = p.principal_id
+    WHERE p.id = new.answer_proof_id AND p.purpose = 'external_send' AND p.subject_id = new.id
+      AND new.answered_at_ms >= p.verified_at_ms AND new.answered_at_ms < p.expires_at_ms)
+BEGIN
+  SELECT RAISE(ABORT, 'this control step needs a confirmed answer');
+END;
+CREATE TRIGGER control_steps_dispatch_in_session BEFORE UPDATE OF status ON control_steps
+  WHEN new.status = 'dispatching' AND NOT EXISTS (
+    SELECT 1 FROM control_sessions s JOIN task_runs r ON r.id = s.run_id AND r.status = 'running'
+    JOIN automation_targets t ON t.id = s.target_id AND t.enabled = 1
+    JOIN workspace_members m ON m.principal_id = r.requested_by AND m.active = 1 AND m.role IN ('owner','admin')
+    WHERE s.run_id = new.run_id AND new.started_at_ms BETWEEN s.approved_at_ms AND s.approved_at_ms + 1800000)
+BEGIN
+  SELECT RAISE(ABORT, 'a control step runs only inside its approved session');
+END;
+CREATE TRIGGER control_steps_keep_what_was_chosen
+  BEFORE UPDATE OF id, run_id, ordinal, action_key, step_json, step_digest, created_at_ms ON control_steps
+  WHEN new.step_json <> '{}'
+    OR (new.id, new.run_id, new.ordinal, new.action_key, new.step_digest, new.created_at_ms)
+      IS NOT (old.id, old.run_id, old.ordinal, old.action_key, old.step_digest, old.created_at_ms)
+    OR NOT EXISTS (
+      SELECT 1 FROM task_runs r JOIN tasks t ON t.id = r.task_id WHERE r.id = old.run_id AND t.deleted_at_ms IS NOT NULL)
+BEGIN
+  SELECT RAISE(ABORT, 'a control step is immutable');
+END;
+CREATE TRIGGER control_steps_keep_the_answer BEFORE UPDATE OF answer_proof_id, answered_at_ms ON control_steps
+  WHEN old.answered_at_ms IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'an answer is final');
+END;
+CREATE TRIGGER control_steps_stay BEFORE DELETE ON control_steps
+BEGIN
+  SELECT RAISE(ABORT, 'control steps are kept');
+END;
+```
+
+### Biaya model cloud
+
+Migrasi 26 menyimpan harga tiap koneksi, batas biaya ruang kerja, dan biaya tiap panggilan cloud. Semua angkanya sepersejuta dolar AS, jadi penjumlahannya tepat. `call_costs` ditulis di transaksi yang sama dengan pengirimannya: perkiraan terbesarnya dicadangkan dulu, lalu diganti satu kali dengan biaya dari `usage_receipts`. Panggilan yang pemakaiannya tidak pernah dilaporkan tetap dihitung sebesar cadangannya. Harganya disalin ke tiap baris, supaya harga baru tidak mengubah yang sudah lewat. Harga dan batas hanya berubah dengan bukti kehadiran baru, dan trigger menolak panggilan cloud yang tidak punya cadangan.
+
+```sql
+-- Biaya model cloud. Satuannya sepersejuta dolar AS. Harga dan batasnya diisi orangnya dengan bukti kehadiran, karena
+-- mengubahnya bisa membuat lebih banyak permintaan berbayar keluar.
+CREATE TABLE model_prices (
+  profile_id TEXT PRIMARY KEY REFERENCES model_profiles(id),
+  input_micros INTEGER NOT NULL CHECK (input_micros BETWEEN 0 AND 10000000000),
+  output_micros INTEGER NOT NULL CHECK (output_micros BETWEEN 0 AND 10000000000),
+  proof_id TEXT NOT NULL UNIQUE REFERENCES presence_proofs(id),
+  set_at_ms INTEGER NOT NULL
+) STRICT;
+CREATE TRIGGER model_prices_need_presence BEFORE INSERT ON model_prices
+  WHEN NOT EXISTS (
+    SELECT 1 FROM presence_proofs p JOIN workspace_members m ON m.principal_id = p.principal_id
+    WHERE p.id = new.proof_id AND p.purpose = 'enable_cloud' AND p.subject_id = new.profile_id
+      AND m.active = 1 AND m.role IN ('owner','admin')
+      AND new.set_at_ms >= p.verified_at_ms AND new.set_at_ms < p.expires_at_ms)
+BEGIN
+  SELECT RAISE(ABORT, 'a price needs a presence proof for this connection');
+END;
+CREATE TRIGGER model_prices_change_with_presence BEFORE UPDATE ON model_prices
+  WHEN new.profile_id <> old.profile_id OR new.proof_id = old.proof_id OR NOT EXISTS (
+    SELECT 1 FROM presence_proofs p JOIN workspace_members m ON m.principal_id = p.principal_id
+    WHERE p.id = new.proof_id AND p.purpose = 'enable_cloud' AND p.subject_id = new.profile_id
+      AND m.active = 1 AND m.role IN ('owner','admin')
+      AND new.set_at_ms >= p.verified_at_ms AND new.set_at_ms < p.expires_at_ms)
+BEGIN
+  SELECT RAISE(ABORT, 'a new price needs a new presence proof');
+END;
+
+CREATE TABLE cost_limits (
+  slot INTEGER PRIMARY KEY CHECK (slot = 1),
+  daily_micros INTEGER CHECK (daily_micros BETWEEN 1 AND 1000000000000),
+  monthly_micros INTEGER CHECK (monthly_micros BETWEEN 1 AND 1000000000000),
+  proof_id TEXT NOT NULL UNIQUE REFERENCES presence_proofs(id),
+  set_at_ms INTEGER NOT NULL,
+  CHECK (daily_micros IS NULL OR monthly_micros IS NULL OR daily_micros <= monthly_micros)
+) STRICT;
+CREATE TRIGGER cost_limits_need_presence BEFORE INSERT ON cost_limits
+  WHEN NOT EXISTS (
+    SELECT 1 FROM presence_proofs p JOIN workspace_members m ON m.principal_id = p.principal_id
+    WHERE p.id = new.proof_id AND p.purpose = 'enable_cloud' AND p.subject_id = 'cost_limits'
+      AND m.active = 1 AND m.role IN ('owner','admin')
+      AND new.set_at_ms >= p.verified_at_ms AND new.set_at_ms < p.expires_at_ms)
+BEGIN
+  SELECT RAISE(ABORT, 'cost limits need a presence proof');
+END;
+CREATE TRIGGER cost_limits_change_with_presence BEFORE UPDATE ON cost_limits
+  WHEN new.proof_id = old.proof_id OR NOT EXISTS (
+    SELECT 1 FROM presence_proofs p JOIN workspace_members m ON m.principal_id = p.principal_id
+    WHERE p.id = new.proof_id AND p.purpose = 'enable_cloud' AND p.subject_id = 'cost_limits'
+      AND m.active = 1 AND m.role IN ('owner','admin')
+      AND new.set_at_ms >= p.verified_at_ms AND new.set_at_ms < p.expires_at_ms)
+BEGIN
+  SELECT RAISE(ABORT, 'new cost limits need a new presence proof');
+END;
+CREATE TRIGGER cost_limits_stay BEFORE DELETE ON cost_limits
+BEGIN
+  SELECT RAISE(ABORT, 'cost limits are changed, not removed');
+END;
+
+-- Satu baris untuk tiap panggilan cloud, ditulis sebelum isinya keluar. Selama pemakaiannya belum dilaporkan, yang
+-- dihitung adalah cadangannya. Harganya disalin, supaya perubahan harga tidak mengubah yang sudah lewat.
+CREATE TABLE call_costs (
+  call_id TEXT PRIMARY KEY REFERENCES model_calls(id),
+  input_micros INTEGER NOT NULL CHECK (input_micros >= 0),
+  output_micros INTEGER NOT NULL CHECK (output_micros >= 0),
+  reserved_micros INTEGER NOT NULL CHECK (reserved_micros BETWEEN 0 AND 1000000000000),
+  actual_micros INTEGER CHECK (actual_micros BETWEEN 0 AND 1000000000000),
+  reserved_at_ms INTEGER NOT NULL
+) STRICT;
+CREATE INDEX call_costs_time_idx ON call_costs(reserved_at_ms);
+CREATE TRIGGER call_costs_settle_once BEFORE UPDATE ON call_costs
+  WHEN (new.call_id, new.input_micros, new.output_micros, new.reserved_micros, new.reserved_at_ms)
+      IS NOT (old.call_id, old.input_micros, old.output_micros, old.reserved_micros, old.reserved_at_ms)
+    OR old.actual_micros IS NOT NULL
+    OR NOT EXISTS (SELECT 1 FROM usage_receipts WHERE call_id = old.call_id)
+BEGIN
+  SELECT RAISE(ABORT, 'a cost changes once, when its usage is reported');
+END;
+CREATE TRIGGER call_costs_stay BEFORE DELETE ON call_costs
+BEGIN
+  SELECT RAISE(ABORT, 'costs are kept');
+END;
+CREATE TRIGGER model_calls_cloud_needs_cost BEFORE UPDATE OF status ON model_calls
+  WHEN new.status = 'dispatched'
+    AND (SELECT route FROM task_runs WHERE id = new.run_id) = 'cloud'
+    AND NOT EXISTS (SELECT 1 FROM call_costs WHERE call_id = new.id)
+BEGIN
+  SELECT RAISE(ABORT, 'cloud dispatch requires a reserved cost');
+END;
+```
+
+### Pantau layar
+
+Migrasi 27 menyimpan pantauan. Satu baris `vigils` mengikat aplikasi, tempat, syarat, dan lamanya ke satu bukti kehadiran. Trigger menolak tempat yang bukan untuk dibaca, pantauan keempat, dan setiap kali melihat sesudah izinnya berubah. `looks` dan `looked_at_ms` bertambah sebelum tempatnya dibaca, jadi setiap pembacaan tercatat. Isi yang dibaca tidak disimpan. Yang disimpan hanya satu baris yang cocok, dan baris itu dikosongkan sesudah masa simpannya. Untuk membandingkan dua pembacaan, sidik isinya dan baris yang memuat tulisan yang ditunggu hanya ada di memori.
+
+```sql
+-- Pantau layar: satu bukti kehadiran untuk satu tempat, satu syarat, dan satu batas waktu. Yang disimpan dari jendelanya
+-- hanya baris yang cocok.
+CREATE TABLE vigils (
+  id TEXT PRIMARY KEY,
+  target_id TEXT NOT NULL REFERENCES automation_targets(id),
+  requested_by TEXT NOT NULL REFERENCES workspace_members(principal_id),
+  vigil_json TEXT NOT NULL CHECK (json_valid(vigil_json)),
+  vigil_digest TEXT NOT NULL CHECK (length(vigil_digest) = 64),
+  proof_id TEXT NOT NULL UNIQUE REFERENCES presence_proofs(id),
+  stop_epoch INTEGER NOT NULL CHECK (stop_epoch >= 0),
+  status TEXT NOT NULL CHECK (status IN ('watching','met','expired','stopped')),
+  -- Mengapa sekarang tidak terlihat, atau mengapa berhenti.
+  code TEXT,
+  looks INTEGER NOT NULL DEFAULT 0 CHECK (looks >= 0),
+  seen_text TEXT,
+  started_at_ms INTEGER NOT NULL,
+  ends_at_ms INTEGER NOT NULL,
+  looked_at_ms INTEGER,
+  ended_at_ms INTEGER,
+  CHECK (ends_at_ms > started_at_ms AND ends_at_ms <= started_at_ms + 28800000),
+  CHECK ((status = 'watching') = (ended_at_ms IS NULL)),
+  CHECK (seen_text IS NULL OR status = 'met')
+) STRICT;
+CREATE INDEX vigils_recent_idx ON vigils(status, started_at_ms DESC, id);
+CREATE TRIGGER vigils_need_presence BEFORE INSERT ON vigils
+  WHEN new.status <> 'watching' OR new.looks <> 0 OR new.looked_at_ms IS NOT NULL OR NOT EXISTS (
+    SELECT 1 FROM presence_proofs p JOIN workspace_members m ON m.principal_id = p.principal_id AND m.active = 1
+      AND m.role IN ('owner','admin')
+    JOIN automation_targets t ON t.id = new.target_id AND t.enabled = 1
+    WHERE p.id = new.proof_id AND p.purpose = 'automation_run' AND p.subject_id = new.id
+      AND p.principal_id = new.requested_by
+      AND new.started_at_ms >= p.verified_at_ms AND new.started_at_ms < p.expires_at_ms)
+BEGIN
+  SELECT RAISE(ABORT, 'watching a window needs a confirmed approval');
+END;
+CREATE TRIGGER vigils_only_read BEFORE INSERT ON vigils
+  WHEN coalesce(json_extract(new.vigil_json, '$.action.key'), '') NOT IN ('ui.read','screen.read')
+BEGIN
+  SELECT RAISE(ABORT, 'a watched place is only read');
+END;
+CREATE TRIGGER vigils_few_at_once BEFORE INSERT ON vigils
+  WHEN (SELECT count(*) FROM vigils WHERE status = 'watching') >= 3
+BEGIN
+  SELECT RAISE(ABORT, 'too many windows are watched');
+END;
+CREATE TRIGGER vigils_immutable
+  BEFORE UPDATE OF id, target_id, requested_by, vigil_json, vigil_digest, proof_id, stop_epoch, started_at_ms, ends_at_ms
+  ON vigils
+BEGIN
+  SELECT RAISE(ABORT, 'what was approved to watch is immutable');
+END;
+CREATE TRIGGER vigils_look_while_allowed BEFORE UPDATE OF looks, looked_at_ms ON vigils
+  WHEN old.status <> 'watching' OR new.looks <> old.looks + 1 OR new.looked_at_ms IS NULL
+    OR new.looked_at_ms < old.started_at_ms OR new.looked_at_ms >= old.ends_at_ms
+    OR NOT EXISTS (SELECT 1 FROM automation_targets WHERE id = old.target_id AND enabled = 1)
+    OR NOT EXISTS (SELECT 1 FROM workspace_members WHERE principal_id = old.requested_by AND active = 1
+      AND role IN ('owner','admin'))
+BEGIN
+  SELECT RAISE(ABORT, 'a window is looked at only while its approval lasts');
+END;
+CREATE TRIGGER vigils_end_once BEFORE UPDATE OF status, ended_at_ms, code ON vigils
+  WHEN old.status <> 'watching'
+BEGIN
+  SELECT RAISE(ABORT, 'a watch ends once');
+END;
+CREATE TRIGGER vigils_meet_after_a_look BEFORE UPDATE OF status ON vigils
+  WHEN new.status = 'met' AND old.looks = 0
+BEGIN
+  SELECT RAISE(ABORT, 'nothing was seen yet');
+END;
+CREATE TRIGGER vigils_text_only_goes BEFORE UPDATE OF seen_text ON vigils
+  WHEN old.status <> 'watching' AND new.seen_text IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'the matching line is written once');
+END;
+CREATE TRIGGER vigils_stay BEFORE DELETE ON vigils
+BEGIN
+  SELECT RAISE(ABORT, 'approved watches are kept');
+END;
+
+-- Kabar tentang pantauan ikut sumber COSMUS yang sudah menyala, karena hanya ada sesudah orangnya memulainya sendiri.
+UPDATE notification_sources
+  SET policy_json = json_insert(policy_json, '$.categories[#]', 'vigil.met', '$.categories[#]', 'vigil.ended')
+  WHERE source_key = 'cosmus';
+```
+
+### Connectors
+
+Migrasi 28 menyimpan connector, alatnya, dan pekerjaan yang memakainya. Satu baris `connectors` mengikat nama dan alamat servernya ke satu bukti kehadiran. Alamat dan nama entri tokennya tidak bisa diganti, dan `version` naik setiap kali orangnya masuk lagi. Tokennya hanya ada di vault OS. `connector_tools` menyimpan alat menurut servernya bersama pilihan orangnya, dan `chosen_digest` adalah sidik alat yang dilihatnya saat memilih. Alat yang berubah kembali mati, dan yang jalan sendiri membutuhkan bukti kehadiran.
+
+`connector_missions` mengikat tujuan, connector, model, dan batasnya ke satu bukti kehadiran, seperti `control_sessions`. `connector_rounds` menyimpan persis apa yang dikirim ke modelnya. `connector_calls` menyimpan setiap panggilan yang dipilihnya, termasuk yang ditolak. Trigger menolak panggilan sesudah connectornya dilepas atau akunnya diganti, alat yang harus ditanyakan tetapi belum dijawab, panggilan ke connector lain tanpa ditanya sesudah satu jawaban diterima, dan pengulangan panggilan yang hasilnya belum pasti. Jawaban servernya dan isi putarannya dikosongkan sesudah masa simpannya, dan semuanya dikosongkan bersama tugasnya.
+
+```sql
+-- Connectors: layanan lain yang dihubungkan orangnya lewat MCP. Tokennya hanya ada di vault OS.
+CREATE TABLE connectors (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  address TEXT NOT NULL CHECK (address LIKE 'https://%'),
+  sign_in TEXT NOT NULL CHECK (sign_in IN ('token','browser')),
+  secret_ref TEXT NOT NULL UNIQUE,
+  -- Naik setiap kali akunnya diganti, sehingga pekerjaan yang disetujui untuk akun lama berhenti.
+  version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+  proof_id TEXT NOT NULL UNIQUE REFERENCES presence_proofs(id),
+  -- Mengapa sekarang tidak bisa dipakai.
+  trouble TEXT,
+  left_out INTEGER NOT NULL DEFAULT 0 CHECK (left_out >= 0),
+  tools_at_ms INTEGER,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  removed_at_ms INTEGER
+) STRICT;
+CREATE TRIGGER connectors_need_presence BEFORE INSERT ON connectors
+  WHEN new.version <> 1 OR new.tools_at_ms IS NOT NULL OR new.removed_at_ms IS NOT NULL OR NOT EXISTS (
+    SELECT 1 FROM presence_proofs p JOIN workspace_members m ON m.principal_id = p.principal_id AND m.active = 1
+      AND m.role IN ('owner','admin')
+    WHERE p.id = new.proof_id AND p.purpose = 'grant_target' AND p.subject_id = new.id
+      AND new.created_at_ms >= p.verified_at_ms AND new.created_at_ms < p.expires_at_ms)
+BEGIN
+  SELECT RAISE(ABORT, 'a connector needs a presence proof');
+END;
+CREATE TRIGGER connectors_keep_their_address
+  BEFORE UPDATE OF id, address, sign_in, secret_ref, proof_id, created_at_ms ON connectors
+BEGIN
+  SELECT RAISE(ABORT, 'where a connector leads is immutable');
+END;
+CREATE TRIGGER connectors_version_goes_up BEFORE UPDATE OF version ON connectors
+  WHEN new.version <= old.version
+BEGIN
+  SELECT RAISE(ABORT, 'a connector version only goes up');
+END;
+CREATE TRIGGER connectors_no_revival BEFORE UPDATE ON connectors
+  WHEN old.removed_at_ms IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'a removed connector stays removed');
+END;
+CREATE TRIGGER connectors_stay BEFORE DELETE ON connectors
+BEGIN
+  SELECT RAISE(ABORT, 'connectors are kept');
+END;
+
+-- Alat menurut servernya, dan pilihan orangnya. `chosen_digest` adalah sidik alat yang dilihatnya saat memilih.
+CREATE TABLE connector_tools (
+  connector_id TEXT NOT NULL REFERENCES connectors(id),
+  name TEXT NOT NULL,
+  ordinal INTEGER NOT NULL CHECK (ordinal >= 1),
+  tool_json TEXT NOT NULL CHECK (json_valid(tool_json)),
+  tool_digest TEXT NOT NULL CHECK (length(tool_digest) = 64),
+  choice TEXT NOT NULL CHECK (choice IN ('off','ask','runs')),
+  chosen_digest TEXT,
+  proof_id TEXT REFERENCES presence_proofs(id),
+  chosen_at_ms INTEGER,
+  PRIMARY KEY (connector_id, name),
+  CHECK (choice = 'off' OR chosen_digest IS tool_digest)
+) STRICT;
+CREATE TRIGGER connector_tools_start_quiet BEFORE INSERT ON connector_tools
+  WHEN new.choice = 'runs'
+    OR (new.choice = 'ask' AND (SELECT tools_at_ms FROM connectors WHERE id = new.connector_id) IS NOT NULL)
+BEGIN
+  SELECT RAISE(ABORT, 'a new tool waits for a choice');
+END;
+CREATE TRIGGER connector_tools_changed_is_off BEFORE UPDATE OF tool_json, tool_digest ON connector_tools
+  WHEN new.choice <> 'off'
+BEGIN
+  SELECT RAISE(ABORT, 'a changed tool waits for a new choice');
+END;
+CREATE TRIGGER connector_tools_run_with_presence BEFORE UPDATE OF choice ON connector_tools
+  WHEN new.choice = 'runs' AND old.choice <> 'runs' AND (
+    json_extract(new.tool_json, '$.claims_to_read') IS NOT 1 OR NOT EXISTS (
+      SELECT 1 FROM presence_proofs p JOIN workspace_members m ON m.principal_id = p.principal_id AND m.active = 1
+        AND m.role IN ('owner','admin')
+      WHERE p.id = new.proof_id AND p.purpose = 'grant_target' AND p.subject_id = new.connector_id
+        AND new.chosen_at_ms >= p.verified_at_ms AND new.chosen_at_ms < p.expires_at_ms))
+BEGIN
+  SELECT RAISE(ABORT, 'a tool runs by itself only after a presence proof');
+END;
+
+-- Satu persetujuan untuk satu tujuan dengan beberapa connector. Runnya run tugas biasa, seperti di Kendali AI.
+CREATE TABLE connector_missions (
+  run_id TEXT PRIMARY KEY REFERENCES task_runs(id),
+  mission_json TEXT NOT NULL CHECK (json_valid(mission_json)),
+  mission_digest TEXT NOT NULL CHECK (length(mission_digest) = 64),
+  proof_id TEXT NOT NULL UNIQUE REFERENCES presence_proofs(id),
+  kill_switch_epoch INTEGER NOT NULL CHECK (kill_switch_epoch >= 0),
+  approved_at_ms INTEGER NOT NULL,
+  waited_ms INTEGER NOT NULL DEFAULT 0 CHECK (waited_ms >= 0)
+) STRICT;
+CREATE TRIGGER connector_missions_need_presence BEFORE INSERT ON connector_missions
+  WHEN NOT EXISTS (
+    SELECT 1 FROM task_runs r JOIN presence_proofs p ON p.id = new.proof_id
+    JOIN workspace_members m ON m.principal_id = r.requested_by AND m.active = 1 AND m.role IN ('owner','admin')
+    WHERE r.id = new.run_id AND r.status = 'queued' AND r.route IN ('gguf','cloud')
+      AND (r.route = 'gguf' OR r.egress_digest = new.mission_digest)
+      AND p.purpose = 'automation_run' AND p.subject_id = r.id AND p.principal_id = r.requested_by
+      AND new.approved_at_ms >= p.verified_at_ms AND new.approved_at_ms < p.expires_at_ms)
+BEGIN
+  SELECT RAISE(ABORT, 'work with connectors needs a confirmed approval');
+END;
+CREATE TRIGGER connector_missions_immutable
+  BEFORE UPDATE OF run_id, mission_json, mission_digest, proof_id, kill_switch_epoch, approved_at_ms
+  ON connector_missions
+  WHEN new.mission_json <> '{}'
+    OR (new.run_id, new.mission_digest, new.proof_id, new.kill_switch_epoch, new.approved_at_ms)
+      IS NOT (old.run_id, old.mission_digest, old.proof_id, old.kill_switch_epoch, old.approved_at_ms)
+    OR NOT EXISTS (
+      SELECT 1 FROM task_runs r JOIN tasks t ON t.id = r.task_id WHERE r.id = old.run_id AND t.deleted_at_ms IS NOT NULL)
+BEGIN
+  SELECT RAISE(ABORT, 'work with connectors is immutable');
+END;
+CREATE TRIGGER connector_missions_stay BEFORE DELETE ON connector_missions
+BEGIN
+  SELECT RAISE(ABORT, 'work with connectors is kept');
+END;
+
+-- Yang dikirim ke model di satu putaran, supaya orangnya bisa melihat persis apa yang keluar.
+CREATE TABLE connector_rounds (
+  call_id TEXT PRIMARY KEY REFERENCES model_calls(id),
+  run_id TEXT NOT NULL REFERENCES connector_missions(run_id),
+  sent_digest TEXT NOT NULL CHECK (length(sent_digest) = 64),
+  sent_text TEXT,
+  sent_at_ms INTEGER NOT NULL
+) STRICT;
+CREATE INDEX connector_rounds_run_idx ON connector_rounds(run_id, sent_at_ms, call_id);
+CREATE TRIGGER connector_rounds_own_call BEFORE INSERT ON connector_rounds
+  WHEN new.sent_text IS NULL OR NOT EXISTS (SELECT 1 FROM model_calls WHERE id = new.call_id AND run_id = new.run_id)
+BEGIN
+  SELECT RAISE(ABORT, 'a connector round belongs to a call of its run');
+END;
+CREATE TRIGGER connector_rounds_only_blank BEFORE UPDATE ON connector_rounds
+  WHEN new.sent_text IS NOT NULL
+    OR (new.call_id, new.run_id, new.sent_digest, new.sent_at_ms)
+      IS NOT (old.call_id, old.run_id, old.sent_digest, old.sent_at_ms)
+BEGIN
+  SELECT RAISE(ABORT, 'a connector round is immutable');
+END;
+CREATE TRIGGER connector_rounds_stay BEFORE DELETE ON connector_rounds
+BEGIN
+  SELECT RAISE(ABORT, 'connector rounds are kept');
+END;
+CREATE TRIGGER model_calls_mission_is_shown BEFORE UPDATE OF status ON model_calls
+  WHEN new.status = 'dispatched' AND EXISTS (SELECT 1 FROM connector_missions WHERE run_id = new.run_id)
+    AND NOT EXISTS (SELECT 1 FROM connector_rounds WHERE call_id = new.id)
+BEGIN
+  SELECT RAISE(ABORT, 'what work with connectors sends must be kept');
+END;
+
+-- Satu panggilan yang dipilih model, apa pun akhirnya. `same_digest` sama untuk panggilan yang sama persis.
+CREATE TABLE connector_calls (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES connector_missions(run_id),
+  ordinal INTEGER NOT NULL CHECK (ordinal BETWEEN 1 AND 60),
+  connector_id TEXT NOT NULL REFERENCES connectors(id),
+  tool TEXT NOT NULL,
+  arguments_json TEXT NOT NULL CHECK (json_valid(arguments_json)),
+  call_digest TEXT NOT NULL CHECK (length(call_digest) = 64),
+  same_digest TEXT NOT NULL CHECK (length(same_digest) = 64),
+  status TEXT NOT NULL CHECK (status IN ('ready','waiting','allowed','declined','sending','done','failed','unsure',
+    'refused')),
+  code TEXT,
+  answer_proof_id TEXT UNIQUE REFERENCES presence_proofs(id),
+  answered_at_ms INTEGER,
+  reply_text TEXT,
+  created_at_ms INTEGER NOT NULL,
+  started_at_ms INTEGER,
+  ended_at_ms INTEGER,
+  UNIQUE (run_id, ordinal)
+) STRICT;
+CREATE UNIQUE INDEX connector_calls_one_at_a_time_idx ON connector_calls(run_id)
+  WHERE status IN ('ready','waiting','allowed','sending');
+CREATE INDEX connector_calls_same_idx ON connector_calls(same_digest) WHERE status = 'unsure';
+CREATE TRIGGER connector_calls_start_fresh BEFORE INSERT ON connector_calls
+  WHEN new.status NOT IN ('ready','waiting','refused')
+    OR new.answer_proof_id IS NOT NULL OR new.started_at_ms IS NOT NULL OR new.reply_text IS NOT NULL
+    OR coalesce((SELECT status FROM task_runs WHERE id = new.run_id), '') <> 'running'
+BEGIN
+  SELECT RAISE(ABORT, 'a call starts in running work');
+END;
+CREATE TRIGGER connector_calls_follow_the_path BEFORE UPDATE OF status ON connector_calls
+  WHEN new.status <> old.status AND NOT (
+    (old.status = 'ready' AND new.status IN ('sending','refused','failed'))
+    OR (old.status = 'waiting' AND new.status IN ('allowed','declined','refused','failed'))
+    OR (old.status = 'allowed' AND new.status IN ('sending','refused','failed'))
+    OR (old.status = 'sending' AND new.status IN ('done','unsure','failed'))
+  )
+BEGIN
+  SELECT RAISE(ABORT, 'a call cannot skip a state');
+END;
+CREATE TRIGGER connector_calls_need_an_answer BEFORE UPDATE OF status ON connector_calls
+  WHEN new.status = 'allowed' AND NOT EXISTS (
+    SELECT 1 FROM presence_proofs p JOIN task_runs r ON r.id = new.run_id AND r.requested_by = p.principal_id
+    WHERE p.id = new.answer_proof_id AND p.purpose = 'external_send' AND p.subject_id = new.id
+      AND new.answered_at_ms >= p.verified_at_ms AND new.answered_at_ms < p.expires_at_ms)
+BEGIN
+  SELECT RAISE(ABORT, 'this call needs a confirmed answer');
+END;
+CREATE TRIGGER connector_calls_send_in_mission BEFORE UPDATE OF status ON connector_calls
+  WHEN new.status = 'sending' AND NOT EXISTS (
+    SELECT 1 FROM connector_missions s JOIN task_runs r ON r.id = s.run_id AND r.status = 'running'
+    JOIN workspace_members m ON m.principal_id = r.requested_by AND m.active = 1 AND m.role IN ('owner','admin')
+    JOIN json_each(s.mission_json, '$.doors') d ON json_extract(d.value, '$.id') = new.connector_id
+    JOIN connectors c ON c.id = new.connector_id AND c.removed_at_ms IS NULL
+      AND c.version = json_extract(d.value, '$.version')
+    JOIN connector_tools t ON t.connector_id = c.id AND t.name = new.tool AND t.choice <> 'off'
+    WHERE s.run_id = new.run_id AND new.started_at_ms BETWEEN s.approved_at_ms AND s.approved_at_ms + 1800000
+      AND json_extract(s.mission_json, '$.calls') > (
+        SELECT count(*) FROM connector_calls n WHERE n.run_id = new.run_id AND n.started_at_ms IS NOT NULL))
+BEGIN
+  SELECT RAISE(ABORT, 'a call is sent only inside its approved work');
+END;
+CREATE TRIGGER connector_calls_ask_first BEFORE UPDATE OF status ON connector_calls
+  WHEN new.status = 'sending' AND old.status = 'ready' AND (
+    NOT EXISTS (
+      SELECT 1 FROM connector_tools WHERE connector_id = new.connector_id AND name = new.tool AND choice = 'runs')
+    OR EXISTS (
+      SELECT 1 FROM connector_calls n WHERE n.run_id = new.run_id AND n.connector_id <> new.connector_id
+        AND n.status = 'done'))
+BEGIN
+  SELECT RAISE(ABORT, 'this call must be asked first');
+END;
+CREATE TRIGGER connector_calls_never_twice BEFORE UPDATE OF status ON connector_calls
+  WHEN new.status = 'sending' AND EXISTS (
+    SELECT 1 FROM connector_calls n WHERE n.run_id = new.run_id AND n.same_digest = new.same_digest
+      AND n.status = 'unsure')
+BEGIN
+  SELECT RAISE(ABORT, 'a call that may have happened is not repeated');
+END;
+CREATE TRIGGER connector_calls_keep_what_was_chosen
+  BEFORE UPDATE OF id, run_id, ordinal, connector_id, tool, arguments_json, call_digest, same_digest, created_at_ms
+  ON connector_calls
+  WHEN new.arguments_json <> '{}'
+    OR (new.id, new.run_id, new.ordinal, new.connector_id, new.tool, new.call_digest, new.same_digest,
+      new.created_at_ms)
+      IS NOT (old.id, old.run_id, old.ordinal, old.connector_id, old.tool, old.call_digest, old.same_digest,
+        old.created_at_ms)
+    OR NOT EXISTS (
+      SELECT 1 FROM task_runs r JOIN tasks t ON t.id = r.task_id WHERE r.id = old.run_id AND t.deleted_at_ms IS NOT NULL)
+BEGIN
+  SELECT RAISE(ABORT, 'a call is immutable');
+END;
+CREATE TRIGGER connector_calls_keep_the_answer BEFORE UPDATE OF answer_proof_id, answered_at_ms ON connector_calls
+  WHEN old.answered_at_ms IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'an answer is final');
+END;
+CREATE TRIGGER connector_calls_reply_only_goes BEFORE UPDATE OF reply_text ON connector_calls
+  WHEN new.reply_text IS NOT NULL AND (old.status <> 'sending' OR new.status <> 'done')
+BEGIN
+  SELECT RAISE(ABORT, 'a reply is written once');
+END;
+CREATE TRIGGER connector_calls_stay BEFORE DELETE ON connector_calls
+BEGIN
+  SELECT RAISE(ABORT, 'calls are kept');
+END;
+```
+
+### Agen coding
+
+`guests` berisi sambungan agen coding. ID-nya ditulis orangnya di konfigurasi agen itu, dan hanya berarti "boleh meminta". Sesi yang langkahnya dipilih agen itu tetap satu baris `control_sessions` dengan bukti kehadirannya sendiri, dan runnya memakai `route = 'rules'` karena tidak ada model yang dipanggil. `guest_handoffs` menyimpan persis tulisan yang diserahkan, sebelum diserahkan. Trigger menolak sesi, langkah, dan penyerahan sesudah sambungannya dicabut, serta sesi yang agennya berbeda dari yang disetujui. Tulisannya dikosongkan sesudah tujuh hari dan bersama tugasnya. Ini migrasi workspace kedua puluh sembilan.
+
+```sql
+-- Agen coding yang bekerja lewat COSMUS. Barisnya hanya sambungan yang boleh meminta. Yang menyetujui tiap sesinya tetap
+-- orangnya, dengan bukti kehadiran.
+CREATE TABLE guests (
+  id TEXT PRIMARY KEY CHECK (length(id) = 36),
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 40),
+  added_by TEXT NOT NULL REFERENCES workspace_members(principal_id),
+  added_at_ms INTEGER NOT NULL,
+  seen_at_ms INTEGER,
+  removed_at_ms INTEGER
+) STRICT;
+CREATE UNIQUE INDEX guests_name_idx ON guests(name COLLATE NOCASE) WHERE removed_at_ms IS NULL;
+CREATE TRIGGER guests_need_an_admin BEFORE INSERT ON guests
+  WHEN new.seen_at_ms IS NOT NULL OR new.removed_at_ms IS NOT NULL OR NOT EXISTS (
+    SELECT 1 FROM workspace_members WHERE principal_id = new.added_by AND active = 1 AND role IN ('owner','admin'))
+BEGIN
+  SELECT RAISE(ABORT, 'only an admin connects a coding agent');
+END;
+CREATE TRIGGER guests_few_at_once BEFORE INSERT ON guests
+  WHEN (SELECT count(*) FROM guests WHERE removed_at_ms IS NULL) >= 5
+BEGIN
+  SELECT RAISE(ABORT, 'too many coding agents are connected');
+END;
+CREATE TRIGGER guests_only_end BEFORE UPDATE ON guests
+  WHEN old.removed_at_ms IS NOT NULL
+    OR (new.id, new.name, new.added_by, new.added_at_ms) IS NOT (old.id, old.name, old.added_by, old.added_at_ms)
+BEGIN
+  SELECT RAISE(ABORT, 'a removed connection stays removed');
+END;
+CREATE TRIGGER guests_stay BEFORE DELETE ON guests
+BEGIN
+  SELECT RAISE(ABORT, 'connections of coding agents are kept');
+END;
+
+-- Sesi Kendali AI yang langkahnya dipilih agen itu. Runnya tidak memanggil model apa pun.
+ALTER TABLE control_sessions ADD COLUMN guest_id TEXT REFERENCES guests(id);
+DROP TRIGGER control_sessions_need_presence;
+CREATE TRIGGER control_sessions_need_presence BEFORE INSERT ON control_sessions
+  WHEN new.guest_id IS NOT json_extract(new.mandate_json, '$.guest') OR NOT EXISTS (
+    SELECT 1 FROM task_runs r JOIN presence_proofs p ON p.id = new.proof_id
+    JOIN workspace_members m ON m.principal_id = r.requested_by AND m.active = 1 AND m.role IN ('owner','admin')
+    WHERE r.id = new.run_id AND r.status = 'queued'
+      AND ((new.guest_id IS NULL AND (r.route = 'gguf' OR (r.route = 'cloud' AND r.egress_digest = new.mandate_digest)))
+        OR (r.route = 'rules' AND EXISTS (SELECT 1 FROM guests WHERE id = new.guest_id AND removed_at_ms IS NULL)))
+      AND p.purpose = 'automation_run' AND p.subject_id = r.id AND p.principal_id = r.requested_by
+      AND new.approved_at_ms >= p.verified_at_ms AND new.approved_at_ms < p.expires_at_ms)
+BEGIN
+  SELECT RAISE(ABORT, 'a control session needs a confirmed approval');
+END;
+CREATE TRIGGER control_sessions_keep_the_guest BEFORE UPDATE OF guest_id ON control_sessions
+BEGIN
+  SELECT RAISE(ABORT, 'a control session keeps its agent');
+END;
+DROP TRIGGER control_steps_dispatch_in_session;
+CREATE TRIGGER control_steps_dispatch_in_session BEFORE UPDATE OF status ON control_steps
+  WHEN new.status = 'dispatching' AND NOT EXISTS (
+    SELECT 1 FROM control_sessions s JOIN task_runs r ON r.id = s.run_id AND r.status = 'running'
+    JOIN automation_targets t ON t.id = s.target_id AND t.enabled = 1
+    JOIN workspace_members m ON m.principal_id = r.requested_by AND m.active = 1 AND m.role IN ('owner','admin')
+    WHERE s.run_id = new.run_id AND new.started_at_ms BETWEEN s.approved_at_ms AND s.approved_at_ms + 1800000
+      AND (s.guest_id IS NULL OR EXISTS (SELECT 1 FROM guests WHERE id = s.guest_id AND removed_at_ms IS NULL)))
+BEGIN
+  SELECT RAISE(ABORT, 'a control step runs only inside its approved session');
+END;
+
+-- Tulisan yang diserahkan ke agen itu, supaya orangnya bisa melihat persis apa yang keluar.
+CREATE TABLE guest_handoffs (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES control_sessions(run_id),
+  sent_digest TEXT NOT NULL CHECK (length(sent_digest) = 64),
+  sent_text TEXT,
+  sent_at_ms INTEGER NOT NULL
+) STRICT;
+CREATE INDEX guest_handoffs_run_idx ON guest_handoffs(run_id, sent_at_ms, id);
+CREATE TRIGGER guest_handoffs_in_session BEFORE INSERT ON guest_handoffs
+  WHEN new.sent_text IS NULL OR (SELECT count(*) FROM guest_handoffs WHERE run_id = new.run_id) >= 20
+    OR NOT EXISTS (
+      SELECT 1 FROM control_sessions s JOIN guests g ON g.id = s.guest_id AND g.removed_at_ms IS NULL
+      JOIN task_runs r ON r.id = s.run_id AND r.status = 'running'
+      JOIN automation_targets t ON t.id = s.target_id AND t.enabled = 1
+      WHERE s.run_id = new.run_id AND new.sent_at_ms BETWEEN s.approved_at_ms AND s.approved_at_ms + 1800000)
+BEGIN
+  SELECT RAISE(ABORT, 'text is handed over only inside an approved session');
+END;
+CREATE TRIGGER guest_handoffs_only_blank BEFORE UPDATE ON guest_handoffs
+  WHEN new.sent_text IS NOT NULL
+    OR (new.id, new.run_id, new.sent_digest, new.sent_at_ms) IS NOT (old.id, old.run_id, old.sent_digest, old.sent_at_ms)
+BEGIN
+  SELECT RAISE(ABORT, 'what was handed over is immutable');
+END;
+CREATE TRIGGER guest_handoffs_stay BEFORE DELETE ON guest_handoffs
+BEGIN
+  SELECT RAISE(ABORT, 'what was handed over is kept');
+END;
+```
+
+### Rekam layar
+
+`recording_settings` berisi sakelar **Rekam sesi Kendali AI**, dan tanpa barisnya sakelar itu mati. `recording_frames` berisi satu baris untuk tiap gambar. Gambarnya sendiri berkas tersegel bernama ID baris itu di folder `rekaman`. Barisnya ditulis lebih dulu, jadi berkas tanpa baris selalu sisa rekaman yang sudah dihapus dan ikut dibersihkan. Cadangan dan salinan otomatis tidak membawa folder itu, dan pemulihan mengosongkan kedua tabel ini.
+
+```sql
+-- Rekaman sesi Kendali AI: gambar jendela aplikasinya, hanya bila itu tertulis di persetujuannya. Isinya berkas tersegel di
+-- folder `rekaman`, di luar database dan di luar cadangan. Barisnya ada sebelum berkasnya.
+CREATE TABLE recording_settings (
+  slot INTEGER PRIMARY KEY REFERENCES workspace_meta(slot),
+  is_on INTEGER NOT NULL CHECK (is_on IN (0,1)),
+  updated_at_ms INTEGER NOT NULL
+) STRICT;
+CREATE TABLE recording_frames (
+  id TEXT PRIMARY KEY CHECK (length(id) = 36),
+  run_id TEXT NOT NULL REFERENCES control_sessions(run_id),
+  number INTEGER NOT NULL CHECK (number BETWEEN 1 AND 900),
+  bytes INTEGER NOT NULL CHECK (bytes BETWEEN 1 AND 524288),
+  at_ms INTEGER NOT NULL,
+  UNIQUE (run_id, number)
+) STRICT;
+CREATE TRIGGER recording_frames_in_session BEFORE INSERT ON recording_frames
+  WHEN NOT EXISTS (
+      SELECT 1 FROM control_sessions s JOIN task_runs r ON r.id = s.run_id AND r.status = 'running'
+      JOIN automation_targets t ON t.id = s.target_id AND t.enabled = 1
+      WHERE s.run_id = new.run_id AND json_extract(s.mandate_json, '$.is_recorded') = 1
+        AND new.at_ms BETWEEN s.approved_at_ms AND s.approved_at_ms + 1800000)
+    OR new.bytes + (SELECT coalesce(sum(bytes), 0) FROM recording_frames WHERE run_id = new.run_id) > 67108864
+BEGIN
+  SELECT RAISE(ABORT, 'a picture is kept only inside a session that is recorded');
+END;
+CREATE TRIGGER recording_frames_fixed BEFORE UPDATE ON recording_frames
+BEGIN
+  SELECT RAISE(ABORT, 'a recorded picture is immutable');
+END;
+```
+
+### Frasa singkat
+
+`phrases` berisi frasa dan tulisan panjangnya. `folded` adalah bentuk yang dibandingkan: huruf kecil, satu spasi antar kata, dan tanpa tanda baca di akhir. Frasa ikut cadangan. Teksnya tidak masuk audit, hanya ID-nya.
+
+```sql
+-- Frasa singkat: beberapa kata yang mewakili tulisan yang lebih panjang. Garis miring di awal ditolak di kedua sisinya,
+-- supaya frasa tidak pernah menjadi perintah chat.
+CREATE TABLE phrases (
+  id TEXT PRIMARY KEY CHECK (length(id) = 36),
+  folded TEXT NOT NULL UNIQUE CHECK (length(folded) BETWEEN 2 AND 80 AND folded = trim(folded) AND folded NOT LIKE '/%'),
+  phrase TEXT NOT NULL CHECK (length(phrase) BETWEEN 2 AND 80 AND phrase = trim(phrase) AND phrase NOT LIKE '/%'),
+  meaning TEXT NOT NULL CHECK (
+    length(meaning) BETWEEN 1 AND 2000 AND meaning = trim(meaning, char(9,10,13,32)) AND meaning NOT LIKE '/%'),
+  updated_at_ms INTEGER NOT NULL
+) STRICT;
+CREATE TRIGGER phrases_few BEFORE INSERT ON phrases
+  WHEN (SELECT count(*) FROM phrases) >= 50 AND NOT EXISTS (SELECT 1 FROM phrases WHERE folded = new.folded)
+BEGIN
+  SELECT RAISE(ABORT, 'too many phrases');
 END;
 ```
 

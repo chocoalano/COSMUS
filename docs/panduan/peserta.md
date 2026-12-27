@@ -45,6 +45,12 @@ Anda boleh menutup COSMUS di antara langkah-langkah itu. Yang sudah selesai teta
 
 Tanggal berakhirnya selalu tampil di atas halaman.
 
+## Memperbarui
+
+Bila kami mengirim berkas berakhiran `.cosmusupdate`, buka **Pengaturan > Pembaruan**, pilih berkasnya, lalu pilih **Pasang dan buka ulang**. COSMUS memastikan berkasnya dari kami, dan menyalin ruang kerja Anda dulu bila susunan datanya berubah. Bila bagian itu mengatakan COSMUS ini tidak bisa diperbarui dari dalam aplikasinya, pasang `.dmg` baru seperti pertama kali. Pekerjaan Anda tetap ada.
+
+macOS mungkin menanyakan lagi izin atau akses Keychain sesudah pembaruan.
+
 ## Mengakhiri
 
 Saat masa aktif habis, agen berhenti, fiturnya tertutup, dan lisensinya dihapus dari Mac Anda. Pekerjaan Anda tetap ada. Dari layar itu Anda bisa:

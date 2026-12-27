@@ -16,7 +16,10 @@ Versi desain 2.0 · 25 Desember 2026. Dokumen ini mengunci keputusan rancangan. 
 | Inferensi lokal | `llama.cpp b13706` sebagai runtime GGUF, hanya dengan CPU. Artefaknya dikunci per target dengan manifest berisi SHA-256 tiap file. Runtime mulai saat tugas memerlukannya dan berhenti saat menganggur. Baru macOS Apple Silicon yang punya artefak. |
 | Jaringan dan pekerjaan latar | Adapter Rust async dengan Tokio dan klien HTTPS bertipe. Gunakan versi yang kompatibel dengan graf upstream, lalu kunci hasil resolusi dalam `Cargo.lock` di M0. Batasi fitur dan kanal yang aktif. Klien HTTPS adalah `reqwest =0.13.5` dengan rustls, aws-lc-rs, dan verifikasi sertifikat lewat trust store OS. |
 | Kredensial | Adapter vault OS dengan `keyring =4.2.0`, fitur `v1` untuk baseline. Keychain Services, Credential Manager, atau Secret Service menurut platform. |
+| Dokumen | `miniz_oxide 0.9.1` dan `roxmltree 0.21.3` di crate `documents` untuk Word dan Excel, keduanya Rust tanpa kode `unsafe` milik COSMUS. PDF dibaca PDFKit milik macOS lewat `objc2-pdf-kit 0.3.2` di `platform_bridge`, dan halaman pindaiannya oleh Vision. Platform lain belum punya pembaca PDF. |
 | Aset dan distribusi | Denah WebP terkompresi, sprite yang digambar kode dari kisi piksel, serta layout dan navgraph JSON. Semuanya ditanam di executable. Satu executable UI dan runtime GGUF per target menurut manifest. Bobot GGUF diunduh atau diimpor pengguna. |
+| Pembaruan | Crate `updater` dengan `ed25519-dalek`, `sha2`, dan `miniz_oxide`, semuanya sudah dipakai crate lain. Kunci publik rilis ditanam saat merakit lewat `COSMUS_UPDATE_PUBLIC_KEY`. Aplikasinya ditukar dengan satu `renameat` bertanda `EXCHANGE` dari `rustix`. Tanpa pustaka pembaruan pihak ketiga dan tanpa tujuan jaringan baru. |
+| Suara | `DictationTranscriber` (macOS 26 ke atas) untuk mengenali dan `AVSpeechSynthesizer` untuk membacakan, keduanya milik macOS. Yang pertama hanya tersedia untuk Swift, jadi crate `voice` mengompilasi satu berkas Swift dengan `swiftc` dari Xcode saat dibangun. Tidak ada pustaka atau model suara yang ikut di paket. Platform lain belum punya adapter. |
 
 GPUI menyediakan crate platform terpisah dan mengikuti Rust stable. Baseline proyek dipin agar konfigurasi bisa direproduksi. Jalankan smoke build Windows, Linux, dan macOS sebelum mengunci artefak distribusi. Di macOS, build pengembangan mengompilasi shader Metal saat aplikasi dibuka. Paket rilis memakai `--no-default-features` agar shader sudah jadi di dalam binary, dan mesin build-nya membutuhkan Metal Toolchain dari Xcode. [Rust 1.101.0](https://blog.rust-lang.org/2026/12/24/Rust-1.101.0/) · [GPUI 0.3.0](https://docs.rs/crate/gpui/0.3.0) · [GPUI Platform 0.3.0](https://docs.rs/crate/gpui_platform/0.3.0) · [Instalasi GPUI](https://gpui.rs/docs/installation/)
 
@@ -48,14 +51,20 @@ cosmus/
     sso_client/       # Login OIDC, callback loopback, refresh, dan keadaan sesi
     secure_store/     # Vault OS, turunan kunci, artefak, dan cadangan terenkripsi
     egress/           # Satu-satunya klien jaringan, daftar tujuan, dan redaksi
+    connectors/       # Bentuk pesan MCP, isian alat, dan jawaban yang boleh dibaca
+    guest_door/       # Pintu agen coding: program `cosmus-mcp` dan soket lokalnya. Hanya meneruskan permintaan
+    documents/        # Tulisan dari Word dan Excel, serta tabel ke CSV. Tanpa berkas, jaringan, atau OS
     presence/         # Touch ID, Windows Hello, dan login ulang SSO
     storage_sqlite/   # Registry, workspace DB, migrasi, dan audit
     ai_gateway/       # Adapter provider, streaming, dan normalisasi pemakaian
     local_runtime/    # Katalog, pembaca header GGUF, manifest, penjaga, dan sandbox llama.cpp
     workflow_engine/  # Rencana bertipe, snapshot, dan jurnal efek
     platform_bridge/  # Aksesibilitas per OS, hanya menerima ApprovedStep
+    voice/            # Mikrofon dan pembaca suara lewat macOS. Tanpa dependency, berkas, jaringan, atau log
     notifications/    # Sumber, redaksi, dan aturan triase
     telegram_bridge/  # Update yang masuk, command, dan isi laporan
+    updater/          # Berkas pembaruan: tanda tangan, isi, dan penukaran aplikasi. Tanpa jaringan
+    release_tool/     # Alat penerbit yang merakit berkas pembaruan. Tidak ikut ke aplikasi
   assets/
     office/           # Denah siang dan malam, collision map, dan navgraph
     icons/            # Ikon Lucide dan lisensinya
@@ -93,11 +102,13 @@ flowchart TB
 | Tidak ada efek perangkat tanpa persetujuan | `platform_bridge` hanya menerima `ApprovedStep`. Konstruktornya privat di `approval`. |
 | Tidak ada pengiriman cloud tanpa persetujuan | `ProviderEgress::send` hanya menerima `EgressPermit`, menghabiskannya, dan menolak isi yang digest-nya berbeda. Konstruktornya privat di `approval`. |
 | Tidak ada jaringan di luar daftar | Hanya `egress` yang bergantung pada klien HTTP. `deny.toml` menolak crate lain yang memakainya. Aturan yang sama menjaga `rusqlite` di `storage_sqlite` dan `keyring` di `secure_store`. |
+| Agen coding hanya bisa meminta | Soket lokal hanya ada di `guest_door`, dan pesannya daftar tertutup tanpa persetujuan. `cosmus-mcp` tidak bergantung pada penyimpanan, vault, `egress`, atau `platform_bridge`. `scripts/check.sh policy` memeriksa keduanya. |
 | Tidak ada proses bebas | `clippy.toml` melarang `std::process::Command` di luar `local_runtime` dan adapter peluncuran `platform_bridge`. |
 | Tidak ada rahasia di log | Tipe rahasia tidak mengimplementasikan `Display` atau `Serialize`, dan `Debug`-nya disensor. |
 | UI dan simulasi tidak punya wewenang | `office_sim` hanya bergantung pada `serde`, `serde_json`, dan `thiserror`. `scripts/check.sh policy` gagal bila daftar itu berubah. `domain` tidak bergantung pada `egress`, `approval`, atau `platform_bridge`. |
-| `unsafe` terbatas | `unsafe_code = "forbid"` di semua crate kecuali `platform_bridge` dan `presence`. Di `platform_bridge`, `unsafe` untuk aksesibilitas, tanda tangan aplikasi, agenda, tombol berhenti, layar, dan klik macOS berada di berkas terpisah. `scripts/check.sh` memeriksa daftar berkas yang boleh memuat pengecualian. |
-| Layar hanya dilihat di satu tempat | Hanya `macos_screen.rs` yang menangkap layar, dan hanya `macos_hand.rs` yang mengirim klik serta ketikan. `scripts/check.sh policy` gagal bila berkas lain melakukannya, atau bila `macos_screen.rs` memuat cara menulis berkas atau gambar. |
+| `unsafe` terbatas | `unsafe_code = "forbid"` di semua crate kecuali `platform_bridge`, `presence`, dan `voice`. Di `voice`, `unsafe` hanya untuk memanggil jembatan Swift-nya. Di `platform_bridge`, `unsafe` untuk aksesibilitas, tanda tangan aplikasi, agenda, tombol berhenti, layar, dan klik macOS berada di berkas terpisah. `scripts/check.sh` memeriksa daftar berkas yang boleh memuat pengecualian. |
+| Mikrofon hanya didengar di satu tempat | Hanya crate `voice` yang memakai mikrofon dan pembaca suara. Crate itu tidak punya dependency, dan kode Swift-nya tidak memuat cara menulis berkas, membuka jaringan, atau mencatat. `scripts/check.sh policy` gagal bila salah satunya berubah. |
+| Layar hanya dilihat di satu tempat | Hanya `macos_screen.rs` yang menangkap layar, dan hanya `macos_hand.rs` yang mengirim klik serta ketikan. `scripts/check.sh policy` gagal bila berkas lain melakukannya, atau bila `macos_screen.rs` memuat cara menulis berkas atau gambar. Gambar untuk rekaman hanya dibuat `macos_film.rs`, di memori, dan hanya `storage_sqlite` yang menyimpannya, sesudah disegel. |
 
 Bentuk izin satu langkah, diringkas dari `crates/approval/src/gates.rs` dan `crates/platform_bridge/src/lib.rs`. Rust mencegah izin dibuat di luar gerbang, dipakai dua kali, atau diperoleh dengan satu sumber jawaban yang terlupa.
 
@@ -203,6 +214,33 @@ Pekerjaan `schedule` di `duties.rs` berjalan tiap detik selama workspace terbuka
 
 Event UI bersifat informatif. Command gateway dan jurnal transaksi merupakan otoritas perubahan status. Status akhir dan snapshot terbaru dapat dimuat ulang jika stream terputus.
 
+### Pantau layar
+
+Pekerjaan `vigil` di `duties.rs` berjalan tiap detik selama workspace terbuka, juga di balik COSMUS yang terkunci. Ia mengambil satu pantauan yang paling lama tidak dilihat dan sudah lewat 15 detik, mencari tempatnya, meminta izin ke `cosmus_approval::authorize_vigil`, lalu membacanya lewat jalur yang sama dengan langkah membaca workflow. Syaratnya dinilai di `app_core/src/vigils.rs` tanpa model. Yang diingat di antara dua kali melihat hanya ada di memori, jadi workspace yang ditutup mengakhiri pantauannya.
+
+### Connectors
+
+Satu pekerjaan dengan connector adalah run tugas biasa yang dikerjakan `worker.rs` lewat `app_core/src/missions.rs`. Percakapannya dengan model memakai `talk.rs`, yang menyimpan setiap putaran persis sebelum dikirim.
+
+1. Daftar alat tiap connector dibaca lagi saat pekerjaannya mulai. Alat yang berubah sejak dipilih menjadi mati, dan model hanya melihat yang masih boleh, sebagai daftar bernomor.
+2. Model menjawab dengan nomor alat dan isiannya. `cosmus_connectors` memeriksa isian itu terhadap bentuk yang disebut servernya.
+3. `domain/src/connector.rs` menilai panggilannya: jalan sendiri, ditanya, atau ditolak. Yang ditanya menunggu di `connector_calls` sampai orangnya menjawab.
+4. `cosmus_approval::authorize_call` memeriksa ulang semuanya dan mengeluarkan `CallPermit`, yang hanya bisa dibuat di sana dan habis saat dipakai.
+5. `ConnectorEgress` mengirimnya ke alamat yang tertulis di izin itu. Pencatatan sebelum pengiriman membuat panggilan yang jawabannya hilang menjadi **Belum pasti**, bukan dikirim ulang.
+
+`cosmus_connectors` tidak membuka jaringan dan tidak memutuskan izin. Token dibaca dari vault tepat sebelum dikirim, dan pembaruannya ditulis ke vault lebih dulu.
+
+### Agen coding
+
+Agennya menjalankan `cosmus-mcp <soket> <id sambungan>`, program kecil di samping aplikasinya. Program itu melayani MCP lewat stdin dan stdout, dan meneruskan enam jenis permintaan ke COSMUS lewat soket Unix, satu objek JSON di tiap baris.
+
+1. Pekerjaan `guests` di `duties.rs` membuka soketnya selama ruang kerjanya terbuka dan ada agen yang terhubung, dan menutupnya bila tidak lagi. Agen yang tersambung lebih dulu tidak perlu menunggu: programnya baru menghubungi COSMUS saat alatnya dipakai.
+2. `app_core/src/guests.rs` menyimpan siapa yang duduk, permintaannya, dan yang belum diambil di memori. Yang tertutup bersama COSMUS tidak dilanjutkan.
+3. Permintaan yang disetujui menjadi run Kendali AI biasa dengan `Brain::Guest`. `worker.rs` tidak memanggil model. Ia menyerahkan putarannya ke agen itu dan menunggu langkahnya, lalu `workflow_engine` menilainya persis seperti jawaban model.
+4. `Workspace::hand_over` mencatat tiap putaran sebelum diserahkan. Triggernya menolak yang sesinya sudah berakhir atau agennya sudah dicabut.
+
+Program itu tidak mengingat apa pun, jadi agen yang dibuka ulang memulai dari permintaan baru. Panggilan yang dibatalkan agennya mengakhiri sesinya.
+
 ## Provider dan konfigurasi model
 
 | Jalur | Adapter | Batas konteks |
@@ -280,7 +318,7 @@ Build rilis tidak membaca file `.env` dan hanya mengenali variabel bertanda **ri
 | `COSMUS_FORCE_OFFLINE` | Rilis | Boolean. `true` menutup seluruh egress eksternal termasuk ESAS. Tidak memperpanjang masa tenggang. |
 | `COSMUS_MAX_LOCAL_RUNS`, `COSMUS_MAX_CLOUD_RUNS`, `COSMUS_MAX_DOWNLOADS` | Rilis | Default 1, 2, 1. Batas rilis awal 1 run lokal, 1–4 run cloud, dan 1–2 unduhan. Belum dibaca: jumlahnya masih tetap di nilai default. |
 | `COSMUS_MAX_CONTEXT_TOKENS` | Rilis | Default 8192, rentang 256–32768. Dipakai yang terkecil dari angka ini, batas model, dan hasil uji load. Hanya untuk model lokal. Nilai di luar rentang membuat COSMUS menolak mulai. |
-| `OPENAI_API_KEY`, `OPENAI_API_BASE`, `OPENAI_BASE_URL` | Rilis | Hanya tawaran untuk mengisi kolom koneksi saat **Isi dari OPENAI_API_KEY** ditekan. Tidak menyambungkan, menyimpan, atau mengirim apa pun. Tanpa alamat, kuncinya ditawarkan untuk OpenAI. |
+| `OPENAI_API_KEY`, `OPENAI_API_BASE`, `OPENAI_BASE_URL` | Rilis | Hanya tawaran untuk mengisi kolom koneksi saat **Isi dari OPENAI_API_KEY** ditekan. Tidak menyambungkan, menyimpan, atau mengirim apa pun. Tanpa alamat, kuncinya ditawarkan untuk OpenAI. Aplikasi yang dibuka dari Dock tidak menerima environment terminal. Untuk itu `app_core/src/cli.rs` membaca nama yang sama dari satu file yang dipilih orangnya, misalnya `.zshrc`, `.env`, atau `auth.json` milik Codex. |
 | `COSMUS_CONNECT_TIMEOUT_MS`, `COSMUS_RUN_TIMEOUT_MS`, `COSMUS_DB_BUSY_TIMEOUT_MS` | Rilis | Default 10.000, 120.000, 5.000. Rentang masing-masing 1000–60000, 10000–600000, dan 100–15000. Belum dibaca. Run cloud memakai 300 detik, dan run lokal memakai 600 detik ditambah paling lama 120 detik untuk memuat model. |
 
 ## Ekstensi workflow perangkat
@@ -327,7 +365,7 @@ flowchart LR
 ```
 
 - **Tangkap.** `ScreenCaptureKit` mengambil satu jendela milik proses yang lolos pemeriksaan penanda tangan. Tidak ada tangkapan seluruh layar. Ini hanya terjadi setelah pengguna menekan **Periksa aplikasi** atau **Baca aplikasi dan siapkan tugas**, atau untuk langkah yang sudah disetujui.
-- **Baca dan lepas.** `Vision` milik macOS mengenali tulisannya tanpa jaringan. Gambarnya hanya hidup di memori, di dalam tipe yang tidak bisa disalin, dan habis saat dibaca. Yang keluar dari `macos_screen.rs` hanya tulisan dan letaknya.
+- **Baca dan lepas.** `Vision` milik macOS mengenali tulisannya tanpa jaringan. Gambarnya hanya hidup di memori, di dalam tipe yang tidak bisa disalin, dan habis saat dibaca. Yang keluar dari `macos_screen.rs` hanya tulisan dan letaknya, kecuali lewat `Desktop::picture` untuk rekaman sesi Kendali AI yang disetujui.
 - **Rencana.** Model menerima daftar bernomor dari kontrol dan tulisan yang terlihat, dan menjawab JSON berisi nomor dan aksi. Nomor yang tidak ada, aksi yang belum diizinkan, atau bentuk lain ditolak. Tombol terlarang dan tulisan yang kembar tidak ikut di daftar. Rencananya adalah tugas biasa: baru dijalankan saat pengguna menekan **Jalankan**, dan untuk model cloud tetap lewat pratinjau.
 - **Bertindak.** Sebelum setiap efek, layarnya dibaca lagi dan harus ada tepat satu tulisan yang cocok. Bacaan yang lebih tua dari 2 detik tidak dipakai. Klik dikirim hanya bila OS membenarkan bahwa jendela teratas di titik itu adalah jendela yang dibaca. Ketikan dikirim ke PID yang sudah diperiksa, per 16 satuan UTF-16, dan berhenti begitu otomasi dihentikan atau kolom rahasia aktif.
 - **Bukti.** Hasilnya `verified` hanya bila tulisan yang diharapkan baru muncul sesudahnya. Selain itu langkahnya `needs_confirmation`.

@@ -4,19 +4,27 @@
 mod attention;
 mod backup;
 mod board;
+mod check_up;
+mod cli;
 mod cloud;
+mod connectors;
+mod control;
 mod crew;
 mod duties;
 mod errand;
+mod film;
 mod flows;
+mod guests;
 mod import;
 mod inbox;
 mod instance;
 mod journal;
 mod material;
+mod missions;
 mod models;
 mod monitor;
 mod orders;
+mod phrases;
 #[cfg(feature = "pilot")]
 pub mod pilot;
 mod plans;
@@ -26,9 +34,13 @@ mod schedules;
 mod scope;
 mod settings;
 mod sync;
+mod talk;
 mod team;
 mod telegram;
 mod transfers;
+mod updates;
+mod vigils;
+mod voice;
 mod work;
 mod worker;
 
@@ -46,36 +58,45 @@ use cosmus_ai_gateway::{
     GatewayError, InferenceGateway, NoModel, Simulator,
     cloud::{CloudError, LIMITS as PROVIDER_LIMITS},
 };
-use cosmus_approval::{Denied, PlanError};
-use cosmus_egress::{BotEgress, Egress, Limits, ProviderEgress};
-use cosmus_platform_bridge::{Agenda, Desktop, NativeAgenda, NativeDesktop};
+use cosmus_approval::{Denied, MandateError, MissionError, PlanError, VigilError};
+use cosmus_egress::{BotEgress, ConnectorEgress, Egress, Limits, ProviderEgress};
+use cosmus_platform_bridge::{Agenda, Bundle, Desktop, NativeAgenda, NativeDesktop};
 use cosmus_presence::{Act, Proof};
 use cosmus_secure_store::{OsVault, Vault};
 use cosmus_sso_client::{
     Access, Clock, Need, Options, Purpose, Sessions, SsoClient, SystemClock, VerifiedSession,
 };
 use cosmus_storage_sqlite::{Actor, Binding, Continuity, Head, NewWorkspace, Registry, Workspace};
+use cosmus_voice::Voice;
 use cosmus_workflow_engine::FlowError;
 use secrecy::SecretString;
 use tokio::sync::Notify;
 
 pub use attention::Attention;
 pub use board::{Board, PAGE_CHARS, Reading, View};
-pub use cloud::{CloudPreview, NewModel, whole_workspace};
+pub use check_up::{AgentDoor, Checked, Fitness, LocalModel};
+pub use cli::{CliError, cli_files, read_cli};
+pub use cloud::{CloudPreview, NewModel, NewPrice, cost_limits_act, whole_workspace};
+pub use connectors::{Entrance, NewService, ServiceError, ServiceSignIn, connector_act, own_client_redirect};
+pub use control::{Brain, ControlPreview, ControlRequest, control_act};
 pub use cosmus_ai_gateway::{Model, SIMULATION, cloud::can_check};
 pub use cosmus_approval::{
-    Action, App, Control, ControlKind, Denied as StepDenied, Expect, Mark, Pane, Place as Side, Plan,
-    PlanError as RejectedPlan, Signer, Standing, Step, Stop, Way, standing,
+    Action, App, Barred, Control, ControlKind, Denied as StepDenied, Document as PickedFile, Door, Expect,
+    Mandate, MandateError as RejectedGoal, Manner, Mark, Mission, MissionError as RejectedMission, Pane,
+    Place as Side, Plan, PlanError as RejectedPlan, Shortcut, Signer, Standing, Step, Stop, Stroke, Taken,
+    Until, Vigil, VigilError as RejectedVigil, Way, page_of, standing,
 };
+pub use cosmus_connectors::Item as KitItem;
+pub use cosmus_documents::{LeftOut, tables};
 pub use cosmus_domain::crew::{Verdict, stuck, verdict};
 pub use cosmus_domain::errand::{talk_app, wants_reading};
 pub use cosmus_domain::model::{Device, Fit, Level, Reason};
 pub use cosmus_domain::{
     OfficeView, SessionState, Tenant, Theme,
     address::{AddressError, BaseUrl},
-    automation,
+    automation, connector, cost, guest,
     inbox::{self as notices, SourceKey, SourceState},
-    new_id,
+    new_id, phrase,
     schedule::{FireOutcome, Repeat, ScheduleState, Timing, is_date, local_zone, today},
     shown, spelled,
     telegram::{BlockReason, ConnectionState, Delivery},
@@ -86,7 +107,7 @@ pub use cosmus_local_runtime::{
     manifest::BUILD as RUNTIME_BUILD,
 };
 pub use cosmus_notifications::{Filter as RuleFilter, Policy as SourcePolicy, RuleError};
-pub use cosmus_platform_bridge::{AgendaAccess, FoundApp};
+pub use cosmus_platform_bridge::{AgendaAccess, FoundApp, os_version};
 pub use cosmus_sso_client::{
     Confirmation, LOGIN_TIME, LockReason, LoginAttempt, LoginError, PinError, Refusal, Revocation,
     SessionError, Status, is_valid_pin,
@@ -94,26 +115,35 @@ pub use cosmus_sso_client::{
 pub use cosmus_storage_sqlite::{
     Activity, ActivityFilter, ActivityKind, ActivityPage, Affected, Agent, AgentDraft, AgentLoad, AgentRole,
     Allowance, AppGrant, AppSight, Archive, ArchivedTask, Ask, AskedReport, Assignment, AuditEntry,
-    BackupState, BotLink, Call, ChatMessage, ChatPairing, CloudModel, CopyKind, CrewError, DeviceSettings,
-    Document, EgressRefusal, Fire, Flow, FlowStep, HandOver, Hit, Impact, InstalledModel, Item, Lack, Ledger,
-    LedgerEntry, LedgerFilter, LocalCopy, Made, ModelProfile, NOTHING_LEFT, NewReview, News, Notification,
-    NotificationSource, OfficePreferences, Outcome, Place, Planned, PlannedTask, Principal, Project, Pulse,
-    ReportOf, ReportPolicy, Restored, RoleDraft, Rule, RuleAction, RuleDraft, RuleMatch, Run, Schedule,
-    Source, StoreError, Subject, Task, TaskDetail, TaskDraft, Terms, TransferSource, TransferState,
-    UsedSource, Version, Waiting, Workflow, WorkflowVersion, WorkspaceEntry, app_to_read, is_strong,
+    BackupState, BotLink, Call, ChatMessage, ChatPairing, CloudModel, Connector, ConnectorTool, ControlRun,
+    ControlStep, CopyKind, Costs, CrewError, DeviceSettings, Document, EgressRefusal, Film, Fire, Flow,
+    FlowStep, Frame, Guest, HandOver, Hit, Impact, InstalledModel, Item, Lack, Ledger, LedgerEntry,
+    LedgerFilter, LocalCopy, Made, MissionCall, MissionRun, ModelProfile, NOTHING_LEFT, NewReview, News,
+    Notification, NotificationSource, OfficePreferences, Outcome, Phrase, Place, Planned, PlannedTask,
+    Principal, Project, Pulse, ReadyWork, ReportOf, ReportPolicy, Restored, RoleDraft, Rule, RuleAction,
+    RuleDraft, RuleMatch, Run, Schedule, Source, StoreError, Subject, Task, TaskDetail, TaskDraft, Terms,
+    ToolChoice, ToolNews, TransferSource, TransferState, UsedSource, Version, VigilRun, Waiting, Workflow,
+    WorkflowVersion, WorkspaceEntry, app_to_read, is_strong,
 };
 pub use cosmus_telegram_bridge::{Report, Sender, Team};
+pub use cosmus_updater::UpdateError;
+pub use cosmus_voice::Hearing;
 pub use cosmus_workflow_engine::{
-    Change, Definition, FlowError as WorkflowError, Report as FlowReport, StepDraft, Stuck, SuggestError,
+    Again, Change, Check, Definition, FlowError as WorkflowError, NAME_CHARS, Report as FlowReport,
+    StepDraft, Stuck, SuggestError, Take, ValueKind, When,
 };
 pub use duties::{DUTIES, DeviceState};
 pub use errand::Errand;
+pub use film::Recording;
 pub use flows::Scene;
+pub use guests::{GuestDoor, GuestRequest, Guests};
+pub use import::{ImportError, ImportNotes, Imported, Pages};
 use inbox::Capture;
 pub use inbox::{Discarded, Inbox};
 pub use instance::InstanceLock;
 use journal::Journal;
 pub use journal::{EVENTS, Event, Trouble};
+pub use missions::{MissionPreview, MissionRequest, call_act};
 use models::LocalModels;
 pub use models::{LocalParts, Resident};
 use monitor::Monitor;
@@ -122,6 +152,7 @@ pub use monitor::{Load, Sample, Worker, WorkerState};
 pub use orders::{Needed, Unmet};
 pub use plans::{Look, PlanRequest};
 pub use readiness::{Reader, Readiness};
+pub use report::ResultForm;
 pub use scope::Part;
 pub use settings::{Offered, Settings, SettingsError, parse_env};
 pub use sync::sync_service;
@@ -130,6 +161,10 @@ use telegram::Line;
 pub use telegram::{BotError, Pairing, Reach, Telegram, managing_team};
 use transfers::Errands;
 pub use transfers::{Installed, ModelError, Moving, Offer, Shelf};
+pub use updates::UpdateState;
+use vigils::Memories;
+pub use vigils::{VigilPreview, can_watch, is_watching};
+pub use voice::{Halt, LISTEN_MOST, SILENCE};
 use worker::{Leftover, Running};
 
 /// Cukup lama untuk melihat statusnya berubah.
@@ -165,6 +200,16 @@ pub enum AppError {
     Flow(#[from] FlowError),
     #[error(transparent)]
     Suggestion(#[from] SuggestError),
+    #[error(transparent)]
+    Goal(#[from] MandateError),
+    #[error(transparent)]
+    Vigil(#[from] VigilError),
+    #[error(transparent)]
+    Connector(#[from] ServiceError),
+    #[error(transparent)]
+    Mission(#[from] MissionError),
+    #[error(transparent)]
+    Import(#[from] ImportError),
     #[error("tidak ada yang bisa ditunjuk di jendela aplikasi ini")]
     NothingToPoint,
     #[error("daftar percakapan di jendela aplikasi ini tidak terbaca")]
@@ -177,6 +222,10 @@ pub enum AppError {
     Bot(#[from] BotError),
     #[error("izin OS untuk sumber ini belum diberikan")]
     SourcePermission,
+    #[error(transparent)]
+    Update(#[from] UpdateError),
+    #[error("suara tidak bisa dipakai di perangkat ini")]
+    NoVoice,
 }
 
 impl From<Denied> for AppError {
@@ -251,11 +300,17 @@ impl AppError {
             // Aplikasi terlarang punya kode yang sama, di mana pun ketahuannya.
             Self::Store(StoreError::Plan(PlanError::Blocked))
             | Self::Flow(FlowError::Plan(PlanError::Blocked)) => Denied::TargetBlocked.code(),
+            Self::Goal(MandateError::Blocked) => Denied::TargetBlocked.code(),
+            Self::Vigil(VigilError::Blocked) => Denied::TargetBlocked.code(),
+            Self::Goal(_) | Self::Vigil(_) | Self::Mission(_) | Self::Import(_) => "INVALID_INPUT",
+            Self::Connector(error) => error.code(),
             Self::Flow(FlowError::Stuck(_)) => "VALUE_UNCLEAR",
             Self::Flow(_) => "INVALID_INPUT",
             Self::Suggestion(_) => "SUGGESTION_INVALID",
             Self::NothingToPoint | Self::NoTalks | Self::WhichChat | Self::ManyChats => "INVALID_STATE",
             Self::SourcePermission => "PERMISSION_REQUIRED",
+            Self::Update(error) => error.code(),
+            Self::NoVoice => "VOICE_UNAVAILABLE",
             Self::Session(SessionError::Store(error)) | Self::Store(error) => match error {
                 StoreError::TenantAccessLost => "TENANT_ACCESS_LOST",
                 StoreError::RequestConflict => "IDEMPOTENCY_CONFLICT",
@@ -272,6 +327,7 @@ impl AppError {
                 | StoreError::Plan(_)
                 | StoreError::Rule(_) => "INVALID_INPUT",
                 StoreError::Denied(denied) => denied.code(),
+                StoreError::Barred(barred) => barred.code(),
                 StoreError::InvalidState
                 | StoreError::Crew(_)
                 | StoreError::PrerequisitesOpen
@@ -287,6 +343,9 @@ impl AppError {
                     EgressRefusal::Forbidden => "FORBIDDEN",
                     EgressRefusal::ConnectionChanged => "VERSION_CONFLICT",
                     EgressRefusal::NoCallsLeft => "INVALID_STATE",
+                    EgressRefusal::NoPrice => "COST_UNKNOWN",
+                    EgressRefusal::DailyLimit => "COST_DAILY_LIMIT",
+                    EgressRefusal::MonthlyLimit => "COST_MONTHLY_LIMIT",
                 },
                 StoreError::BackupRefused => "BACKUP_REFUSED",
                 StoreError::StillNeeded => "STILL_NEEDED",
@@ -342,6 +401,8 @@ struct Open {
     running: Vec<Running>,
     capture: Capture,
     line: Line,
+    /// Yang diingat tiap pantauan yang berjalan.
+    vigils: Memories,
     /// Keadaan database saat papannya terakhir disusun.
     stamp: (i64, u64),
     counted: attention::Counted,
@@ -360,16 +421,25 @@ pub struct AppService {
     gateway: Arc<dyn InferenceGateway>,
     providers: ProviderEgress,
     bots: BotEgress,
+    services: ConnectorEgress,
+    /// Token connector ditukar satu per satu.
+    passes: tokio::sync::Mutex<()>,
     offered: Option<Offered>,
+    /// Folder rumah, tempat konfigurasi terminal dicari. Kosong berarti tidak ada yang ditawarkan.
+    home: Option<PathBuf>,
     errands: Mutex<Errands>,
     open: Mutex<Option<Open>>,
     /// Kapan ruang kerja yang melayani chat boleh dicari lagi sesudah COSMUS dibuka.
     resume_after_ms: AtomicI64,
     desktop: Arc<dyn Desktop>,
     agenda: Arc<dyn Agenda>,
+    voice: Arc<dyn Voice>,
+    /// Mendengarkan dan membacakan bergantian, tidak pernah bersamaan.
+    voice_turn: tokio::sync::Mutex<()>,
     /// Dibangunkan saat ada run baru, supaya tidak menunggu detak berikutnya.
     wake: Notify,
     wake_cloud: Notify,
+    wake_guest: Notify,
     wake_flow: Notify,
     wake_models: Notify,
     wake_checks: Notify,
@@ -387,8 +457,10 @@ pub struct AppService {
     journal: Journal,
     monitor: Monitor,
     asked: Mutex<Option<flows::Asked>>,
+    lobby: Mutex<guests::Lobby>,
     reader: Mutex<readiness::ReaderCheck>,
     news: Mutex<News>,
+    updates: updates::Updates,
     #[cfg(feature = "pilot")]
     pilot: Option<Arc<pilot::Pilot>>,
 }
@@ -417,8 +489,11 @@ impl AppService {
         let clock = Arc::new(SystemClock::default());
         let local = LocalParts::of(settings).map_err(LoginError::from)?;
         let bots = BotEgress::new(settings.force_offline).map_err(LoginError::from)?;
+        let services = ConnectorEgress::new(settings.force_offline).map_err(LoginError::from)?;
         let app = Self::assemble(sso, providers, settings.data_dir.clone(), vault, clock, gateway, local)?;
-        let app = app.with_bots(bots).with_offered(settings.offered.clone());
+        let app = app.with_bots(bots).with_services(services).with_voice(cosmus_voice::system());
+        let app = app.with_offered(settings.offered.clone()).with_home(dirs::home_dir());
+        let app = app.with_updates(option_env!("COSMUS_UPDATE_PUBLIC_KEY"), Bundle::own());
         #[cfg(feature = "pilot")]
         if let Some(config) = &settings.pilot {
             return app.with_pilot(config.clone());
@@ -462,12 +537,19 @@ impl AppService {
             providers,
             // Tertutup sampai `with_bots`.
             bots: BotEgress::new(true).map_err(LoginError::from)?,
+            // Tertutup sampai `with_services`.
+            services: ConnectorEgress::new(true).map_err(LoginError::from)?,
+            passes: tokio::sync::Mutex::default(),
             offered: None,
+            home: None,
             errands: Mutex::default(),
             open: Mutex::new(None),
             resume_after_ms: AtomicI64::new(i64::MIN),
             desktop: Arc::<NativeDesktop>::default(),
             agenda: Arc::new(NativeAgenda),
+            // Tidak ada sampai `with_voice`.
+            voice: Arc::new(cosmus_voice::Nothing),
+            voice_turn: tokio::sync::Mutex::default(),
             wake: Notify::new(),
             wake_cloud: Notify::new(),
             wake_flow: Notify::new(),
@@ -476,6 +558,7 @@ impl AppService {
             wake_bot: Notify::new(),
             wake_outbox: Notify::new(),
             wake_copy: Notify::new(),
+            wake_guest: Notify::new(),
             restoring: Arc::default(),
             anchors: Arc::default(),
             anchored: Mutex::default(),
@@ -485,8 +568,10 @@ impl AppService {
             journal,
             monitor,
             asked: Mutex::new(None),
+            lobby: Mutex::default(),
             reader: Mutex::default(),
             news: Mutex::default(),
+            updates: updates::Updates::default(),
             #[cfg(feature = "pilot")]
             pilot: None,
         };
@@ -526,6 +611,13 @@ impl AppService {
         self
     }
 
+    /// Membuka jalur ke server connector.
+    #[must_use]
+    pub fn with_services(mut self, services: ConnectorEgress) -> Self {
+        self.services = services;
+        self
+    }
+
     /// Kunci dan alamat dari environment yang boleh ditawarkan di isian koneksi.
     #[must_use]
     pub fn with_offered(mut self, offered: Option<Offered>) -> Self {
@@ -533,10 +625,21 @@ impl AppService {
         self
     }
 
+    #[must_use]
+    pub fn with_home(mut self, home: Option<PathBuf>) -> Self {
+        self.home = home;
+        self
+    }
+
     // Perangkat
 
     pub fn offered(&self) -> Option<&Offered> {
         self.offered.as_ref()
+    }
+
+    /// Konfigurasi terminal yang ada di perangkat ini. Isinya baru dibaca [`read_cli`], sesudah orangnya memilih.
+    pub fn cli_files(&self) -> Vec<PathBuf> {
+        self.home.as_deref().map(cli_files).unwrap_or_default()
     }
 
     /// Layanan cloud yang menyalin folder data keluar dari perangkat ini.
@@ -746,6 +849,7 @@ impl AppService {
         let models = self.local_models();
         let (stamp, counted) = (workspace.stamp()?, attention::Counted::of(&workspace)?);
         let board = Board::of(&workspace, view.clone(), audit_is_intact, models, inbox, telegram, None)?;
+        let board = Board { costs: workspace.costs(self.sessions.now_ms())?, ..board };
         let info = OpenedWorkspace {
             id: entry.id,
             title: entry.title,
@@ -770,6 +874,7 @@ impl AppService {
             running: Vec::new(),
             capture,
             line,
+            vigils: Memories::default(),
             stamp,
             counted,
             workspace,
@@ -799,12 +904,14 @@ impl AppService {
         workspace.purge_inbox(now_ms)?;
         workspace.recover_runs(now_ms)?;
         workspace.recover_flows(epoch, now_ms)?;
+        Self::leave_vigils(workspace, now_ms)?;
         workspace.halt_flows(epoch, self.last_call(), now_ms)?;
         self.propose_stages(workspace, now_ms)?;
         self.write_reports(workspace, now_ms);
         workspace.recover_messages(now_ms)?;
         workspace.purge_telegram(now_ms)?;
         workspace.purge_seen_text(now_ms)?;
+        workspace.purge_films(now_ms)?;
         workspace.purge_records(now_ms)?;
         self.settle_bots(workspace, now_ms)?;
         if audit_is_intact {
@@ -936,6 +1043,7 @@ impl AppService {
         let stamp = open.workspace.stamp()?;
         let known = (stamp == open.stamp).then_some(&*open.info.board);
         let board = Board::of(&open.workspace, view, open.audit_is_intact, models, inbox, telegram, known)?;
+        let board = Board { costs: open.workspace.costs(self.sessions.now_ms())?, ..board };
         open.stamp = stamp;
         open.view = board.view.clone();
         open.info.board = Arc::new(board);

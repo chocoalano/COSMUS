@@ -77,10 +77,13 @@ Batasnya: lisensi diperiksa di perangkat, tanpa server. Pemilik produk tidak bis
 | Kalender dan Pengingat | **Ditahan** | Belum diuji terhadap izin dan data yang asli |
 | Bot Telegram | **Ditahan** | Baru diuji terhadap Bot API tiruan |
 | Model AI cloud | **Ditahan** | Baru diuji terhadap provider palsu |
+| Connectors ke layanan lain | **Ditahan** | Baru diuji terhadap server MCP tiruan |
+| Agen coding yang meminta sesi | **Ditahan** | Bertindak di aplikasi lain, dan baru diuji dengan agen tiruan. Programnya ikut di paket, tetapi tidak ada pintu yang bisa dibukanya |
+| Bicara dan bacakan | **Ditahan** | Baru diuji dengan mikrofon tiruan. Paketnya juga tidak memuat keterangan izin Mikrofon, jadi macOS tidak akan pernah memintanya |
 
 Yang ditahan tertutup di tiga tempat: tidak tampil di layar, ditolak inti aplikasi dengan `PART_HELD`, dan jalur keluarnya tidak punya adapter atau tidak mengambil pekerjaan. Mencabut dan memutuskan selalu boleh.
 
-Cloud, Telegram, dan Kalender bisa dibuka pemilik produk lewat `PILOT_OPEN_PARTS` saat build, setelah pengujiannya terhadap layanan asli tercatat di [matriks platform](10-platform-matrix.md). Mengendalikan aplikasi lain tidak bisa dibuka lewat konfigurasi.
+Cloud, Telegram, dan Kalender bisa dibuka pemilik produk lewat `PILOT_OPEN_PARTS` saat build, setelah pengujiannya terhadap layanan asli tercatat di [matriks platform](10-platform-matrix.md). Mengendalikan aplikasi lain, connectors, agen coding, dan suara tidak bisa dibuka lewat konfigurasi.
 
 Tanpa pengawasan, aplikasi hanya membaca data lokal yang diizinkan, menyusun draf, dan membuat usulan.
 

@@ -8,7 +8,7 @@ use std::{
 
 use cosmus_approval::plain;
 
-use super::{FOCUS, FRESH, GLIDE, SETTLE, TRIES, Visit, again_while_unanswered};
+use super::{FOCUS, FRESH, GLIDE, SEEK_FAR, SETTLE, TRIES, Visit, again_while_unanswered};
 use crate::{
     BridgeError, Outcome,
     macos_ax::{Field, comes_true, comes_true_within},
@@ -29,7 +29,7 @@ const LONG_WORD: usize = 3;
 impl Visit<'_> {
     /// `Err` selalu berarti pesannya tidak dikirim.
     pub(super) fn reply(&self, name: &str, value: &str) -> Result<Outcome, BridgeError> {
-        if self.open(name, &[])?.is_none() {
+        if self.undisturbed(|_| self.open(name, &[], SEEK_FAR))?.is_none() {
             return Err(BridgeError::Moved);
         }
         let (sight, _) = self.at_talk(name)?;
@@ -146,8 +146,9 @@ impl Visit<'_> {
     }
 
     fn shows(&self, name: &str, value: &str) -> bool {
-        let sight = self.look().ok().and_then(|(sight, _)| sight.under_heading(name));
-        sight.is_some_and(|sight| is_shown(&sight.text(), value))
+        let Ok((sight, _)) = self.look() else { return false };
+        let talk = sight.exact_heading(name).and_then(|heading| sight.under_heading(&heading.text));
+        talk.is_some_and(|sight| is_shown(&sight.text(), value))
     }
 }
 

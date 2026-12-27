@@ -12,7 +12,12 @@ use common::{
     window::Window,
 };
 use cosmus_ai_gateway::NoModel;
-use cosmus_app_core::{Board, Offered, rules::TaskStatus, whole_workspace};
+use cosmus_app_core::{
+    Board, NewPrice, Offered,
+    cost::{CostLimits, Price},
+    rules::TaskStatus,
+    whole_workspace,
+};
 use cosmus_desktop::Screen;
 use cosmus_storage_sqlite::{Binding, Workspace};
 use gpui::{
@@ -44,10 +49,17 @@ fn settings_of(
     (window, fake)
 }
 
+/// Dolar AS per satu juta token, masukan lalu jawaban.
+fn price(window: &mut Window) {
+    window.fill("harga-masuk", "3");
+    window.fill("harga-keluar", "15");
+}
+
 fn connect(window: &mut Window) {
     window.click("penyedia-anthropic");
     window.fill("id-model", "model-uji");
     window.fill("kunci-api", KEY);
+    price(window);
     window.click("hubungkan");
     window.wait_for("Claude · model-uji");
 }
@@ -141,6 +153,7 @@ fn a_connection_is_made_in_settings_and_its_key_is_never_shown(cx: &mut TestAppC
     window.wait_for("Pilih provider yang menerbitkan kuncinya");
     window.click("penyedia-anthropic");
     window.fill("id-model", "model uji");
+    price(&mut window);
     window.fill("kunci-api", KEY);
     window.assert_hidden(KEY);
     window.click("hubungkan");
@@ -183,6 +196,7 @@ fn qwen_asks_for_a_region_and_gemini_warns_about_its_free_tier(cx: &mut TestAppC
     window.click("penyedia-qwen_cloud");
     window.assert_hidden("tingkat gratis");
     window.fill("id-model", "model-uji");
+    price(&mut window);
     window.fill("kunci-api", KEY);
     window.click("hubungkan");
     window.wait_for("Pilih region");
@@ -208,6 +222,7 @@ fn a_compatible_service_is_named_by_its_address(cx: &mut TestAppContext) {
     window.wait_for("OPENAI_API_KEY");
     window.wait_for("dikirim ke alamat ini");
     window.fill("id-model", "meta/llama-3.3");
+    price(&mut window);
     for (typed, said) in [
         ("http://ai.contoh.com/v1", "harus diawali https://"),
         ("https://localhost:11434/v1", "nama domain publik"),
@@ -268,6 +283,7 @@ fn variables_from_the_environment_only_fill_the_form(cx: &mut TestAppContext) {
     window.assert_hidden(KEY);
     assert_eq!((provider_keys(&window), fake.connections()), (0, 0), "belum terhubung");
     window.fill("id-model", "model-uji");
+    price(&mut window);
     window.click("hubungkan");
     window.wait_for("ai.contoh.com · model-uji");
     assert_eq!(provider_keys(&window), 1);
@@ -285,8 +301,227 @@ fn an_offered_address_that_is_known_picks_its_provider(cx: &mut TestAppContext) 
     window.click("isi-dari-environment");
     assert!(!window.has("alamat-dasar"));
     window.fill("id-model", "model-uji");
+    price(&mut window);
     window.click("hubungkan");
     window.wait_for("OpenAI · model-uji");
+}
+
+/// D5: dibuka dari Dock, COSMUS tidak menerima environment terminal. Orangnya menunjuk konfigurasinya sendiri, dan yang
+/// terjadi hanya kolomnya terisi.
+#[gpui::test]
+fn a_terminal_configuration_is_read_only_when_it_is_chosen(cx: &mut TestAppContext) {
+    let with = |back: Backstage| {
+        let home = back.data.join("rumah");
+        std::fs::create_dir_all(&home).unwrap();
+        let text =
+            format!("export OPENAI_API_KEY='{KEY}'\nexport OPENAI_API_BASE=https://ai.contoh.com/v1\n");
+        std::fs::write(home.join(".zshrc"), text).unwrap();
+        std::fs::write(home.join(".bashrc"), "export OPENAI_API_KEY=$(cat ~/kunci)\n").unwrap();
+        back
+    };
+    let (mut window, fake) = settings_of(with, Script::json(200, "{}"), cx);
+    assert!(!window.has("isi-dari-environment"), "tidak ada yang diwarisi dari terminal");
+    window.wait_for("Ambil dari .zshrc");
+    window.assert_hidden("https://ai.contoh.com/v1");
+    window.click("ambil-dari-1");
+    window.wait_for("ditulis sebagai perintah");
+    window.assert_hidden("ai.contoh.com");
+    window.click("ambil-dari-0");
+    window.wait_for("https://ai.contoh.com/v1");
+    window.wait_for("Belum ada yang tersambung");
+    window.assert_hidden(KEY);
+    assert_eq!((provider_keys(&window), fake.connections()), (0, 0), "belum terhubung");
+    window.fill("id-model", "model-uji");
+    price(&mut window);
+    window.click("hubungkan");
+    window.wait_for("ai.contoh.com · model-uji");
+    assert_eq!((provider_keys(&window), fake.connections()), (1, 0));
+}
+
+/// Menulis sebuah file, lalu memilihnya lewat dialog.
+fn choose(window: &mut Window, name: &str, text: &str) {
+    let path = window.back.data.join(name);
+    std::fs::write(&path, text).unwrap();
+    window.click("ambil-dari-file");
+    until("dialog berkas", || {
+        window.cx.run_until_parked();
+        window.cx.did_prompt_for_paths()
+    });
+    window.cx.simulate_path_prompt_response(|_| Some(vec![path]));
+    window.settle();
+}
+
+/// File di tempat lain dipilih lewat dialog. Yang tidak memuat kuncinya mengatakannya, tanpa menyebut isinya.
+#[gpui::test]
+fn another_configuration_is_chosen_through_the_dialog(cx: &mut TestAppContext) {
+    let (mut window, _) = settings(Script::json(200, "{}"), cx);
+    assert!(!window.has("ambil-dari-0"));
+    choose(&mut window, "catatan.env", "RAHASIA_LAIN=jangan-tampil\n");
+    window.wait_for("Tidak ada OPENAI_API_KEY di catatan.env");
+    window.assert_hidden("jangan-tampil");
+    choose(&mut window, "kerja.env", &format!("OPENAI_API_KEY={KEY}\n"));
+    window.fill("id-model", "model-uji");
+    price(&mut window);
+    window.click("hubungkan");
+    window.wait_for("OpenAI · model-uji");
+}
+
+/// D2: tanpa harga, biayanya tidak bisa diperkirakan, jadi koneksinya belum bisa dibuat.
+#[gpui::test]
+fn a_connection_says_what_it_costs(cx: &mut TestAppContext) {
+    let (mut window, _) = settings(Script::json(200, "{}"), cx);
+    window.click("penyedia-anthropic");
+    window.fill("id-model", "model-uji");
+    window.fill("kunci-api", KEY);
+    for (typed, output) in [("", ""), ("3", ""), ("1.000", "15"), ("-3", "15"), ("tiga", "15")] {
+        for (field, text) in [("harga-masuk", typed), ("harga-keluar", output)] {
+            window.click(field);
+            window.press("secondary-a");
+            window.press("backspace");
+            window.cx.simulate_input(text);
+        }
+        window.click("hubungkan");
+        window.wait_for("Isi kedua harganya dengan angka");
+        assert_eq!(provider_keys(&window), 0, "{typed:?} dan {output:?}");
+    }
+    for (field, text) in [("harga-masuk", "2,5"), ("harga-keluar", "10")] {
+        window.click(field);
+        window.press("secondary-a");
+        window.cx.simulate_input(text);
+    }
+    window.click("hubungkan");
+    window.wait_for("Harga US$2,50 masukan dan US$10,00 jawaban per 1 juta token.");
+    assert_eq!(board(&window).models[0].price, Price::new(2_500_000, 10_000_000));
+}
+
+/// Koneksi dari versi sebelumnya belum punya harga. Tombol tugasnya membuka isiannya, di Tugas dan di Kantor, dan
+/// sesudah diisi tugasnya langsung bisa ditinjau.
+#[gpui::test]
+fn a_connection_without_a_price_leads_to_filling_it(cx: &mut TestAppContext) {
+    let (mut window, fake) = settings_of(without_local, Script::stream(&[ANSWER]), cx);
+    connect(&mut window);
+    window.click("izin-cloud");
+    window.settle();
+    write_task(&mut window, "Tulis.");
+    storage(&window).connection().execute_batch("DELETE FROM model_prices").unwrap();
+    window.click("menu-kantor");
+    window.leave();
+    window.click("buka-0");
+    window.wait(Screen::Workspace);
+    window.wait_for("Harga Claude · model-uji belum diisi");
+    assert!(!window.has("mulai-0"));
+    window.click("isi-harga-model");
+    window.wait(Screen::Settings);
+    window.wait_for("COSMUS belum mengirim apa pun ke model ini");
+    window.click("batal-angka");
+    window.click("menu-kantor");
+    window.click("buka-siap-0");
+    window.wait_for("Tugas terpilih: Brief");
+    window.wait_for("Harga Claude · model-uji belum diisi");
+    assert!(!window.has("tinjau-kirim") && !window.has("jalankan"));
+    window.click("isi-harga-model");
+    window.wait(Screen::Settings);
+    window.fill("ubah-harga-masuk", "3");
+    window.fill("ubah-harga-keluar", "15");
+    window.back.os.refuses.store(true, SeqCst);
+    window.click("simpan-harga");
+    window.wait_for("Verifikasi dibatalkan atau gagal");
+    assert_eq!(board(&window).models[0].price, None, "klik saja tidak mengisi harga");
+    window.back.os.refuses.store(false, SeqCst);
+    window.click("simpan-harga");
+    window.wait_for("Berlaku mulai pengiriman berikutnya");
+    assert!(!window.has("simpan-harga"), "isiannya tertutup");
+    window.click("menu-tugas");
+    window.click("pakai-model");
+    window.wait_for("Kirim ke Claude?");
+    nothing_was_sent(&mut window, &fake);
+}
+
+/// Mengubah harga juga mengubah apa yang ditahan batasnya, jadi buktinya sama.
+#[gpui::test]
+fn a_price_is_changed_from_what_it_was(cx: &mut TestAppContext) {
+    let (mut window, _) = settings(Script::json(200, "{}"), cx);
+    connect(&mut window);
+    window.click("harga-0");
+    window.wait_for("3,00");
+    window.click("ubah-harga-masuk");
+    window.press("secondary-a");
+    window.cx.simulate_input("0");
+    window.click("ubah-harga-keluar");
+    window.press("secondary-a");
+    window.cx.simulate_input("0");
+    window.click("simpan-harga");
+    window.wait_for("Harga tanpa biaya per token.");
+    let proof = window.back.os.asked.lock().unwrap().last().cloned();
+    let model = board(&window).models[0].clone();
+    let new = NewPrice { model: (model.id, model.version), price: Price { input: 0, output: 0 } };
+    assert_eq!(proof, Some(new.act()));
+}
+
+fn limit(window: &mut Window, daily: &str, monthly: &str) {
+    window.click("ubah-batas");
+    for (field, text) in [("batas-harian", daily), ("batas-bulanan", monthly)] {
+        window.click(field);
+        window.press("secondary-a");
+        window.press("backspace");
+        window.cx.simulate_input(text);
+    }
+    window.click("simpan-batas");
+}
+
+/// D2: batasnya dipasang orangnya, tampil di pratinjau, dan menahan pengiriman yang tidak cukup.
+#[gpui::test]
+fn a_limit_holds_what_it_cannot_pay_for(cx: &mut TestAppContext) {
+    let (mut window, fake) = ready("Tulis.", Script::stream(&[ANSWER]), cx);
+    window.click("menu-pengaturan");
+    window.wait_for("Hari ini US$0,00, tanpa batas");
+    limit(&mut window, "5", "2");
+    window.wait_for("Batas harian tidak boleh lebih besar dari batas bulanan");
+    window.click("batal-angka");
+    window.back.os.refuses.store(true, SeqCst);
+    limit(&mut window, "0,01", "");
+    window.wait_for("Verifikasi dibatalkan atau gagal");
+    assert_eq!(board(&window).costs.limits, CostLimits::default(), "klik saja tidak memasang batas");
+    window.back.os.refuses.store(false, SeqCst);
+    window.click("simpan-batas");
+    window.wait_for("Hari ini US$0,00 dari batas US$0,01");
+    window.wait_for("Bulan ini US$0,00, tanpa batas");
+
+    window.click("menu-tugas");
+    window.click("tinjau-kirim");
+    window.wait_for("Batas biaya hari ini tidak cukup");
+    assert!(!window.has("kirim"));
+    nothing_was_sent(&mut window, &fake);
+
+    window.click("menu-pengaturan");
+    limit(&mut window, "", "20");
+    window.wait_for("Bulan ini US$0,00 dari batas US$20,00");
+    window.click("menu-tugas");
+    preview(&mut window);
+    window.wait_for("Paling banyak US$0,1");
+    window.wait_for("dari batas US$20,00");
+    wait(&mut window, Duration::from_secs(1));
+    window.click("kirim");
+    task_is(&mut window, TaskStatus::Review);
+    // 420 token masuk dan 210 keluar, dengan harga US$3 dan US$15 per satu juta token.
+    assert_eq!((board(&window).costs.today, board(&window).costs.month), (4_410, 4_410));
+    window.click("menu-pemakaian");
+    window.wait(Screen::Usage);
+    window.wait_for("US$0,0045");
+}
+
+#[gpui::test]
+fn without_os_verification_the_browser_confirms_a_limit(cx: &mut TestAppContext) {
+    let (mut window, _) = settings(Script::json(200, "{}"), cx);
+    window.back.os.can_confirm.store(false, SeqCst);
+    limit(&mut window, "5", "");
+    window.wait(Screen::Browser);
+    assert_eq!(board(&window).costs.limits, CostLimits::default());
+    window.finish_login(|_| {});
+    until("batas tersimpan", || {
+        window.cx.run_until_parked();
+        window.screen() != Screen::Browser && board(&window).costs.limits.daily == Some(5_000_000)
+    });
 }
 
 /// Menyalakan membutuhkan bukti kehadiran, mematikan tidak.
@@ -365,7 +600,7 @@ fn only_owners_and_admins_change_connections(cx: &mut TestAppContext) {
     window.click("menu-pengaturan");
     window.wait_for("Claude · model-uji");
     window.wait_for("Hanya pemilik dan admin");
-    for control in ["hubungkan", "kunci-api", "putuskan-0", "periksa-0"] {
+    for control in ["hubungkan", "kunci-api", "putuskan-0", "periksa-0", "harga-0", "ubah-batas"] {
         assert!(!window.has(control), "{control}");
     }
     window.click("izin-cloud");
@@ -449,6 +684,7 @@ fn without_os_verification_the_browser_confirms_a_connection(cx: &mut TestAppCon
     window.back.os.can_confirm.store(false, SeqCst);
     window.click("penyedia-anthropic");
     window.fill("id-model", "model-uji");
+    price(&mut window);
     window.fill("kunci-api", KEY);
     window.click("hubungkan");
     window.wait(Screen::Browser);
@@ -605,11 +841,6 @@ fn hidden_characters_are_spelled_out_before_they_are_sent(cx: &mut TestAppContex
 /// AC-07: selama cloud dilarang tidak ada pratinjau, dan pilihannya menjelaskan sebabnya.
 #[gpui::test]
 fn a_forbidden_cloud_explains_itself_on_the_task(cx: &mut TestAppContext) {
-    let without_local = |mut back: Backstage| {
-        back.gateway = Arc::new(NoModel);
-        back.restart();
-        back
-    };
     let (mut window, fake) = settings_of(without_local, Script::stream(&[ANSWER]), cx);
     connect(&mut window);
     write_task(&mut window, "Tulis.");
@@ -617,14 +848,89 @@ fn a_forbidden_cloud_explains_itself_on_the_task(cx: &mut TestAppContext) {
     assert!(!window.has("tinjau-kirim"), "cloud tidak dipilihkan");
     window.click("model-cloud-0");
     window.wait_for("belum mengizinkan model cloud");
-    window.click("tinjau-kirim");
-    window.settle();
-    assert!(!window.has("kirim"));
-    window.click("menu-pengaturan");
+    assert!(!window.has("tinjau-kirim") && !window.has("pakai-model") && !window.has("jalankan"));
+    window.click("izinkan-model");
+    window.wait(Screen::Settings);
     window.click("izin-cloud");
     window.settle();
     window.click("menu-tugas");
     preview(&mut window);
+    nothing_was_sent(&mut window, &fake);
+}
+
+fn without_local(mut back: Backstage) -> Backstage {
+    back.gateway = Arc::new(NoModel);
+    back.restart();
+    back
+}
+
+/// Satu-satunya model tetap tidak dipilihkan. Tombolnya menyebut namanya, dan yang terbuka baru pratinjaunya.
+#[gpui::test]
+fn the_only_cloud_is_chosen_by_a_button_that_names_it(cx: &mut TestAppContext) {
+    let (mut window, fake) = settings_of(without_local, Script::stream(&[ANSWER]), cx);
+    connect(&mut window);
+    window.click("izin-cloud");
+    write_task(&mut window, "Tulis.");
+    window.wait_for("Belum dipilih");
+    assert!(!window.has("tinjau-kirim") && !window.has("jalankan"), "cloud tidak dipilihkan");
+    window.wait_for("Tinjau pengiriman ke Claude · model-uji");
+    window.click("pakai-model");
+    window.wait_for("Kirim ke Claude?");
+    nothing_was_sent(&mut window, &fake);
+    window.click("batal-kirim");
+    window.wait_for("Tugas terpilih: Brief");
+    assert!(window.has("tinjau-kirim"), "pilihannya diingat");
+    nothing_was_sent(&mut window, &fake);
+}
+
+/// Dengan beberapa model cloud, tombolnya membawa orangnya ke pilihannya.
+#[gpui::test]
+fn several_clouds_have_to_be_chosen_from(cx: &mut TestAppContext) {
+    let (mut window, fake) = settings_of(without_local, Script::stream(&[ANSWER]), cx);
+    connect(&mut window);
+    window.click("penyedia-anthropic");
+    window.fill("id-model", "model-lain");
+    price(&mut window);
+    window.fill("kunci-api", KEY);
+    window.click("hubungkan");
+    window.wait_for("Claude · model-lain");
+    window.click("izin-cloud");
+    write_task(&mut window, "Tulis.");
+    assert!(!window.has("pakai-model") && !window.has("tinjau-kirim") && !window.has("jalankan"));
+    window.click("pilih-model");
+    window.settle();
+    let (name, _) = window.focused().expect("pilihan pertama difokus");
+    assert!(name.starts_with("Claude · model-"), "{name}");
+    window.press("enter");
+    window.settle();
+    preview(&mut window);
+    nothing_was_sent(&mut window, &fake);
+}
+
+/// Dari Kantor, tugas untuk model cloud membuka pratinjau yang sama. Yang mengirim tetap tombol Kirim di sana.
+#[gpui::test]
+fn the_office_opens_the_review_and_sends_nothing(cx: &mut TestAppContext) {
+    let (mut window, fake) = settings_of(without_local, Script::stream(&[ANSWER]), cx);
+    connect(&mut window);
+    write_task(&mut window, "Tulis.");
+    window.click("menu-kantor");
+    window.wait_for("Ruang kerja ini belum mengizinkan model cloud.");
+    assert!(!window.has("mulai-0"));
+    window.click("izinkan-model");
+    window.wait(Screen::Settings);
+    window.click("izin-cloud");
+    window.settle();
+    window.click("menu-kantor");
+    window.wait_for("Dikirim ke Claude · model-uji sesudah Anda meninjau isinya.");
+    window.click("mulai-0");
+    window.wait_for("Kirim ke Claude?");
+    assert_eq!(window.screen(), Screen::Tasks);
+    nothing_was_sent(&mut window, &fake);
+    window.click("batal-kirim");
+    window.click("menu-kantor");
+    window.click("agen-raka");
+    window.click("jalankan-agen");
+    window.wait_for("Kirim ke Claude?");
     nothing_was_sent(&mut window, &fake);
 }
 
@@ -648,6 +954,7 @@ fn locking_forgets_a_key_that_was_typed(cx: &mut TestAppContext) {
     let (mut window, _) = settings(Script::json(200, "{}"), cx);
     window.click("penyedia-anthropic");
     window.fill("id-model", "model-uji");
+    price(&mut window);
     window.fill("kunci-api", KEY);
     window.click("kunci");
     window.wait(Screen::Locked);

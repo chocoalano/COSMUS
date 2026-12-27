@@ -36,15 +36,26 @@ impl Counted {
 impl AppService {
     pub fn attention(&self) -> Result<Attention, AppError> {
         self.settle();
+        let (asking, asked) = self.guests_asking();
         let mut open = self.open();
         let mut news = self.news.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(open) = open.as_mut() else { return Ok(Attention { news: *news, ..Attention::default() }) };
+        let Some(open) = open.as_mut() else {
+            return Ok(Attention {
+                news: News { decisions: news.decisions + asked, ..*news },
+                ..Attention::default()
+            });
+        };
         let stamp = open.workspace.stamp()?;
         if stamp != open.counted.stamp {
             let (more, read_up_to) = open.workspace.news(open.counted.read_up_to)?;
             open.counted = Counted { stamp, read_up_to, waiting: open.workspace.waiting()? };
             *news += more;
         }
-        Ok(Attention { waiting: open.counted.waiting, news: *news })
+        // Permintaan agen coding hanya ada di memori, jadi tidak ikut terhitung di database.
+        let Waiting { decisions, results } = open.counted.waiting;
+        Ok(Attention {
+            waiting: Waiting { decisions: decisions + asking, results },
+            news: News { decisions: news.decisions + asked, ..*news },
+        })
     }
 }

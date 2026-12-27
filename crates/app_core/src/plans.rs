@@ -1,7 +1,7 @@
 //! Rencana dari model untuk aplikasi perangkat. Model hanya menerima daftar yang terlihat dan menjawab dengan nomornya.
 //! Jawabannya menjadi workflow yang belum ditinjau, dan tidak pernah berjalan sendiri.
 
-use cosmus_approval::{Control, Mark};
+use cosmus_approval::{Control, Mark, standing};
 use cosmus_domain::{
     is_readable,
     work::{Ability, Template},
@@ -46,7 +46,8 @@ impl AppService {
         }
         let grant = self.grant(Ability::Automate, "target.inspect", request.target_id)?;
         let look = self.inspect_app(request.target_id).await?;
-        let offer = Offer::new(&grant.id, &grant.allowed, &look.controls, &look.marks);
+        let standing = standing(&grant.app, false);
+        let offer = Offer::new(&grant.id, standing, &grant.allowed, &look.controls, &look.marks);
         if offer.is_empty() {
             return Err(AppError::NothingToPoint);
         }
@@ -86,7 +87,7 @@ fn read(workspace: &Workspace, run_id: &str) -> Result<Result<Definition, Sugges
     let offer = Offer::read(&suggestion.offer).ok_or(StoreError::Missing)?;
     let grant = grant_of(workspace, offer.target_id())?;
     let allowed = if grant.is_enabled { &grant.allowed[..] } else { &[] };
-    Ok(offer.definition(allowed, &suggestion.answer))
+    Ok(offer.definition(standing(&grant.app, false), allowed, &suggestion.answer))
 }
 
 /// Keadaan tiap usulan sebuah tugas. Kosong bila tugasnya tidak menyusun langkah.

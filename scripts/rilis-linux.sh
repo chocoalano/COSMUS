@@ -33,11 +33,12 @@ else
 fi
 
 cargo build --locked --release -p cosmus-desktop
+cargo build --locked --release -p cosmus-guest-door
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 dir=$work/$package
 mkdir -p "$dir/usr/bin" "$dir/usr/share/doc/cosmus" "$dir/usr/share/applications" "$dir/usr/share/icons/hicolor/512x512/apps"
-cp "${CARGO_TARGET_DIR:-$PWD/target}/release/cosmus" "$dir/usr/bin/cosmus"
+cp "${CARGO_TARGET_DIR:-$PWD/target}"/release/{cosmus,cosmus-mcp} "$dir/usr/bin/"
 python3 -I scripts/lisensi.py --target x86_64-unknown-linux-gnu >"$dir/usr/share/doc/cosmus/LISENSI-PIHAK-KETIGA.txt"
 cp crates/desktop/linux/cosmus.desktop "$dir/usr/share/applications/cosmus.desktop"
 cp assets/app/cosmus.png "$dir/usr/share/icons/hicolor/512x512/apps/cosmus.png"

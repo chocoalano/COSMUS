@@ -26,6 +26,9 @@ impl Shell {
             .child(self.appearance(snapshot, cx))
             .child(self.lock_settings(&snapshot.settings, cx))
             .child(self.notice_settings(&snapshot.settings, cx))
+            .children(self.pace_section(&snapshot.settings, cx))
+            .children(self.voice_section(snapshot, cx))
+            .children(snapshot.opened.as_ref().and_then(|opened| self.phrases_section(&opened.board, cx)))
             .child(self.staying_section(&snapshot.settings, cx))
             .children(
                 snapshot
@@ -34,6 +37,14 @@ impl Shell {
                     .filter(|_| self.offers(Part::Cloud))
                     .and_then(|opened| self.cloud_section(opened, cx)),
             )
+            .children(
+                snapshot
+                    .opened
+                    .as_ref()
+                    .filter(|_| self.offers(Part::Connectors))
+                    .and_then(|opened| self.services_section(&opened.board, cx)),
+            )
+            .children(snapshot.guests.as_ref().and_then(|guests| self.guests_section(guests, cx)))
             .children(
                 snapshot
                     .opened
@@ -54,6 +65,8 @@ impl Shell {
                     .and_then(|opened| self.leaving_section(opened, cx)),
             )
             .child(self.storage())
+            .child(self.update_section(cx))
+            .children(snapshot.opened.as_ref().map(|_| self.check_up_section(cx)))
             .child(self.health_section(&snapshot.health, cx))
             .child(self.introduction(cx));
         self.scroll.body().child(page).into_any_element()
@@ -138,6 +151,21 @@ impl Shell {
                  perangkat tidur. Kunci otomatis tidak bisa dimatikan.",
             ))
             .child(group("kunci-waktu", "Terkunci setelah").children(options))
+    }
+
+    fn pace_section(&self, current: &DeviceSettings, cx: &mut Context<Self>) -> Option<Div> {
+        let wanted = DeviceSettings { is_calm: !current.is_calm, ..*current };
+        self.offers(Part::Apps).then(|| {
+            section("kendali-judul", "Kendali aplikasi").child(switch(
+                "tenang",
+                "Tenang sebelum bertindak",
+                "Tempat yang akan ditekan atau diisi ditandai di layar selama dua detik sebelum dikerjakan, jadi Anda \
+                 sempat menghentikannya. Berlaku untuk Kendali AI dan agen coding. Sesinya menjadi lebih lama.",
+                current.is_calm,
+                self.busy.is_none(),
+                cx.listener(move |shell, _, window, cx| shell.change_settings(wanted, window, cx)),
+            ))
+        })
     }
 
     fn notice_settings(&self, current: &DeviceSettings, cx: &mut Context<Self>) -> Div {

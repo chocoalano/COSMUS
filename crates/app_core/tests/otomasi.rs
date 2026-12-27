@@ -9,8 +9,8 @@ use alat::{
     Desk, Device, code,
     layar::{FakeDesktop, Screen, control, editor},
 };
-use cosmus_app_core::{Ask, Board, Confirmation, Flow, SessionState, new_id};
-use cosmus_approval::{Action, ControlKind, Denied, Mark, Place, Signer, Spot};
+use cosmus_app_core::{Ask, Board, Confirmation, Flow, Scene, SessionState, new_id};
+use cosmus_approval::{Action, Around, ControlKind, Denied, Frame, Mark, Place, Signer, Spot, Stroke};
 use cosmus_domain::automation::{ActionKey, FlowStatus, StepStatus};
 use cosmus_platform_bridge::{BridgeError, OsSession, Outcome, Permission};
 use cosmus_presence::{Act, Proof, Purpose};
@@ -47,14 +47,24 @@ struct Room {
 impl Room {
     /// Otomasi dilepas dan satu aplikasi diizinkan.
     async fn new() -> Self {
+        Self::on(false, ALL).await
+    }
+
+    async fn in_browser() -> Self {
+        Self::on(true, ActionKey::IN_BROWSER).await
+    }
+
+    async fn on(is_browser: bool, allowed: &[ActionKey]) -> Self {
         let desk = Desk::on(Device::new().await).await;
         let screen = desk.device.screen.clone();
+        screen.screen().is_browser = is_browser;
+        let first = screen.screen().first();
         desk.project();
         let app = &desk.device.app;
         app.release_automation(proof(Purpose::ReleaseStop)).unwrap();
-        let target = app.register_app(&editor().id).await.unwrap();
+        let target = app.register_app(&first.id).await.unwrap();
         let act = Act::on(Purpose::GrantTarget, &target);
-        app.enable_target(&target, 1, ALL, proof(act)).await.unwrap();
+        app.enable_target(&target, 1, allowed, proof(act)).await.unwrap();
         Self { desk, screen, target }
     }
 
@@ -387,6 +397,142 @@ async fn a_target_that_moved_while_the_person_was_deciding_is_not_clicked() {
         assert_eq!((flow.status, flow.code.as_deref()), end, "{shift}");
         room.nothing_new(effects + usize::from(shift == 0)).await;
     }
+}
+
+/// T144: yang dibuka tepat berkas yang disetujui, juga bila aplikasinya belum berjalan.
+#[tokio::test]
+async fn a_file_is_opened_only_while_it_is_still_the_one_that_was_picked() {
+    let room = Room::new().await;
+    let app = &room.desk.device.app;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("Laporan.txt");
+    std::fs::write(&path, "stok 40").unwrap();
+    let open = Action::OpenFile { file: app.pick_file(path.clone()).await.unwrap() };
+    let script = folder.path().join("jalan.command");
+    std::fs::write(&script, "x").unwrap();
+    assert_eq!(code(app.pick_file(script).await), "INVALID_INPUT");
+
+    room.screen.screen().copies = 0;
+    let run = room.request(std::slice::from_ref(&open), &[]);
+    room.approve(&run);
+    room.until(&run, FlowStatus::PendingApproval).await;
+    let ask = room.ask(&run);
+    assert_eq!((ask.ordinal, app.scene(&ask)), (Some(1), None), "tidak ada tempat yang ditunjuk");
+    let given = ask.proof.clone().map(proof);
+    app.decide(&ask, true, given).unwrap();
+    assert_eq!(room.ended(&run).await.status, FlowStatus::Succeeded);
+    assert_eq!(room.screen.effects(), std::slice::from_ref(&open));
+
+    let run = room.request(&[open], &[]);
+    room.approve(&run);
+    room.until(&run, FlowStatus::PendingApproval).await;
+    std::fs::write(&path, "stok 41").unwrap();
+    room.approve(&run);
+    let flow = room.ended(&run).await;
+    assert_eq!((flow.status, flow.code.as_deref()), (FlowStatus::Blocked, Some("file_changed")));
+    room.nothing_new(1).await;
+}
+
+/// T153: tiap alamat ditanyakan sendiri dengan alamat utuhnya, juga bila browsernya belum berjalan.
+#[tokio::test]
+async fn an_address_is_opened_only_after_its_own_answer() {
+    let room = Room::in_browser().await;
+    let app = &room.desk.device.app;
+    let visit = |address: &str| Action::OpenUrl { address: address.into() };
+    let (orders, stock) = (visit("https://toko.contoh.id/pesanan"), visit("https://toko.contoh.id/stok"));
+    let id = app.create_workflow(&room.board().projects[0].id, "Buka toko", &new_id()).unwrap();
+    for refused in ["https://toko.contoh.id", "http://toko.contoh.id/", "https://localhost/"] {
+        let refused = app.save_workflow(&id, 1, &room.definition(&[visit(refused)]));
+        assert!(matches!(refused, Err(cosmus_app_core::AppError::Flow(_))), "{refused:?}");
+    }
+
+    room.screen.screen().copies = 0;
+    let run = room.request(&[orders.clone(), stock.clone()], &[]);
+    room.approve(&run);
+    for (number, open) in [(1, &orders), (2, &stock)] {
+        room.until(&run, FlowStatus::PendingApproval).await;
+        room.nothing_new(number - 1).await;
+        let ask = room.ask(&run);
+        assert_eq!((ask.ordinal, app.scene(&ask)), (Some(number), None));
+        app.decide(&ask, true, ask.proof.clone().map(proof)).unwrap();
+        room.desk.until(|_| room.screen.effects().len() == number).await;
+        assert_eq!(room.screen.effects().last(), Some(open));
+    }
+    assert_eq!(room.ended(&run).await.status, FlowStatus::Succeeded);
+}
+
+/// T154: halaman yang tidak terbukti terbuka mengakhiri pekerjaannya, dan langkah berikutnya tidak berjalan.
+#[tokio::test]
+async fn a_page_that_is_not_proven_ends_the_run() {
+    let room = Room::in_browser().await;
+    room.screen.screen().end = Some(Outcome::Uncertain);
+    let open = Action::OpenUrl { address: "https://toko.contoh.id/pesanan".into() };
+    let run = room.request(&[open.clone(), read()], &[]);
+    room.approve(&run);
+    room.until(&run, FlowStatus::PendingApproval).await;
+    room.approve(&run);
+    assert_eq!(room.ended(&run).await.status, FlowStatus::NeedsConfirmation);
+    room.nothing_new(1).await;
+}
+
+/// T155: kedua ujungnya harus masih terlihat, dan yang terputus di tengah tidak disebut berhasil.
+#[tokio::test]
+async fn a_drag_needs_both_places_and_is_never_called_done_when_cut_short() {
+    let room = Room::new().await;
+    let drag =
+        Action::ScreenDrag { from: mark("Kartu"), to: mark("Selesai"), expect: Some("Tersimpan".into()) };
+    for (marks, end, status, effects) in [
+        (vec!["Kartu", "Selesai"], None, FlowStatus::Succeeded, 1),
+        (vec!["Kartu", "Selesai"], Some(Outcome::Partial), FlowStatus::NeedsConfirmation, 2),
+        (vec!["Kartu"], None, FlowStatus::Blocked, 2),
+    ] {
+        room.screen.screen().marks = marks.into_iter().map(Into::into).collect();
+        room.screen.screen().end = end;
+        let run = room.request(std::slice::from_ref(&drag), &[]);
+        room.approve(&run);
+        room.until(&run, FlowStatus::PendingApproval).await;
+        room.approve(&run);
+        assert_eq!(room.ended(&run).await.status, status);
+        room.nothing_new(effects).await;
+    }
+}
+
+/// T142: pertanyaannya sudah memperlihatkan bahwa Enter di sana akan menghapus, dan gerbangnya menolak.
+#[tokio::test]
+async fn enter_is_judged_by_the_button_it_presses() {
+    let room = Room::new().await;
+    let app = &room.desk.device.app;
+    let enter = Action::Key {
+        control: control(ControlKind::TextField, "Judul"),
+        stroke: Stroke::Enter,
+        expect: None,
+    };
+    let refused = |scene| match scene {
+        Some(Scene::Seen { refused, .. }) => Some(refused),
+        _ => None,
+    };
+    for (button, end) in [
+        (None, Some(Denied::ImpactUnknown)),
+        (Some("Hapus"), Some(Denied::Prohibited)),
+        (Some("Simpan"), None),
+    ] {
+        // Tanpa tulisan di dialognya, tombol tanpa nama tidak menjelaskan akibatnya.
+        {
+            let mut screen = room.screen.screen();
+            screen.enters = button.map(Into::into);
+            screen.around = Around { frame: Frame::Window, texts: Vec::new() };
+        }
+        let run = room.request(std::slice::from_ref(&enter), &[]);
+        room.approve(&run);
+        room.until(&run, FlowStatus::PendingApproval).await;
+        let ask = room.ask(&run);
+        room.desk.until(|_| refused(app.scene(&ask)).is_some()).await;
+        assert_eq!(refused(app.scene(&ask)), Some(end), "{button:?}");
+        app.decide(&ask, true, ask.proof.clone().map(proof)).unwrap();
+        let flow = room.ended(&run).await;
+        assert_eq!(flow.code.as_deref(), end.map(Denied::as_str), "{button:?}");
+    }
+    assert_eq!(room.screen.effects(), [enter]);
 }
 
 /// Persetujuan mengikat sampai huruf terakhir: mencabutnya di tengah ketikan menghentikan sisanya.

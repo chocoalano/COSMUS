@@ -383,6 +383,9 @@ fn effects(target: &Target, impact: &Impact) -> Vec<String> {
         }
         Target::Task { .. } => {
             said.push(format!("Isinya dan {} hasilnya hilang dari ruang kerja ini.", impact.results));
+            if impact.documents > 0 {
+                said.push("Pengetahuan dari hasilnya juga ikut hilang.".to_owned());
+            }
             said.push("Catatan pemakaian token dan XP tetap ada tanpa judulnya.".to_owned());
         }
         Target::Archiving { .. } => {

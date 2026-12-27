@@ -597,7 +597,7 @@ impl Shell {
             Look::Plain,
             self.busy.is_none(),
             cx.listener(move |shell, _, window, cx| match (&flow, &task) {
-                (Some(flow), _) => shell.show_in_workflows(Shown::Flow(flow.clone()), cx),
+                (Some(flow), _) => _ = shell.show_in_workflows(Shown::Flow(flow.clone()), cx),
                 (None, Some(task)) => shell.open_task(project.clone(), task.clone(), window, cx),
                 (None, None) => {}
             }),

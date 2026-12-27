@@ -6,6 +6,8 @@ pub mod agenda;
 pub mod common;
 pub mod layar;
 pub mod lokal;
+pub mod mcp;
+pub mod suara;
 pub mod telegram;
 
 use std::{
@@ -29,12 +31,14 @@ use cosmus_domain::{
     SessionState, new_id,
     work::{Decision, TaskStatus, Template},
 };
-use cosmus_egress::{BotEgress, Limits, ProviderEgress};
+use cosmus_egress::{BotEgress, ConnectorEgress, Limits, ProviderEgress};
+use cosmus_platform_bridge::Bundle;
 use cosmus_presence::{Proof, Purpose};
 use cosmus_storage_sqlite::{Binding, Workspace};
 use layar::FakeDesktop;
 use lokal::Rig;
 use serde_json::{Value, json};
+use suara::FakeVoice;
 
 /// Memeriksa catatan kerja di akhir setiap tes. Hanya kata dari kode sumber, ID, dan angka yang boleh ada di sana,
 /// apa pun yang terjadi di dalam tesnya.
@@ -79,10 +83,23 @@ pub struct Device {
     pub provider: Option<url::Url>,
     /// Alamat Telegram palsu. Tanpa itu Telegram tertutup.
     pub telegram: Option<url::Url>,
+    /// Alamat semua server connector palsu. Tanpa itu connector tertutup.
+    pub connector: Option<url::Url>,
     pub rig: Rig,
     pub screen: Arc<FakeDesktop>,
     pub agenda: Arc<FakeAgenda>,
+    pub voice: Arc<FakeVoice>,
+    /// Kunci publik rilis dan paket yang terpasang. Berlaku sejak [`Device::restart`] berikutnya.
+    pub updates: Option<(String, Bundle)>,
     pub app: Arc<AppService>,
+}
+
+/// Server palsu yang bisa dihubungi perangkatnya.
+#[derive(Default)]
+struct Reach {
+    provider: Option<url::Url>,
+    telegram: Option<url::Url>,
+    connector: Option<url::Url>,
 }
 
 const CLOUD_LIMITS: Limits =
@@ -100,18 +117,28 @@ impl Device {
     }
 
     pub async fn with(gateway: Arc<dyn InferenceGateway>) -> Self {
-        Self::reaching(Arc::new(Esas::start().await), gateway, (None, None), Rig::default())
+        Self::reaching(Arc::new(Esas::start().await), gateway, Reach::default(), Rig::default())
     }
 
     pub async fn with_telegram(telegram: url::Url) -> Self {
         let gateway = Arc::new(Simulator::new(Duration::ZERO));
-        Self::reaching(Arc::new(Esas::start().await), gateway, (None, Some(telegram)), Rig::default())
+        Self::reaching(
+            Arc::new(Esas::start().await),
+            gateway,
+            Reach { telegram: Some(telegram), ..Reach::default() },
+            Rig::default(),
+        )
     }
 
     /// Kelima provider diarahkan ke satu server palsu.
     pub async fn with_provider(provider: url::Url) -> Self {
         let gateway = Arc::new(Simulator::new(Duration::ZERO));
-        Self::reaching(Arc::new(Esas::start().await), gateway, (Some(provider), None), Rig::default())
+        Self::reaching(
+            Arc::new(Esas::start().await),
+            gateway,
+            Reach { provider: Some(provider), ..Reach::default() },
+            Rig::default(),
+        )
     }
 
     /// Telegram dan provider tiruan, dengan model lokal pilihan tesnya.
@@ -120,12 +147,27 @@ impl Device {
         telegram: url::Url,
         provider: Option<url::Url>,
     ) -> Self {
-        Self::reaching(Arc::new(Esas::start().await), gateway, (provider, Some(telegram)), Rig::default())
+        Self::reaching(
+            Arc::new(Esas::start().await),
+            gateway,
+            Reach { provider, telegram: Some(telegram), connector: None },
+            Rig::default(),
+        )
+    }
+
+    /// Semua server connector diarahkan ke satu server palsu, dengan model pilihan tesnya.
+    pub async fn with_connector(
+        gateway: Arc<dyn InferenceGateway>,
+        connector: url::Url,
+        provider: Option<url::Url>,
+    ) -> Self {
+        let reach = Reach { provider, connector: Some(connector), telegram: None };
+        Self::reaching(Arc::new(Esas::start().await), gateway, reach, Rig::default())
     }
 
     /// Tanpa simulator, seperti build rilis.
     pub async fn with_rig(rig: Rig) -> Self {
-        Self::reaching(Arc::new(Esas::start().await), Arc::new(NoModel), (None, None), rig)
+        Self::reaching(Arc::new(Esas::start().await), Arc::new(NoModel), Reach::default(), rig)
     }
 
     /// Perangkat kedua yang masih kosong, dengan ESAS yang sama.
@@ -133,7 +175,7 @@ impl Device {
         Self::reaching(
             other.esas.clone(),
             other.gateway.clone(),
-            (other.provider.clone(), None),
+            Reach { provider: other.provider.clone(), ..Reach::default() },
             Rig::default(),
         )
     }
@@ -143,15 +185,10 @@ impl Device {
         fs::create_dir_all(&folder).unwrap();
         let dir = tempfile::Builder::new().tempdir_in(&folder).unwrap();
         let gateway = Arc::new(Simulator::new(Duration::ZERO));
-        Self::placed(dir, Arc::new(Esas::start().await), gateway, (None, None), Rig::default())
+        Self::placed(dir, Arc::new(Esas::start().await), gateway, Reach::default(), Rig::default())
     }
 
-    fn reaching(
-        esas: Arc<Esas>,
-        gateway: Arc<dyn InferenceGateway>,
-        reach: (Option<url::Url>, Option<url::Url>),
-        rig: Rig,
-    ) -> Self {
+    fn reaching(esas: Arc<Esas>, gateway: Arc<dyn InferenceGateway>, reach: Reach, rig: Rig) -> Self {
         Self::placed(tempfile::tempdir().unwrap(), esas, gateway, reach, rig)
     }
 
@@ -159,17 +196,34 @@ impl Device {
         dir: tempfile::TempDir,
         esas: Arc<Esas>,
         gateway: Arc<dyn InferenceGateway>,
-        (provider, telegram): (Option<url::Url>, Option<url::Url>),
+        Reach { provider, telegram, connector }: Reach,
         rig: Rig,
     ) -> Self {
         let (vault, clock) = (Arc::default(), Arc::default());
         let app = open_with(&esas, dir.path(), &vault, &clock, &gateway, provider.as_ref(), &rig);
         let screen = Arc::<FakeDesktop>::default();
-        let agenda = Arc::<FakeAgenda>::default();
-        let app = app.with_desktop(screen.clone()).with_agenda(agenda.clone());
-        let app = Arc::new(app.with_bots(bots(telegram.as_ref())));
+        let (agenda, voice) = (Arc::<FakeAgenda>::default(), Arc::<FakeVoice>::default());
+        let app = app.with_desktop(screen.clone()).with_agenda(agenda.clone()).with_voice(voice.clone());
+        let app =
+            Arc::new(app.with_bots(bots(telegram.as_ref())).with_services(services(connector.as_ref())));
         let words = OnlyKnownWords(dir.path().to_owned());
-        Self { words, esas, dir, vault, clock, gateway, provider, telegram, rig, screen, agenda, app }
+        Self {
+            words,
+            esas,
+            dir,
+            vault,
+            clock,
+            gateway,
+            provider,
+            telegram,
+            connector,
+            rig,
+            screen,
+            agenda,
+            voice,
+            updates: None,
+            app,
+        }
     }
 
     pub fn restart(&mut self) {
@@ -185,7 +239,10 @@ impl Device {
             &self.rig,
         );
         let app = app.with_desktop(self.screen.clone()).with_agenda(self.agenda.clone());
-        self.app = Arc::new(app.with_bots(bots(self.telegram.as_ref())));
+        let app = app.with_voice(self.voice.clone());
+        let (key, bundle) = self.updates.clone().unzip();
+        let app = app.with_bots(bots(self.telegram.as_ref())).with_updates(key.as_deref(), bundle);
+        self.app = Arc::new(app.with_services(services(self.connector.as_ref())));
     }
 
     pub async fn sign_in(&self, subject: &str, ids: &[&str]) {
@@ -243,6 +300,13 @@ fn bots(telegram: Option<&url::Url>) -> BotEgress {
     }
 }
 
+fn services(connector: Option<&url::Url>) -> ConnectorEgress {
+    match connector {
+        Some(base) => ConnectorEgress::reaching(base.clone(), false, CLOUD_LIMITS).unwrap(),
+        None => ConnectorEgress::new(true).unwrap(),
+    }
+}
+
 fn open_with(
     esas: &Esas,
     dir: &Path,
@@ -291,6 +355,10 @@ impl Drop for Desk {
         self.watch.abort();
     }
 }
+
+/// Harga koneksi di tes: US$1 masukan dan US$2 jawaban per satu juta token.
+pub const PRICE: cosmus_app_core::cost::Price =
+    cosmus_app_core::cost::Price { input: 1_000_000, output: 2_000_000 };
 
 impl Desk {
     pub async fn with(gateway: Arc<dyn InferenceGateway>) -> Self {

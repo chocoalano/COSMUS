@@ -224,6 +224,7 @@ impl Workspace {
     fn strip_authority(&self, by: &Actor<'_>, action: &str, proof_method: &str) -> Result<(), StoreError> {
         self.recover_runs(by.now_ms)?;
         self.close_flows(by.now_ms)?;
+        self.close_vigils("restored", by.now_ms)?;
         let tx = self.conn.unchecked_transaction()?;
         let queued: Vec<String> = tx
             .prepare("SELECT id FROM task_runs WHERE status = 'queued'")?
@@ -242,6 +243,7 @@ impl Workspace {
              UPDATE notification_sources SET state = 'disabled';
              UPDATE notification_rules SET enabled = 0;
              UPDATE telegram_connections SET state = 'disabled';
+             DELETE FROM recording_settings;
              DELETE FROM chat_orders;
              DELETE FROM chat_replies;
              DELETE FROM chat_managers;
@@ -456,6 +458,8 @@ impl Registry {
             return Ok(Restored { workspace_id: id.to_owned(), kept_newer: true });
         }
         workspace.strip_authority(by, RESTORED, proof_method)?;
+        // Gambarnya tidak ikut cadangan.
+        workspace.conn.execute("DELETE FROM recording_frames", [])?;
 
         self.keep_key(vault, id, &staged.dek, by.now_ms)?;
         // Proses yang mati sesudah ini menemukan folder lama tidak cocok dengan penandanya, lalu memulihkannya lagi.

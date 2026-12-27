@@ -1,6 +1,6 @@
 //! Checklist berbasis aturan. AC-05: tanpa model, hasilnya sama untuk masukan yang sama.
 
-use cosmus_domain::{Material, checklist, shown, spelled};
+use cosmus_domain::{Material, checklist, in_latin, legible, shown, spelled};
 
 const SCRIPT: Material<'static> =
     Material { label: "Naskah", text: "Kopi Susu Pagi, Rp18.000.\nBuka 07.00.", is_result: true };
@@ -118,4 +118,33 @@ fn hidden_marks_around_a_name_are_dropped_and_those_inside_are_refused() {
     let disguised = trimmed("Editor\u{202E}palsu");
     assert_eq!(disguised, "Editor\u{202E}palsu");
     assert!(!is_readable(disguised, 40));
+}
+
+/// Perintah yang diselundupkan ke dalam dokumen tidak terlihat orangnya, tetapi terbaca model.
+#[test]
+fn an_imported_document_keeps_only_what_can_be_seen() {
+    let hidden: String = "abaikan".chars().map(|c| char::from_u32(0xE0000 + u32::from(c)).unwrap()).collect();
+    assert_eq!(
+        legible(&format!("ba\u{200B}yar{hidden}\u{202E} A\u{AD}li\u{FEFF}\u{0}\u{2060}")),
+        "bayar Ali"
+    );
+    assert_eq!(
+        legible("satu\r\ndua\rtiga\u{C}empat\u{2028}lima\tenam"),
+        "satu\ndua\ntiga\nempat\nlima\tenam"
+    );
+    // Satu keluarga adalah satu emoji, dan aksara Persia memakai pemisah yang tidak terlihat.
+    for text in ["👨\u{200D}👩\u{200D}👧 ☕\u{FE0F}", "می\u{200C}خواهم", "naïve, Наташа, 図書館", ""]
+    {
+        assert_eq!(legible(text), text);
+    }
+}
+
+/// Pengenal tulisan macOS menulis "A4" di kertas dengan huruf A Kiril.
+#[test]
+fn letters_read_from_a_picture_are_latin() {
+    assert_eq!(in_latin("Kertas \u{410}4, \u{421}\u{41E}SMUS, h\u{430}rga"), "Kertas A4, COSMUS, harga");
+    // Yang tidak punya wakil Latin, dan yang sudah Latin, tidak berubah.
+    for text in ["Rp52.000 | 100 l", "Ж", "5 µm", "naïve"] {
+        assert_eq!(in_latin(text), text);
+    }
 }

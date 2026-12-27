@@ -77,7 +77,13 @@ pub fn run() -> ExitCode {
         cx.set_app_identity(IDENTITY, "COSMUS");
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus([Menu::new("COSMUS").items([MenuItem::action("Tutup COSMUS", Quit)])]);
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        // Panel melayang yang ditutup tidak menutup aplikasinya.
+        cx.on_window_closed(|cx, _| {
+            if !cx.windows().iter().any(|window| window.downcast::<Root>().is_some()) {
+                cx.quit();
+            }
+        })
+        .detach();
         let opening = cx.open_window(window_options(cx), move |window, cx| {
             #[cfg(feature = "baseline")]
             window

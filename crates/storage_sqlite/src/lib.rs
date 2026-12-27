@@ -9,15 +9,22 @@ mod backup;
 mod chat;
 mod cloud;
 mod connection;
+mod connectors;
+mod control;
 mod copies;
+mod costs;
 mod crew;
 mod documents;
 mod events;
+mod films;
+mod guests;
 mod history;
 mod inbox;
+mod learned;
 mod ledger;
 mod models;
 mod orders;
+mod phrases;
 #[cfg(feature = "pilot")]
 mod pilot;
 mod plans;
@@ -27,17 +34,19 @@ mod reports;
 mod schedules;
 mod settings;
 mod telegram;
+mod vigils;
 mod work;
 mod workspaces;
 
 use std::{
     cell::Cell,
+    collections::BTreeMap,
     fs,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
 };
 
-use cosmus_approval::{Denied, PlanError};
+use cosmus_approval::{Barred, Denied, PlanError};
 use cosmus_notifications::RuleError;
 use cosmus_secure_store::{DataKey, KeyError, Vault, database_key, open_artifact, seal_artifact, stored_key};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
@@ -58,10 +67,18 @@ pub use backup::{BackupState, Restored, StagedBackup, is_strong};
 pub use chat::{Does, FoundTask};
 pub use cloud::{CloudModel, EgressRefusal, NewConnection};
 pub use connection::prepare_dir;
+pub use connectors::{
+    CallBegin, Connector, ConnectorTool, MissionCall, MissionJob, MissionRun, NewConnector, NewMission,
+    ServiceEnd, ToolChoice, ToolNews,
+};
+pub use control::{Begin, ControlEnd, ControlJob, ControlRun, ControlStep, NewControl, SentRound};
 pub use copies::{CopyKind, LocalCopy, local_copies, prune_copies};
+pub use costs::Costs;
 pub use crew::Checked;
 pub use documents::{Document, Hit, NewDocument, Version};
 pub use events::Outcome;
+pub use films::{Film, Frame};
+pub use guests::Guest;
 pub use history::{Activity, ActivityFilter, ActivityKind, ActivityPage, Pulse, Subject};
 pub use inbox::{
     News, Notification, NotificationSource, Place, Received, Rule, RuleAction, RuleDraft, RuleMatch, Waiting,
@@ -70,7 +87,8 @@ pub use ledger::{Call, CallEnd, Ledger, LedgerEntry, LedgerFilter, Recorded, Usa
 pub use models::{
     InstalledModel, LoadCheck, NewModel, NewTransfer, Origin, Transfer, TransferSource, TransferState,
 };
-pub use orders::Order;
+pub use orders::{Order, Unfound};
+pub use phrases::Phrase;
 #[cfg(feature = "pilot")]
 pub use pilot::{ConsentEntry, DeliveryStep, LicenseEntry, PilotStore};
 pub use plans::{AppSight, Sight, Suggestion};
@@ -80,10 +98,11 @@ pub use reports::{DueReport, Lack, Reading, ReportOf, Wanted, app_to_read};
 pub use schedules::{Deed, Fire, Follower, NewSchedule, Planned, PlannedTask, Schedule};
 pub use settings::{DeviceSettings, OfficePreferences};
 pub use telegram::{BotLink, Button, ChatMessage, ChatPairing, Handled, Outgoing, ReportPolicy, SendEnd};
+pub use vigils::{VigilEnd, VigilRun};
 pub use work::{
     Actor, Assignment, CHECKED_RESULT, Cancel, Change, Colleague, Finish, How, Input, InputKind, Job,
-    JobRole, Limits, ModelProfile, NewProfile, NewReview, Prerequisite, Project, Review, Revision, Run,
-    RunRequest, Source, Task, TaskDetail, TaskDraft, Terms, UsedSource,
+    JobRole, Limits, ModelProfile, NewProfile, NewReview, Prerequisite, Project, ReadyWork, Review, Revision,
+    Run, RunRequest, Source, Task, TaskDetail, TaskDraft, Terms, UsedSource,
 };
 pub use workspaces::{NewWorkspace, WorkspaceEntry};
 
@@ -97,6 +116,8 @@ const REGISTRY_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/registry/0007_penghentian.sql"),
     include_str!("../migrations/registry/0008_hapus.sql"),
     include_str!("../migrations/registry/0009_pemberitahuan.sql"),
+    include_str!("../migrations/registry/0010_suara.sql"),
+    include_str!("../migrations/registry/0011_tenang.sql"),
 ];
 const WORKSPACE_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/workspace/0001_inti.sql"),
@@ -122,7 +143,26 @@ const WORKSPACE_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/workspace/0021_langsung_baca.sql"),
     include_str!("../migrations/workspace/0022_alur_tim.sql"),
     include_str!("../migrations/workspace/0023_balasan.sql"),
+    include_str!("../migrations/workspace/0024_pengetahuan.sql"),
+    include_str!("../migrations/workspace/0025_kendali.sql"),
+    include_str!("../migrations/workspace/0026_biaya.sql"),
+    include_str!("../migrations/workspace/0027_pantau.sql"),
+    include_str!("../migrations/workspace/0028_connector.sql"),
+    include_str!("../migrations/workspace/0029_agen_luar.sql"),
+    include_str!("../migrations/workspace/0030_rekam_layar.sql"),
+    include_str!("../migrations/workspace/0031_frasa.sql"),
 ];
+
+/// Jumlah migrasi yang dikenal build ini untuk setiap database. Data yang lebih maju dari ini ditolaknya.
+pub fn schemas() -> BTreeMap<String, usize> {
+    let known = [
+        ("registry", REGISTRY_MIGRATIONS),
+        ("workspace", WORKSPACE_MIGRATIONS),
+        #[cfg(feature = "pilot")]
+        ("pilot", pilot::MIGRATIONS),
+    ];
+    known.into_iter().map(|(name, migrations)| (name.to_owned(), migrations.len())).collect()
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -206,6 +246,8 @@ pub enum StoreError {
     Egress(#[from] EgressRefusal),
     #[error(transparent)]
     Denied(#[from] Denied),
+    #[error(transparent)]
+    Barred(#[from] Barred),
     #[error(transparent)]
     Plan(#[from] PlanError),
     #[error(transparent)]
@@ -380,7 +422,11 @@ impl Workspace {
             return Err(StoreError::Missing);
         }
         let key = stored_key(vault, &dek_name(&binding.workspace_id))?.ok_or(StoreError::KeyLost)?;
-        Self::at(&path, key, binding)
+        let conn = connection::open(&path, &key)?;
+        if connection::is_behind(&conn, WORKSPACE_MIGRATIONS)? {
+            copies::keep_before_upgrade(&conn, &key, data_dir, &binding.workspace_id)?;
+        }
+        Self::with(conn, key, &path, binding)
     }
 
     /// Pemilik yang tertulis di sebuah database, sebelum ada yang menyatakan siapa pemiliknya.
@@ -392,7 +438,10 @@ impl Workspace {
     }
 
     fn at(path: &Path, key: DataKey, binding: &Binding) -> Result<Self, StoreError> {
-        let conn = connection::open(path, &key)?;
+        Self::with(connection::open(path, &key)?, key, path, binding)
+    }
+
+    fn with(conn: Connection, key: DataKey, path: &Path, binding: &Binding) -> Result<Self, StoreError> {
         connection::migrate(&conn, WORKSPACE_MIGRATIONS)?;
         check_binding(&conn, binding)?;
         Ok(Self { conn, audit_key: key.derive("audit/v1"), key, artifacts: path.with_file_name("artifacts") })
@@ -424,8 +473,16 @@ impl Workspace {
 
     /// Menyimpan artefak baru. Yang sudah ada tidak ditimpa, dan isi yang setengah tertulis tidak pernah terbaca.
     pub fn write_artifact(&self, id: &str, content: &[u8]) -> Result<(), StoreError> {
-        let path = self.artifact_path(id)?;
-        connection::prepare_dir(&self.artifacts)?;
+        self.seal_in(&self.artifacts, id, content)
+    }
+
+    pub fn read_artifact(&self, id: &str) -> Result<Zeroizing<Vec<u8>>, StoreError> {
+        self.open_in(&self.artifacts, id)
+    }
+
+    fn seal_in(&self, folder: &Path, id: &str, content: &[u8]) -> Result<(), StoreError> {
+        let path = sealed_path(folder, id)?;
+        connection::prepare_dir(folder)?;
         if path.symlink_metadata().is_ok() {
             return Err(StoreError::AlreadyExists);
         }
@@ -442,17 +499,17 @@ impl Workspace {
         Ok(())
     }
 
-    pub fn read_artifact(&self, id: &str) -> Result<Zeroizing<Vec<u8>>, StoreError> {
-        let stored = match fs::read(self.artifact_path(id)?) {
+    fn open_in(&self, folder: &Path, id: &str) -> Result<Zeroizing<Vec<u8>>, StoreError> {
+        let stored = match fs::read(sealed_path(folder, id)?) {
             Err(error) if error.kind() == ErrorKind::NotFound => return Err(StoreError::Missing),
             stored => stored?,
         };
         open_artifact(&self.key, id, &stored).map_err(|_| StoreError::ArtifactDamaged)
     }
+}
 
-    fn artifact_path(&self, id: &str) -> Result<PathBuf, StoreError> {
-        if is_uuid(id) { Ok(self.artifacts.join(id)) } else { Err(StoreError::InvalidWorkspaceId) }
-    }
+fn sealed_path(folder: &Path, id: &str) -> Result<PathBuf, StoreError> {
+    if is_uuid(id) { Ok(folder.join(id)) } else { Err(StoreError::InvalidWorkspaceId) }
 }
 
 fn check_binding(conn: &Connection, binding: &Binding) -> Result<(), StoreError> {

@@ -10,9 +10,9 @@ use std::{
 };
 
 use cosmus_app_core::{
-    AgendaAccess, AppError, AppService, Attention, Confirmation, DeviceSettings, DeviceState, Event, Load,
-    LoginAttempt, OpenedWorkspace, Readiness, SessionError, Shelf, SourceKey, Status, Tenant, Trouble,
-    WorkspaceEntry,
+    AgendaAccess, AppError, AppService, Attention, Confirmation, DeviceSettings, DeviceState, Event, Guests,
+    Load, LoginAttempt, OpenedWorkspace, Part, Readiness, SessionError, Shelf, SourceKey, Status, Tenant,
+    Trouble, WorkspaceEntry,
 };
 use cosmus_presence::{Act, PresenceError, Proof, Reason};
 use tokio::sync::watch;
@@ -109,6 +109,8 @@ pub struct Snapshot {
     pub pilot: cosmus_app_core::pilot::PilotStatus,
     /// Izin OS untuk tiap sumber notifikasi. Kosong selama tidak ada ruang kerja yang terbuka.
     pub source_access: HashMap<SourceKey, AgendaAccess>,
+    /// Agen coding dan permintaannya. Kosong tanpa ruang kerja yang terbuka, atau bila bagiannya ditahan.
+    pub guests: Option<Guests>,
     pub health: Health,
     /// Terbaca juga selama terkunci, karena isinya hanya jumlah.
     pub attention: Attention,
@@ -266,6 +268,10 @@ fn snapshot(app: &AppService, system: &dyn System, wants: Wants) -> Result<Snaps
             tenants: app.tenants()?,
             workspaces: app.workspaces()?,
             source_access: opened.iter().flat_map(|_| SourceKey::ALL.iter().map(access)).collect(),
+            guests: match &opened {
+                Some(_) if app.offers(Part::Guests) => Some(app.guests()?),
+                _ => None,
+            },
             opened,
             shelf: if wants.shelf { Some(app.shelf()?) } else { None },
             load: wants.load.then(|| app.load()),
@@ -308,6 +314,7 @@ fn snapshot(app: &AppService, system: &dyn System, wants: Wants) -> Result<Snaps
         #[cfg(feature = "pilot")]
         pilot,
         source_access,
+        guests: None,
         health: Health::default(),
         attention,
     })

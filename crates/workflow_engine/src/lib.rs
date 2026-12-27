@@ -2,6 +2,7 @@
 //! demi tahap, dan hanya berisi nilai literal. Persetujuan dan pelaksanaannya bukan urusan crate ini.
 
 mod stage;
+mod steer;
 mod suggest;
 
 use cosmus_approval::{Action, Digest, Part, Plan, PlanError, Step, Taken, Target, canonical};
@@ -15,6 +16,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 pub use stage::{Again, Check, NAME_CHARS, SeenText, Stuck, Take, ValueKind, When};
+pub use steer::{Moment, Past, PastEnd, Turn, View, describe, log, situation, steering, turn_schema};
 pub use suggest::{Offer, SuggestError, answer_schema, instructions};
 
 const SCHEMA: u32 = 1;

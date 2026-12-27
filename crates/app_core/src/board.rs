@@ -4,10 +4,11 @@
 use std::collections::HashMap;
 
 use cosmus_ai_gateway::Model;
+use cosmus_domain::phrase::folded;
 use cosmus_storage_sqlite::{
-    ActivityFilter, ActivityPage, AppGrant, Archive, Assignment, AuditEntry, BackupState, Document, Flow,
-    Hit, Ledger, LedgerFilter, ModelProfile, Project, Pulse, Schedule, StoreError, Task, TaskDetail, Version,
-    Workflow, Workspace,
+    ActivityFilter, ActivityPage, AppGrant, Archive, Assignment, AuditEntry, BackupState, Connector,
+    ControlRun, Costs, Document, Flow, Hit, Ledger, LedgerFilter, MissionRun, ModelProfile, Phrase, Project,
+    Pulse, ReadyWork, Schedule, StoreError, Task, TaskDetail, Version, VigilRun, Workflow, Workspace,
 };
 
 use crate::{
@@ -19,6 +20,9 @@ use crate::{
 pub const PAGE_CHARS: usize = cosmus_domain::work::EXCERPT_CHARS;
 const AUDIT_SHOWN: usize = 20;
 const FLOWS_SHOWN: usize = 20;
+const CONTROLS_SHOWN: usize = 10;
+const VIGILS_SHOWN: usize = 10;
+const MISSIONS_SHOWN: usize = 10;
 /// Aktivitas terbaru di Kantor.
 const RECENT_SHOWN: usize = 8;
 
@@ -55,6 +59,8 @@ pub struct Board {
     pub xp: HashMap<String, i64>,
     /// Pekerjaan tiap agen dari semua proyek.
     pub assignments: HashMap<String, Assignment>,
+    /// Tugas yang siap dari semua proyek, supaya bisa dimulai dari Kantor.
+    pub ready: Vec<ReadyWork>,
     pub backup: BackupState,
     pub audit_is_intact: bool,
     pub audit: Vec<AuditEntry>,
@@ -68,12 +74,28 @@ pub struct Board {
     pub models: Vec<ModelProfile>,
     /// Izin workspace ini untuk mengirim isi ke provider cloud.
     pub is_cloud_allowed: bool,
+    /// Biaya model cloud hari ini dan bulan ini, bersama batasnya. Diisi terpisah, karena harinya berganti walaupun
+    /// databasenya tidak berubah.
+    pub costs: Costs,
+    /// Tugas model yang dimulai tanpa cuplikan merujuk hasil yang sudah disetujui.
+    pub recalls: bool,
+    /// Sesi Kendali AI yang baru direkam.
+    pub records: bool,
+    /// Frasa singkat dan tulisan panjangnya.
+    pub phrases: Vec<Phrase>,
     /// Aplikasi yang terdaftar untuk otomasi.
     pub targets: Vec<AppGrant>,
     pub workflows: Vec<Workflow>,
     pub schedules: Vec<Schedule>,
     /// Run otomasi, yang terbaru lebih dulu.
     pub flows: Vec<Flow>,
+    /// Sesi Kendali AI, yang masih berjalan lebih dulu.
+    pub controls: Vec<ControlRun>,
+    /// Pantauan layar, yang masih berjalan lebih dulu.
+    pub vigils: Vec<VigilRun>,
+    pub connectors: Vec<Connector>,
+    /// Pekerjaan dengan connector, yang masih berjalan lebih dulu.
+    pub missions: Vec<MissionRun>,
     pub inbox: Inbox,
     pub telegram: Telegram,
 }
@@ -90,6 +112,12 @@ pub struct Reading {
 }
 
 impl Board {
+    /// Frasa yang sama persis dengan seluruh `text`.
+    pub fn phrase_for(&self, text: &str) -> Option<&Phrase> {
+        let wanted = folded(text);
+        self.phrases.iter().find(|phrase| folded(&phrase.phrase) == wanted)
+    }
+
     /// `known` adalah papan sebelumnya bila databasenya belum berubah sejak itu. Yang tidak bergantung pada pilihan di
     /// layar lalu tidak dibaca lagi.
     pub(crate) fn of(
@@ -172,12 +200,21 @@ impl Board {
             work_tokens: workspace.work_tokens()?,
             xp: workspace.agent_xp()?,
             assignments: workspace.assignments()?,
+            ready: workspace.ready_work()?,
             models: workspace.profiles()?,
             is_cloud_allowed: workspace.is_cloud_allowed()?,
+            costs: Costs::default(),
+            recalls: workspace.recalls()?,
+            records: workspace.records()?,
+            phrases: workspace.phrases()?,
             targets: workspace.targets()?,
             workflows: workspace.workflows()?,
             schedules: workspace.schedules()?,
             flows: workspace.flows(FLOWS_SHOWN)?,
+            controls: workspace.control_runs(CONTROLS_SHOWN)?,
+            vigils: workspace.vigils(VIGILS_SHOWN)?,
+            connectors: workspace.connectors()?,
+            missions: workspace.mission_runs(MISSIONS_SHOWN)?,
             backup: workspace.backup_state()?,
             audit: workspace.audit_events(AUDIT_SHOWN)?,
             audit_is_intact,

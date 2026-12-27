@@ -3,10 +3,11 @@
 
 use std::sync::Arc;
 
-use cosmus_app_core::{AppService, CloudPreview, Confirmation, Source, spelled};
+use cosmus_app_core::{AppService, CloudPreview, Confirmation, Costs, Source, cost::about, spelled};
 use gpui::{AnyElement, ClickEvent, Context, SharedString, Window, div, prelude::*, px};
 
 use crate::{
+    costs::expected,
     feed::Feed,
     review::{Review, detail, literal},
     safekeeping::{Said, confirm},
@@ -18,6 +19,8 @@ use crate::{
 /// Satu pratinjau yang menunggu keputusan.
 pub(crate) struct Sending {
     preview: Arc<CloudPreview>,
+    /// Biaya terbesarnya dan yang sudah terpakai, saat pratinjaunya dibuat.
+    cost: String,
     system: SharedString,
     prompt: SharedString,
     has_hidden: bool,
@@ -25,13 +28,14 @@ pub(crate) struct Sending {
 }
 
 impl Sending {
-    fn new(preview: CloudPreview, window: &mut Window, cx: &mut Context<Shell>) -> Self {
+    fn new(preview: CloudPreview, costs: &Costs, window: &mut Window, cx: &mut Context<Shell>) -> Self {
         let (system, prompt) = (spelled(&preview.system), spelled(&preview.prompt));
         let has_hidden = system != preview.system || prompt != preview.prompt;
         let chars = preview.system.chars().count() + preview.prompt.chars().count();
         let (system, prompt) = (system.into_owned().into(), prompt.into_owned().into());
         let review = Review::new(Some(format!("{} karakter", text::count(chars))), window, cx);
-        Self { preview: Arc::new(preview), system, prompt, has_hidden, review }
+        let cost = expected(preview.cost, costs);
+        Self { preview: Arc::new(preview), cost, system, prompt, has_hidden, review }
     }
 }
 
@@ -49,8 +53,9 @@ impl Shell {
             if shell.screen() != Screen::Tasks {
                 return;
             }
+            let costs = shell.board().map(|board| board.costs).unwrap_or_default();
             if let Some(desk) = &mut shell.desk {
-                desk.sending = Some(Sending::new(preview, window, cx));
+                desk.sending = Some(Sending::new(preview, &costs, window, cx));
             }
         };
         self.act("Menyusun pratinjau…", work, then, window, cx);
@@ -130,9 +135,10 @@ impl Shell {
 fn reason(preview: &CloudPreview) -> String {
     let to = &preview.connection;
     format!(
-        "mengirim isi tugas yang baru Anda baca ke model {} di {}",
+        "mengirim isi tugas yang baru Anda baca ke model {} di {}, paling banyak {}",
         to.model_ref,
-        text::place(to.provider, to.region, to.base.as_ref())
+        text::place(to.provider, to.region, to.base.as_ref()),
+        about(preview.cost)
     )
 }
 
@@ -167,6 +173,7 @@ fn content(sending: &Sending) -> gpui::Div {
         .child(detail("kirim-model", "Model", to.model_ref.clone()))
         .child(detail("kirim-alamat", "Alamat", preview.host.clone()))
         .child(detail("kirim-batas", "Batas", limits))
+        .child(detail("kirim-biaya", "Biaya", sending.cost.clone()))
         .when(sending.has_hidden, |inner| inner.child(notice("karakter", &hidden())))
         .child(muted("sistem-label", "Petunjuk untuk model").pt_2())
         .child(literal("sistem", sending.system.clone()))

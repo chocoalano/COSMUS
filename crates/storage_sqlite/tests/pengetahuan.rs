@@ -7,7 +7,9 @@ use cosmus_domain::{
     new_id,
     work::{Decision, Template},
 };
-use cosmus_storage_sqlite::{NewDocument, Source, StoreError};
+use cosmus_storage_sqlite::{
+    Finish, How, Item, Limits, NewDocument, RunRequest, Source, StoreError, TaskDraft,
+};
 
 fn import(studio: &Studio, title: &str, text: &str) -> String {
     let new = NewDocument { title, kind: "markdown", text };
@@ -127,4 +129,159 @@ fn text_the_app_cannot_show_is_refused() {
     let big = "a".repeat(5 * 1024 * 1024 + 1);
     assert!(matches!(new("Besar", "text", &big), Err(StoreError::InvalidText)));
     assert!(new("Pas", "text", &big[1..]).is_ok());
+}
+
+// Pengetahuan dari pekerjaan yang disetujui
+
+const PRICES: &str = "Harga kopi susu Rp18.000.\nHarga teh Rp9.000.";
+
+/// Membuat tugas umum, mengerjakannya dengan hasil `text`, lalu memutuskannya. Hasilnya ID tugas itu.
+fn done(studio: &Studio, title: &str, text: &str, decision: Decision) -> String {
+    let task = studio.task(title, Template::General, &[]);
+    let run = studio.start(&task, 2);
+    finish(studio, text);
+    studio.review(&task, &run, decision);
+    task
+}
+
+fn finish(studio: &Studio, text: &str) {
+    let job = studio.ws.claim_run(common::T0 + 3).unwrap().expect("ada run yang antre");
+    studio.ws.finish_run(&job.run_id, Finish::Succeeded { text }, common::T0 + 4).unwrap();
+}
+
+/// Judul bahan yang dipakai pengerjaan terakhir tugas itu.
+fn used(studio: &Studio, task: &str) -> Vec<String> {
+    let run = studio.ws.task_detail(task).unwrap().runs.remove(0);
+    run.sources.into_iter().map(|source| source.title).collect()
+}
+
+fn titles(studio: &Studio) -> Vec<String> {
+    studio.ws.documents(&studio.project).unwrap().into_iter().map(|document| document.title).collect()
+}
+
+#[test]
+fn approved_work_becomes_knowledge_for_the_next_task() {
+    let studio = Studio::new();
+    done(&studio, "Daftar harga kopi", PRICES, Decision::Approved);
+    assert_eq!(titles(&studio), ["Daftar harga kopi"]);
+    let learned = studio.ws.documents(&studio.project).unwrap().remove(0);
+    assert!(learned.is_learned);
+    let text = latest(&studio, &learned.id);
+    assert_eq!(studio.ws.version_text(&studio.project, &text).unwrap(), PRICES);
+
+    let next = studio.task("Poster harga kopi", Template::General, &[]);
+    studio.start(&next, 60);
+    assert_eq!(used(&studio, &next), ["Daftar harga kopi"]);
+    let job = studio.ws.claim_run(common::T0 + 61).unwrap().unwrap();
+    assert_eq!(job.inputs.len(), 1);
+    assert_eq!(job.inputs[0].text, PRICES);
+}
+
+#[test]
+fn only_what_the_person_approved_is_learned() {
+    let studio = Studio::new();
+    let task = done(&studio, "Daftar harga kopi", PRICES, Decision::RevisionRequested);
+    assert!(titles(&studio).is_empty());
+    let forged = studio.ws.connection().execute_batch(&format!(
+        "INSERT INTO documents (id, project_id, title, source_kind, created_at_ms) \
+         VALUES ('d-1', '{}', 'Palsu', 'markdown', 1); INSERT INTO learned_documents VALUES ('d-1', '{task}');",
+        studio.project
+    ));
+    assert!(forged.unwrap_err().to_string().contains("only approved work"));
+}
+
+#[test]
+fn what_is_about_something_else_is_not_used() {
+    let studio = Studio::new();
+    done(&studio, "Daftar harga kopi", PRICES, Decision::Approved);
+    for title in ["Jadwal kerja gudang", "Kopi", "Buatkan laporan untuk semua tugas"] {
+        let task = studio.task(title, Template::General, &[]);
+        studio.start(&task, 60);
+        assert!(used(&studio, &task).is_empty(), "{title}");
+        finish(&studio, "Selesai.");
+    }
+    let elsewhere = studio.ws.create_project(&studio.at(60), "Lain", &new_id()).unwrap();
+    let draft = studio.draft("Poster harga kopi", Template::General, &[]);
+    let task = studio.ws.create_task(&studio.at(60), &elsewhere, &draft, &new_id()).unwrap();
+    let profile = studio.profile();
+    let limits = Limits { input_tokens: 8_192, output_tokens: 600, model_calls: 1 };
+    let how = How::Local { profile_id: &profile.id, profile_version: profile.version, limits };
+    let request =
+        RunRequest { task_id: &task, expected_version: 1, how, sources: &[], request_key: &new_id() };
+    studio.ws.start_run(&studio.at(61), &request).unwrap();
+    assert!(used(&studio, &task).is_empty(), "pengetahuan proyek lain");
+}
+
+/// Yang dipilih orangnya, hasil prasyarat, dan sakelar yang dimatikan masing-masing mengalahkan rujukan otomatis.
+#[test]
+fn chosen_material_comes_first_and_recall_can_be_turned_off() {
+    let studio = Studio::new();
+    let prices = done(&studio, "Daftar harga kopi", PRICES, Decision::Approved);
+    let brief = latest(&studio, &import(&studio, "Brief", "Harga kopi baru Rp20.000."));
+    let task = studio.task("Poster harga kopi", Template::General, &[]);
+    let source = Source { version_id: brief, start: 0, end: 10 };
+    studio.try_start(&task, 60, &[source], &new_id()).unwrap();
+    assert_eq!(used(&studio, &task), ["Brief"]);
+    finish(&studio, "Selesai.");
+
+    let follows = studio.task("Poster harga kopi", Template::General, &[prices]);
+    studio.start(&follows, 70);
+    assert!(used(&studio, &follows).is_empty(), "hasilnya sudah ikut sebagai prasyarat");
+    let job = studio.ws.claim_run(common::T0 + 71).unwrap().unwrap();
+    assert_eq!(job.inputs.len(), 1);
+    studio.ws.finish_run(&job.run_id, Finish::Succeeded { text: "Selesai." }, common::T0 + 72).unwrap();
+
+    assert!(studio.ws.recalls().unwrap());
+    studio.ws.set_recalls(&studio.at(80), false).unwrap();
+    studio.ws.set_recalls(&studio.at(81), false).unwrap();
+    assert!(!studio.ws.recalls().unwrap());
+    let task = studio.task("Poster harga kopi", Template::General, &[]);
+    studio.start(&task, 90);
+    assert!(used(&studio, &task).is_empty());
+}
+
+/// Rujukan tidak pernah membuat tugas yang tadinya muat menjadi terlalu panjang.
+#[test]
+fn recalled_text_only_takes_the_room_that_is_left() {
+    let studio = Studio::new();
+    let long = format!("Harga kopi susu Rp18.000.\n{}", "Rincian biaya bahan baku. ".repeat(400));
+    done(&studio, "Daftar harga kopi", &long, Decision::Approved);
+    let instructions = "Tulis dengan rapi. ".repeat(150);
+    let mut lengths = Vec::new();
+    for input_tokens in [1_024, 3_600, 6_144] {
+        let draft = TaskDraft {
+            instructions: &instructions,
+            ..studio.draft("Poster harga kopi", Template::General, &[])
+        };
+        let task = studio.ws.create_task(&studio.at(60), &studio.project, &draft, &new_id()).unwrap();
+        let profile = studio.profile();
+        let limits = Limits { input_tokens, output_tokens: 600, model_calls: 1 };
+        let how = How::Local { profile_id: &profile.id, profile_version: profile.version, limits };
+        let request =
+            RunRequest { task_id: &task, expected_version: 1, how, sources: &[], request_key: &new_id() };
+        studio.ws.start_run(&studio.at(61), &request).unwrap();
+        let run = studio.ws.task_detail(&task).unwrap().runs.remove(0);
+        lengths.push(run.sources.iter().map(|used| used.source.end - used.source.start).sum::<usize>());
+        finish(&studio, "Selesai.");
+    }
+    assert_eq!((lengths[0], lengths[2]), (0, 2_000));
+    assert!((400..2_000).contains(&lengths[1]), "{lengths:?}");
+}
+
+#[test]
+fn deleting_the_task_deletes_what_was_learned_from_it() {
+    let studio = Studio::new();
+    let task = done(&studio, "Daftar harga kopi", PRICES, Decision::Approved);
+    assert_eq!(studio.ws.impact(Item::Task(&task)).unwrap().documents, 1);
+    let next = studio.task("Poster harga kopi", Template::General, &[]);
+    studio.start(&next, 60);
+    let version = studio.seen(&task).version;
+    let busy = studio.ws.delete_task(&studio.at(61), &task, version, &[]);
+    assert!(matches!(busy, Err(StoreError::InvalidState)), "sedang dipakai tugas lain");
+    finish(&studio, "Selesai.");
+    studio.ws.delete_task(&studio.at(62), &task, version, &[]).unwrap();
+    assert!(titles(&studio).is_empty());
+    assert!(studio.ws.search(&studio.project, "harga").unwrap().is_empty());
+    let kept = "SELECT count(*) FROM document_versions WHERE content_text <> ''";
+    assert_eq!(studio.ws.connection().query_row(kept, [], |row| row.get::<_, i64>(0)).unwrap(), 0);
 }

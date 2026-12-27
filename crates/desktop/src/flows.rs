@@ -6,7 +6,9 @@ use std::{borrow::Cow, sync::Arc};
 use cosmus_app_core::{
     Allowance, AppError, AppGrant, AppService, Board, Change, Confirmation, Definition, Flow, FoundApp,
     OpenedWorkspace, Part, PlanRequest, Reader, Standing, StepDraft, Unmet, Workflow, WorkflowVersion,
-    automation::{ActionKey, Author, FlowStatus, LABEL_CHARS, StepStatus, VALUE_CHARS, WorkflowState},
+    automation::{
+        ActionKey, Author, FlowStatus, LABEL_CHARS, StepStatus, TYPED_CHARS, VALUE_CHARS, WorkflowState,
+    },
     new_id,
     rules::Ability,
     spelled, standing, talk_app,
@@ -17,13 +19,17 @@ use gpui::{AnyElement, Context, Div, Entity, Role, SharedString, Stateful, Windo
 use crate::{
     builder::Builder,
     consent::{Consent, is_waiting, told},
+    control::{ControlDesk, can_steer},
     feed::{Feed, Snapshot},
+    missions::MissionDesk,
     safekeeping::{Said, confirm, said},
     schedules::Planning,
     shell::{FarStop, Goal, Page, Shell},
+    stages::{notes, origin, outline, progress},
     text::{self, Notice, Tone},
     text_field::{Kind, TextField},
     theme,
+    vigils::{VigilDesk, is_watchable},
     widgets::{
         self, Look, button, chip, choice_row, columns, fact, line, muted, notice, panel, passage, section,
         title,
@@ -81,6 +87,14 @@ pub(crate) enum Shown {
     Workflow(String),
     Schedule(String),
     Flow(String),
+    /// ID run sesi Kendali AI.
+    Control(String),
+    /// ID pantauan.
+    Vigil(String),
+    /// Menulis pekerjaan baru dengan connector.
+    NewMission,
+    /// ID run pekerjaan dengan connector.
+    Mission(String),
 }
 
 /// Bagian Workflow dari meja kerja.
@@ -99,6 +113,9 @@ pub(crate) struct FlowDesk {
     pub consent: Option<Consent>,
     /// Tujuan yang rencananya akan disusun model.
     goal: Entity<TextField>,
+    pub control: ControlDesk,
+    pub vigils: VigilDesk,
+    pub mission: MissionDesk,
 }
 
 impl FlowDesk {
@@ -116,7 +133,12 @@ impl FlowDesk {
             planning: None,
             answers: Vec::new(),
             consent: None,
-            goal: cx.new(|cx| TextField::new("tujuan", Kind::Lines, goal, example, GOAL_CHARS, cx).rows(3)),
+            goal: cx.new(|cx| {
+                TextField::new("tujuan", Kind::Lines, goal, example, GOAL_CHARS, cx).rows(3).takes_speech()
+            }),
+            control: ControlDesk::new(cx),
+            vigils: VigilDesk::new(cx),
+            mission: MissionDesk::new(cx),
         }
     }
 
@@ -133,6 +155,9 @@ impl FlowDesk {
     /// Yang tidak ikut saat layarnya ditinggalkan. Langkah dan jadwal yang sedang ditulis tetap ada.
     pub fn leave(&mut self) {
         self.consent = None;
+        self.control.leave();
+        self.vigils.leave();
+        self.mission.leave();
         if matches!(self.shown, Shown::Found(_)) {
             self.shown = Shown::Guide;
         }
@@ -210,7 +235,7 @@ impl NewGrant {
             id: target.id.clone(),
             version: target.version,
             name: target.name.clone(),
-            allowed: ActionKey::PLANNABLE.iter().copied().filter(is_wanted).collect(),
+            allowed: ActionKey::ALL.iter().copied().filter(is_wanted).collect(),
             reads_on_request: true,
             is_for_replies: false,
         })
@@ -223,7 +248,7 @@ impl NewGrant {
             id: target.id.clone(),
             version: target.version,
             name: target.name.clone(),
-            allowed: ActionKey::PLANNABLE.iter().copied().filter(is_wanted).collect(),
+            allowed: ActionKey::ALL.iter().copied().filter(is_wanted).collect(),
             reads_on_request: target.reads_on_request,
             is_for_replies: true,
         })
@@ -288,11 +313,7 @@ fn suggests_direct(grant: &AppGrant) -> bool {
 
 /// Yang boleh dipilih untuk sebuah aplikasi.
 fn offered(grant: &AppGrant) -> &'static [ActionKey] {
-    match standing(&grant.app, false) {
-        Standing::Allowed => ActionKey::PLANNABLE,
-        Standing::ReadOnly => ActionKey::READING,
-        Standing::Blocked => &[],
-    }
+    standing(&grant.app, false).grantable()
 }
 
 /// Yang dipilihkan untuk aplikasi yang baru didaftarkan: cukup untuk membaca seluruh isinya, dan tidak ada yang
@@ -337,7 +358,7 @@ impl Shell {
         self.show_in_workflows(Shown::App(id), cx);
         let suggested = suggested(&target);
         let is_wanted = |key: &ActionKey| target.allowed.contains(key) || suggested.contains(key);
-        let allowed = ActionKey::PLANNABLE.iter().copied().filter(is_wanted).collect();
+        let allowed = ActionKey::ALL.iter().copied().filter(is_wanted).collect();
         let reads_on_request = self.offers(Part::Telegram) && (is_ordered || suggests_direct(&target));
         self.change_flows(
             |flows| {
@@ -384,25 +405,43 @@ impl Shell {
         }
     }
 
-    pub(crate) fn show_in_workflows(&mut self, shown: Shown, cx: &mut Context<Self>) {
+    /// Mengembalikan `false` bila susunan yang belum disimpan menahannya. Orangnya memilih dulu nasib susunan itu.
+    pub(crate) fn show_in_workflows(&mut self, shown: Shown, cx: &mut Context<Self>) -> bool {
         self.notice = None;
         if let Some(desk) = &mut self.desk {
             desk.asking = None;
         }
+        let is_held = self.builder().is_some_and(|builder| builder.is_unsaved(cx));
         self.change_flows(
             |flows| {
                 flows.is_naming = false;
-                flows.shown = shown;
+                match &mut flows.builder {
+                    Some(builder) if is_held => builder.hold(shown),
+                    _ => (flows.builder, flows.shown) = (None, shown),
+                }
             },
             cx,
         );
+        if is_held {
+            self.scroll.to_top();
+        }
+        !is_held
+    }
+
+    /// Seperti [`Self::show_in_workflows`], dengan isian yang dibutuhkan tujuannya.
+    pub(crate) fn go_in_workflows(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
+        match shown {
+            Shown::Workflow(id) => self.show_workflow(id, window, cx),
+            Shown::App(id) => self.show_app(id, cx),
+            shown => _ = self.show_in_workflows(shown, cx),
+        }
     }
 
     fn find_apps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let work = async |feed: Arc<Feed>| feed.app.running_apps().await;
         let then = |shell: &mut Self, found: Result<_, AppError>, _: &mut Window, cx: &mut Context<Self>| {
             match found {
-                Ok(found) => shell.show_in_workflows(Shown::Found(found), cx),
+                Ok(found) => _ = shell.show_in_workflows(Shown::Found(found), cx),
                 Err(error) => shell.note(&error),
             }
         };
@@ -442,7 +481,7 @@ impl Shell {
         self.change_flows(
             |flows| {
                 let is_chosen = |known: &ActionKey| (*known == key) != flows.allowed.contains(known);
-                flows.allowed = ActionKey::PLANNABLE.iter().copied().filter(is_chosen).collect();
+                flows.allowed = ActionKey::ALL.iter().copied().filter(is_chosen).collect();
             },
             cx,
         );
@@ -490,7 +529,7 @@ impl Shell {
 
 impl Shell {
     /// Proyek yang sedang dilihat, atau yang pertama.
-    fn current_project(&self) -> Option<String> {
+    pub(crate) fn current_project(&self) -> Option<String> {
         let board = self.board()?;
         board.view.project_id.clone().or_else(|| Some(board.projects.first()?.id.clone()))
     }
@@ -566,15 +605,18 @@ pub(crate) fn answers_for(
     let active = read(workflow.active.as_ref());
     let asks: Vec<_> = active
         .iter()
-        .flat_map(Definition::asks)
-        .map(|(_, question, is_long)| (question.to_owned(), is_long))
+        .flat_map(|active| active.asks().map(move |ask| (active, ask)))
+        .map(|(active, (number, question, is_long))| {
+            let is_typed = active.steps[number - 1].action.is_on_screen();
+            (question.to_owned(), is_long, if is_typed { TYPED_CHARS } else { VALUE_CHARS })
+        })
         .collect();
     let written = if written.len() == asks.len() { written } else { &[] };
-    let answers = ANSWERS.iter().zip(asks).enumerate().map(|(index, (id, (question, is_long)))| {
+    let answers = ANSWERS.iter().zip(asks).enumerate().map(|(index, (id, (question, is_long, most)))| {
         let label = SharedString::from(spelled(&question).into_owned());
         let kind = if is_long { Kind::Lines } else { Kind::Text };
         let rows = if is_long { 4 } else { 1 };
-        let field = cx.new(|cx| TextField::new(id, kind, label, "Jawaban", VALUE_CHARS, cx).rows(rows));
+        let field = cx.new(|cx| TextField::new(id, kind, label, "Jawaban", most, cx).rows(rows).roomy());
         if let Some(text) = written.get(index) {
             field.update(cx, |field, cx| field.set_text(text, window, cx));
         }
@@ -596,8 +638,9 @@ impl Shell {
     }
 
     fn name_workflow(&mut self, cx: &mut Context<Self>) {
-        self.show_in_workflows(Shown::Guide, cx);
-        self.change_flows(|flows| flows.is_naming = true, cx);
+        if self.show_in_workflows(Shown::Guide, cx) {
+            self.change_flows(|flows| flows.is_naming = true, cx);
+        }
     }
 
     fn create_workflow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -656,6 +699,16 @@ impl Shell {
             cx.notify();
             return;
         }
+        let excess = desk.flows.answers.iter().map(|(_, field)| field.read(cx).excess()).max().unwrap_or(0);
+        if excess > 0 {
+            let text = format!(
+                "Jawabannya {} karakter lebih panjang dari batasnya. Persingkat dulu.",
+                text::count(excess)
+            );
+            self.notice = Some(Notice::new(Tone::Attention, text));
+            cx.notify();
+            return;
+        }
         let key = new_id();
         let work = move |app: &AppService| app.request_flow(&id, &answers, &key);
         self.act("Mengajukan…", work, Self::show_requested, window, cx);
@@ -704,6 +757,15 @@ impl Shell {
         if let Some(consent) = &flows.consent {
             return theme::solidly(|| self.consent_page(consent, cx));
         }
+        if let Some(asking) = &flows.control.asking {
+            return theme::solidly(|| self.control_page(asking, cx));
+        }
+        if let Some(asking) = &flows.vigils.asking {
+            return theme::solidly(|| self.vigil_page(asking, cx));
+        }
+        if let Some(asking) = &flows.mission.asking {
+            return theme::solidly(|| self.mission_page(asking, cx));
+        }
         let runs_apps = self.offers(Part::Apps);
         let head = div()
             .flex()
@@ -741,6 +803,19 @@ impl Shell {
             },
             (None, Shown::Flow(id)) => match board.flows.iter().find(|flow| flow.id == *id) {
                 Some(flow) => self.flow_panel(board, flow, cx),
+                None => guide(self.far_stop, runs_apps),
+            },
+            (None, Shown::Control(id)) => match board.controls.iter().find(|run| run.run_id == *id) {
+                Some(run) => self.control_panel(flows, run, cx),
+                None => guide(self.far_stop, runs_apps),
+            },
+            (None, Shown::Vigil(id)) => match board.vigils.iter().find(|vigil| vigil.id == *id) {
+                Some(vigil) => self.vigil_panel(vigil, cx),
+                None => guide(self.far_stop, runs_apps),
+            },
+            (None, Shown::NewMission) => self.mission_form(flows, board, cx),
+            (None, Shown::Mission(id)) => match board.missions.iter().find(|run| run.run_id == *id) {
+                Some(run) => self.mission_panel(flows, run, cx),
                 None => guide(self.far_stop, runs_apps),
             },
             (None, Shown::Guide) => guide(self.far_stop, runs_apps),
@@ -877,7 +952,8 @@ impl Shell {
 
     fn workflows_side(&self, flows: &FlowDesk, board: &Board, cx: &mut Context<Self>) -> Div {
         // Selama ada yang disusun, pindah pilihan akan membuang yang sudah ditulis.
-        let is_ready = self.busy.is_none() && flows.builder.is_none() && flows.planning.is_none();
+        // Selama langkah disusun, pindah tetap bisa. Yang belum disimpan ditanyakan dulu.
+        let is_ready = self.busy.is_none() && flows.planning.is_none();
         if !self.offers(Part::Apps) {
             return self.schedule_list(board, &flows.shown, is_ready, cx);
         }
@@ -918,7 +994,7 @@ impl Shell {
                 format!("{name}, {}, {at}", state.text),
                 flows.shown == Shown::Flow(flow.id.clone()),
                 is_ready,
-                cx.listener(move |shell, _, _, cx| shell.show_in_workflows(Shown::Flow(id.clone()), cx)),
+                cx.listener(move |shell, _, _, cx| _ = shell.show_in_workflows(Shown::Flow(id.clone()), cx)),
             )
             .child(div().truncate().child(name))
             .child(chip("keadaan", &state))
@@ -938,7 +1014,7 @@ impl Shell {
                     .children(workflows)
                     .when(may_change, |list| list.child(self.new_workflow(flows, board, is_ready, cx))),
             )
-            .child(self.schedule_list(board, &flows.shown, is_ready, cx))
+            .child(self.schedule_list(board, &flows.shown, is_ready && flows.builder.is_none(), cx))
             .child(
                 list("aplikasi-label", "Aplikasi")
                     .when(targets.is_empty(), |list| {
@@ -955,6 +1031,9 @@ impl Shell {
                         ))
                     }),
             )
+            .children(self.control_list(board, &flows.shown, is_ready, cx))
+            .children(self.vigil_list(board, &flows.shown, is_ready, cx))
+            .children(self.mission_list(board, &flows.shown, is_ready, cx))
             .when(!runs.is_empty(), |side| side.child(list("run-label", "Riwayat run").children(runs)))
     }
 
@@ -1098,7 +1177,7 @@ impl Shell {
             is_ready,
             cx.listener(move |shell, _, window, cx| shell.forbid_app(&forbidden, window, cx)),
         );
-        let is_read_only = standing(&target.app, false) == Standing::ReadOnly;
+        let is_browser = standing(&target.app, false) == Standing::Browser;
         let may_plan = may_change
             && target.is_enabled
             && target.allowed.iter().any(|key| ActionKey::READING.contains(key));
@@ -1112,8 +1191,9 @@ impl Shell {
             .child(fact("penanda", "Penanda tangan", line("penanda-nilai", text::signer(&target.app.signer))))
             .child(muted(
                 "aksi-bantuan",
-                if is_read_only {
-                    "Browser hanya boleh dibaca. Mengisi dan menekan tombol di browser belum didukung."
+                if is_browser {
+                    "Yang diperlukan untuk membaca sudah dipilihkan. Mengisi dan menekan di browser hanya bisa di dalam \
+                     halaman https yang disebut langkahnya, dan AI tidak bisa melakukannya sendiri."
                 } else {
                     "Yang diperlukan untuk membaca sudah dipilihkan. Mengubah izin ini membatalkan run yang belum \
                      selesai."
@@ -1153,6 +1233,12 @@ impl Shell {
             .flex_col()
             .gap_4()
             .child(card)
+            .when(may_change && can_steer(target), |panels| {
+                panels.child(self.control_card(flows, board, target, cx))
+            })
+            .when(may_change && is_watchable(target), |panels| {
+                panels.child(self.vigil_card(flows, board, target, cx))
+            })
             .when(may_plan, |panels| panels.child(self.plan_panel(flows, board, target, cx)))
     }
 
@@ -1173,6 +1259,8 @@ impl Shell {
              Pembacaan layar yang pertama bisa memakan waktu sekitar satu menit.",
         ))
         .child(flows.goal.clone())
+        .children(self.talk_button("bicara-rencana", &flows.goal, cx))
+        .children(self.phrase_button("frasa-rencana", &flows.goal, cx))
         .child(div().flex().child(button(
             "rencanakan",
             self.busy.unwrap_or("Baca aplikasi dan siapkan tugas"),
@@ -1231,6 +1319,7 @@ impl Shell {
                     panel.child(chip("workflow-risiko", &text::risk(active.risk())))
                 })
                 .children(steps.map(step_list))
+                .children(active.iter().flat_map(outline))
                 .children(active.as_ref().and_then(|active| self.reported(active)))
                 .children(active.as_ref().and_then(|active| chat_command(board, workflow, active)))
                 .when_some(active.filter(|_| self.may(Ability::RequestRun)), |panel, _| {
@@ -1299,6 +1388,7 @@ impl Shell {
             ))
             .child(chip("versi-risiko", &text::risk(latest.risk())))
             .child(step_list(rows))
+            .children(outline(&latest))
             .children(self.reported(&latest))
             .when(may_change, |card| {
                 card.child(div().flex().child(button(
@@ -1371,6 +1461,7 @@ impl Shell {
         let steps = flow.plan.steps.iter().zip(&flow.steps).enumerate().map(|(index, (step, run))| {
             let app = spelled(&step.target.name).into_owned();
             let mut details = told(&step.action);
+            details.extend(origin(step));
             details.extend(waits(step.wait_s));
             let row = row(flow.plan.number(index + 1), text::deed(&step.target.name, &step.action), details);
             row.child(chip("hasil", &text::step_status(run.status)))
@@ -1387,6 +1478,9 @@ impl Shell {
         let is_unsure = flow.status == FlowStatus::NeedsConfirmation;
         let run = |id: &str| (id.to_owned(), is_ready);
         let (asked, may_ask) = run(&flow.id);
+        // Tahap berikutnya yang sudah menunggu jawaban.
+        let next = flow.next.as_ref().and_then(|id| board.flows.iter().find(|known| known.id == *id));
+        let next = next.filter(|next| is_waiting(next) && self.may(Ability::Approve));
         let actions = div()
             .flex()
             .flex_wrap()
@@ -1402,6 +1496,16 @@ impl Shell {
                     Look::Primary,
                     may_ask,
                     cx.listener(move |shell, _, window, cx| shell.open_consent(asked.clone(), window, cx)),
+                ))
+            })
+            .when_some(next, |row, next| {
+                let (id, is_ready) = run(&next.id);
+                row.child(button(
+                    "tinjau-lanjutan",
+                    format!("Tinjau langkah {}", next.plan.number(1)),
+                    Look::Primary,
+                    is_ready,
+                    cx.listener(move |shell, _, window, cx| shell.open_consent(id.clone(), window, cx)),
                 ))
             })
             .when(may_request && !flow.status.is_final(), |row| {
@@ -1443,7 +1547,7 @@ impl Shell {
                 label,
                 Look::Plain,
                 is_ready,
-                cx.listener(move |shell, _, _, cx| shell.show_in_workflows(Shown::Flow(run.clone()), cx)),
+                cx.listener(move |shell, _, _, cx| _ = shell.show_in_workflows(Shown::Flow(run.clone()), cx)),
             ))
         };
         let before = link("run-sebelumnya", "Lihat run sebelumnya", &flow.resumed_from, cx);
@@ -1463,9 +1567,6 @@ impl Shell {
             ))
         });
         let has_link = before.is_some() || after.is_some() || report.is_some();
-        let part = flow.plan.part.as_ref().map(|part| {
-            format!("Melanjutkan run sebelumnya dari langkah {} dari {}.", part.from, part.total)
-        });
         panel()
             .flex()
             .flex_col()
@@ -1481,7 +1582,7 @@ impl Shell {
                     text::requester(flow)
                 ),
             ))
-            .children(part.map(|part| line("run-bagian", part)))
+            .children(progress(board, flow))
             .children(end.filter(|_| !is_unsure).map(|end| line("run-akhir", end)))
             .when(may_request && flow.can_resume(), |panel| {
                 panel.child(muted(
@@ -1593,6 +1694,7 @@ fn needs_screen(board: &Board) -> bool {
             ActionKey::ScreenRead
                 | ActionKey::ScreenType
                 | ActionKey::ScreenPress
+                | ActionKey::ScreenDrag
                 | ActionKey::ScreenScroll
                 | ActionKey::ScreenTour
                 | ActionKey::ScreenReply
@@ -1655,7 +1757,7 @@ pub(crate) fn waits(seconds: Option<u16>) -> Option<Div> {
     seconds.map(|seconds| muted("tunggu", format!("Ditunggu sampai {seconds} detik.")))
 }
 
-fn row(number: usize, deed: String, details: Vec<Div>) -> Stateful<Div> {
+pub(crate) fn row(number: usize, deed: String, details: Vec<Div>) -> Stateful<Div> {
     div()
         .id(("baris-langkah", number))
         .role(Role::ListItem)
@@ -1674,12 +1776,16 @@ fn row(number: usize, deed: String, details: Vec<Div>) -> Stateful<Div> {
 pub(crate) fn step_row(board: &Board, index: usize, step: &StepDraft) -> Stateful<Div> {
     let target = board.targets.iter().find(|target| target.id == step.target_id);
     let app = target.map_or("aplikasi yang tidak terdaftar", |target| target.name.as_str());
-    let mut details = match &step.ask {
-        Some(question) => {
+    let mut details = match (&step.ask, &step.fill) {
+        (Some(question), _) => {
             vec![muted("ditanyakan", format!("Ditanyakan setiap kali: “{}”", spelled(question)))]
         }
-        None => told(&step.action),
+        (None, Some(name)) => {
+            vec![muted("diisi", format!("Diisi dengan nilai “{}” yang dibaca sebelumnya.", spelled(name)))]
+        }
+        (None, None) => told(&step.action),
     };
+    details.extend(notes(step));
     details.extend(waits(step.wait_s));
     row(index + 1, text::deed(app, &step.action), details)
 }

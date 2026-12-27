@@ -163,6 +163,10 @@ impl Shell {
                 self.turn_to(Page::Workflows, window, cx);
                 self.show_in_workflows(Shown::Flow(id), cx);
             }
+            Place::Vigil { id } => {
+                self.turn_to(Page::Workflows, window, cx);
+                self.show_in_workflows(Shown::Vigil(id), cx);
+            }
         }
     }
 
@@ -542,7 +546,11 @@ impl Shell {
             )
         };
         let opening = found.subject.clone().map(|place| {
-            let label = if matches!(place, Place::Task { .. }) { "Buka tugas" } else { "Buka run" };
+            let label = match place {
+                Place::Task { .. } => "Buka tugas",
+                Place::Flow { .. } => "Buka run",
+                Place::Vigil { .. } => "Buka pantauan",
+            };
             button(
                 "buka-tempat",
                 label,

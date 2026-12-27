@@ -10,6 +10,7 @@ use serde_json::json;
 use crate::{Actor, Outcome, StoreError, Workspace, audit::Entry, hex_digest, work::open_project};
 
 const HITS: usize = 20;
+const IMPORT: &str = "document.import";
 
 #[derive(Debug, Clone, Copy)]
 pub struct NewDocument<'a> {
@@ -24,6 +25,8 @@ pub struct Document {
     pub id: String,
     pub title: String,
     pub latest: Version,
+    /// Dari hasil yang disetujui, bukan dari file.
+    pub is_learned: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,7 +70,7 @@ impl Workspace {
                 "INSERT INTO documents (id, project_id, title, source_kind, created_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![id, project_id, title, new.kind, by.now_ms],
             )?;
-            self.insert_version(&tx, by, (&id, project_id), 1, (new.text, &digest))?;
+            self.insert_version(&tx, by, IMPORT, (&id, project_id), 1, (new.text, &digest))?;
             Ok(id)
         })?;
         tx.commit()?;
@@ -101,17 +104,18 @@ impl Workspace {
         if latest != expected_latest {
             return Err(StoreError::VersionConflict);
         }
-        let content = (text, hex_digest(text));
-        let id =
-            self.insert_version(&tx, by, (document_id, &project_id), latest + 1, (content.0, &content.1))?;
+        let (place, digest) = ((document_id, &*project_id), hex_digest(text));
+        let id = self.insert_version(&tx, by, IMPORT, place, latest + 1, (text, &digest))?;
         tx.commit()?;
         Ok(id)
     }
 
-    fn insert_version(
+    /// `action` adalah namanya di audit.
+    pub(crate) fn insert_version(
         &self,
         tx: &Connection,
         by: &Actor<'_>,
+        action: &str,
         (document_id, project_id): (&str, &str),
         number: i64,
         (text, digest): (&str, &str),
@@ -123,19 +127,16 @@ impl Workspace {
             params![id, document_id, project_id, number, text, digest, by.now_ms, text.chars().count()],
         )?;
         let details = json!({ "version_id": id, "version_number": number });
-        let entry = Entry {
-            action: "document.import",
-            subject: ("document", Some(document_id)),
-            outcome: Outcome::Allowed,
-            details,
-        };
+        let entry =
+            Entry { action, subject: ("document", Some(document_id)), outcome: Outcome::Allowed, details };
         self.audit(tx, Some(by), by.now_ms, entry)?;
         Ok(id)
     }
 
     pub fn documents(&self, project_id: &str) -> Result<Vec<Document>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT d.id, d.title, v.id, v.version_number, v.char_count, v.created_at_ms FROM documents d \
+            "SELECT d.id, d.title, v.id, v.version_number, v.char_count, v.created_at_ms, \
+             EXISTS (SELECT 1 FROM learned_documents WHERE document_id = d.id) FROM documents d \
              JOIN document_versions v ON v.document_id = d.id AND v.version_number = \
                (SELECT max(version_number) FROM document_versions WHERE document_id = d.id) \
              WHERE d.project_id = ?1 AND d.deleted_at_ms IS NULL ORDER BY d.created_at_ms DESC, d.id DESC",
@@ -147,7 +148,7 @@ impl Workspace {
                 chars: row.get(4)?,
                 created_at_ms: row.get(5)?,
             };
-            Ok(Document { id: row.get(0)?, title: row.get(1)?, latest })
+            Ok(Document { id: row.get(0)?, title: row.get(1)?, latest, is_learned: row.get(6)? })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -256,7 +257,7 @@ pub(crate) fn version_text(
     .ok_or(StoreError::Missing)
 }
 
-fn check_text(text: &str) -> Result<(), StoreError> {
+pub(crate) fn check_text(text: &str) -> Result<(), StoreError> {
     if text.trim().is_empty() || text.len() > IMPORT_BYTES || text.contains('\0') {
         Err(StoreError::InvalidText)
     } else {

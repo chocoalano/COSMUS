@@ -4,25 +4,28 @@
 use std::{
     ffi::c_int,
     mem::{self, MaybeUninit},
+    path::{Path, PathBuf},
     ptr::{self, NonNull},
     sync::{Mutex, PoisonError, mpsc},
     time::Duration,
 };
 
 use block2::RcBlock;
-use cosmus_approval::{App, SeenApp, Signer};
+use cosmus_approval::{App, Document, SeenApp, Signer};
 use cosmus_domain::automation::Platform;
+use objc2::{rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{
     NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration,
 };
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType, CFURL, Type};
-use objc2_foundation::{NSBundle, NSError, NSString, NSURL, ns_string};
+use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSProcessInfo, NSString, NSURL, ns_string};
 use objc2_security::{
-    SecCSFlags, SecCode, SecRequirement, SecStaticCode, kSecCSDoNotValidateResources,
-    kSecCSSigningInformation, kSecCSStrictValidate, kSecCodeInfoTeamIdentifier, kSecGuestAttributePid,
+    SecCSFlags, SecCode, SecRequirement, SecStaticCode, kSecCSCheckAllArchitectures, kSecCSCheckNestedCode,
+    kSecCSDoNotValidateResources, kSecCSSigningInformation, kSecCSStrictValidate, kSecCodeInfoTeamIdentifier,
+    kSecGuestAttributePid,
 };
 
-use crate::{BridgeError, FoundApp, Outcome};
+use crate::{BridgeError, Bundle, FoundApp, Outcome, is_same_file};
 
 /// Aplikasi besar bisa lama terbuka. Lewat dari ini hasilnya tidak pasti.
 const LAUNCH: Duration = Duration::from_secs(20);
@@ -79,8 +82,48 @@ pub fn look(app: &App) -> Option<(SeenApp, Option<i32>)> {
     Some((seen, (copies.len() == 1).then_some(pid)))
 }
 
+/// Yang diserahkan ke aplikasinya saat dibuka.
+#[derive(Clone, Copy)]
+enum Item<'a> {
+    Nothing,
+    File(&'a Document),
+    Page(&'a str),
+}
+
 /// Membuka aplikasi tanpa argumen, alamat, atau file, dan tanpa merebut fokus dari COSMUS.
 pub fn launch(app: &App, may_go_on: &dyn Fn() -> bool) -> Result<Outcome, BridgeError> {
+    open(app, Item::Nothing, may_go_on).map(|(outcome, _)| outcome)
+}
+
+/// Membuka tepat satu berkas dengan aplikasi ini, bila isinya masih yang dipilih orangnya. PID-nya diisi bila aplikasinya
+/// menerimanya. Tampil atau tidaknya berkas itu dibuktikan pemanggil.
+pub fn open_file(
+    app: &App,
+    file: &Document,
+    may_go_on: &dyn Fn() -> bool,
+) -> Result<(Outcome, Option<i32>), BridgeError> {
+    open(app, Item::File(file), may_go_on)
+}
+
+/// Meminta browser ini membuka tepat satu alamat. Seperti berkas, tampil atau tidaknya dibuktikan pemanggil.
+pub fn open_page(
+    app: &App,
+    address: &str,
+    may_go_on: &dyn Fn() -> bool,
+) -> Result<(Outcome, Option<i32>), BridgeError> {
+    open(app, Item::Page(address), may_go_on)
+}
+
+fn open(
+    app: &App,
+    item: Item<'_>,
+    may_go_on: &dyn Fn() -> bool,
+) -> Result<(Outcome, Option<i32>), BridgeError> {
+    let item_url = match item {
+        Item::Nothing => None,
+        Item::File(file) => Some(NSURL::fileURLWithPath(&NSString::from_str(&file.path))),
+        Item::Page(address) => Some(url_of(address).ok_or(BridgeError::Unsupported)?),
+    };
     let url = installed(&app.id).ok_or(BridgeError::AppChanged)?;
     // Di sini seluruh isi paketnya diperiksa, tidak hanya programnya.
     if signer_of_file(&url, &app.id, SecCSFlags(kSecCSStrictValidate)).as_ref() != Some(&app.signer) {
@@ -88,6 +131,10 @@ pub fn launch(app: &App, may_go_on: &dyn Fn() -> bool) -> Result<Outcome, Bridge
     }
     if !may_go_on() {
         return Err(BridgeError::Withdrawn);
+    }
+    // Paling akhir, supaya waktu antara mencocokkan dan membukanya sesingkat mungkin.
+    if matches!(item, Item::File(file) if !is_same_file(file)) {
+        return Err(BridgeError::FileChanged);
     }
     let config = NSWorkspaceOpenConfiguration::configuration();
     config.setActivates(false);
@@ -100,16 +147,35 @@ pub fn launch(app: &App, may_go_on: &dyn Fn() -> bool) -> Result<Outcome, Bridge
         let pid = unsafe { running.as_ref() }.map(NSRunningApplication::processIdentifier);
         let _ = sender.lock().unwrap_or_else(PoisonError::into_inner).send(pid);
     });
-    NSWorkspace::sharedWorkspace().openApplicationAtURL_configuration_completionHandler(
-        &url,
-        &config,
-        Some(&done),
-    );
+    let workspace = NSWorkspace::sharedWorkspace();
+    if let Some(item) = item_url {
+        workspace.openURLs_withApplicationAtURL_configuration_completionHandler(
+            &NSArray::from_retained_slice(&[item]),
+            &url,
+            &config,
+            Some(&done),
+        );
+    } else {
+        workspace.openApplicationAtURL_configuration_completionHandler(&url, &config, Some(&done));
+    }
     Ok(match opened.recv_timeout(LAUNCH) {
-        Ok(Some(pid)) if signer_of_process(pid, &app.id).as_ref() == Some(&app.signer) => Outcome::Verified,
-        Ok(None) => Outcome::NotDone(BridgeError::TargetUnavailable),
-        Ok(Some(_)) | Err(_) => Outcome::Uncertain,
+        Ok(Some(pid)) if signer_of_process(pid, &app.id).as_ref() == Some(&app.signer) => {
+            (Outcome::Verified, Some(pid))
+        }
+        Ok(None) => (Outcome::NotDone(BridgeError::TargetUnavailable), None),
+        Ok(Some(_)) | Err(_) => (Outcome::Uncertain, None),
     })
+}
+
+/// Kosong bila macOS menuliskannya berbeda dari yang disetujui.
+fn url_of(address: &str) -> Option<Retained<NSURL>> {
+    let url = NSURL::URLWithString(&NSString::from_str(address))?;
+    url.absoluteString().is_some_and(|text| text.to_string() == address).then_some(url)
+}
+
+/// Proses milik WebKit yang menggambar satu halaman untuk Safari. Elemen halamannya datang dari proses ini.
+pub fn is_page_of_webkit(pid: i32) -> bool {
+    signer_of_process(pid, "com.apple.WebKit.WebContent") == Some(Signer::Apple)
 }
 
 /// Penanda tangan proses yang sedang berjalan. Kosong bila proses itu milik pengguna lain, isinya sudah berubah
@@ -143,15 +209,71 @@ pub fn signer_of_process(pid: i32, id: &str) -> Option<Signer> {
 }
 
 fn signer_of_file(url: &NSURL, id: &str, flags: SecCSFlags) -> Option<Signer> {
+    let file = static_code(url)?;
+    let flags = OFFLINE | flags;
+    // SAFETY: kode dan syaratnya objek Security yang sah.
+    signer(id, |requirement| unsafe { file.check_validity(flags, Some(requirement)) } == 0, || team_of(&file))
+}
+
+/// Paket aplikasi tempat proses ini berjalan. Kosong bila programnya dijalankan di luar paket `.app`.
+pub fn own_bundle() -> Option<Bundle> {
+    let path = PathBuf::from(NSBundle::mainBundle().bundlePath().to_string());
+    if path.extension()? != "app" { None } else { bundle_at(&path) }
+}
+
+/// Dibaca langsung dari berkasnya. `NSBundle` mengingat isi lama sebuah tempat sesudah paketnya diganti.
+pub fn bundle_at(path: &Path) -> Option<Bundle> {
+    let url = NSURL::fileURLWithPath(&NSString::from_str(path.join("Contents/Info.plist").to_str()?));
+    // SAFETY: kunci plist selalu string, dan nilainya dibaca sebagai objek apa saja lalu diperiksa jenisnya.
+    let facts: Retained<NSDictionary<NSString, AnyObject>> =
+        unsafe { NSDictionary::dictionaryWithContentsOfURL_error(&url) }.ok()?;
+    let fact = |name: &str| {
+        let value = facts.objectForKey(&NSString::from_str(name))?;
+        value.downcast::<NSString>().ok().map(|value| value.to_string())
+    };
+    Some(Bundle {
+        path: path.to_owned(),
+        id: fact("CFBundleIdentifier")?,
+        version: fact("CFBundleShortVersionString")?,
+        build: fact("CFBundleVersion")?,
+    })
+}
+
+/// Tanda tangan paket baru utuh sampai ke kode di dalamnya, dan pembuatnya sama dengan yang terpasang. Paket ad-hoc
+/// tidak punya pembuat, jadi baginya hanya keutuhan dan pengenalnya yang bisa diperiksa.
+pub fn is_from_same_maker(new: &Bundle, current: &Bundle) -> bool {
+    let url =
+        |bundle: &Bundle| bundle.path.to_str().map(|path| NSURL::fileURLWithPath(&NSString::from_str(path)));
+    let (Some(new_url), Some(current_url)) = (url(new), url(current)) else { return false };
+    let whole = SecCSFlags(kSecCSStrictValidate | kSecCSCheckNestedCode | kSecCSCheckAllArchitectures);
+    if !App::is_valid_id(&current.id) || !is_whole(&new_url, &current.id, whole) {
+        return false;
+    }
+    match signer_of_file(&current_url, &current.id, SecCSFlags(kSecCSDoNotValidateResources)) {
+        Some(maker) => signer_of_file(&new_url, &current.id, whole) == Some(maker),
+        None => true,
+    }
+}
+
+fn is_whole(url: &NSURL, id: &str, flags: SecCSFlags) -> bool {
+    let Some(rule) = requirement(&format!(r#"identifier "{id}""#)) else { return false };
+    // SAFETY: syaratnya objek Security yang sah.
+    static_code(url).is_some_and(|file| unsafe { file.check_validity(OFFLINE | flags, Some(&rule)) } == 0)
+}
+
+fn static_code(url: &NSURL) -> Option<CFRetained<SecStaticCode>> {
     let url: &CFURL = url.as_ref();
     let mut file = ptr::null();
     // SAFETY: `file` hidup selama pemanggilan.
     let result =
         unsafe { SecStaticCode::create_with_path(url, SecCSFlags::DefaultFlags, NonNull::from(&mut file)) };
-    let file: CFRetained<SecStaticCode> = owned(result, file.cast_mut())?;
-    let flags = OFFLINE | flags;
-    // SAFETY: kode dan syaratnya objek Security yang sah.
-    signer(id, |requirement| unsafe { file.check_validity(flags, Some(requirement)) } == 0, || team_of(&file))
+    owned(result, file.cast_mut())
+}
+
+/// Versi macOS yang sedang berjalan, seperti `27.2.1`.
+pub fn os_version() -> String {
+    let version = NSProcessInfo::processInfo().operatingSystemVersion();
+    format!("{}.{}.{}", version.majorVersion, version.minorVersion, version.patchVersion)
 }
 
 /// Hanya tiga jenis penanda tangan yang dikenal: Apple, Mac App Store, dan Developer ID. Tanda tangan ad-hoc dan
@@ -215,7 +337,7 @@ fn owned<T: Type>(result: i32, value: *mut T) -> Option<CFRetained<T>> {
     Some(unsafe { CFRetained::from_raw(value) })
 }
 
-fn installed(id: &str) -> Option<objc2::rc::Retained<NSURL>> {
+fn installed(id: &str) -> Option<Retained<NSURL>> {
     NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&NSString::from_str(id))
 }
 
@@ -247,7 +369,7 @@ fn is_same_user(pid: i32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path};
+    use std::fs;
 
     use super::*;
 

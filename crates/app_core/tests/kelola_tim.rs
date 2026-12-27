@@ -21,7 +21,8 @@ use cosmus_app_core::{
     Allowance, AppService, Confirmation, Flow, LockReason, Needed, NewModel, NewReview, Planned, Repeat,
     Task, TaskDraft, Terms, Timing,
     automation::{ActionKey, FlowStatus},
-    managing_team, new_id, whole_workspace,
+    cost::CostLimits,
+    cost_limits_act, managing_team, new_id, whole_workspace,
 };
 use cosmus_approval::{Action, ControlKind, Way};
 use cosmus_domain::work::{Decision, Provider, TaskStatus, Template};
@@ -319,6 +320,38 @@ async fn a_task_is_given_reported_revised_and_accepted_from_the_chat() {
     room.ask(&format!("/revise {code} lagi"), "tidak di tahap yang cocok").await;
     room.ask("/accept 00000000", "Tidak ada tugas dengan kode itu").await;
     room.nothing_new().await;
+}
+
+/// AC-58: seluruh pesannya sebuah frasa, jadi yang dikerjakan tulisan panjangnya. Sebagian pesan bukan frasa.
+#[tokio::test]
+async fn a_phrase_stands_for_what_the_person_wrote_before() {
+    let room = Room::new(&["Rangkuman mingguan."]).await;
+    let long = "Mira: rangkum penjualan minggu ini\nPakai bahasa yang singkat.";
+    room.app().save_phrase("Laporan mingguan", &format!("@{long}")).unwrap();
+    room.say(" laporan MINGGUAN! ");
+    room.told("Menerima “rangkum penjualan minggu ini”").await;
+    room.task("rangkum penjualan minggu ini", TaskStatus::Review).await;
+    assert!(room.prompts()[0].contains("Pakai bahasa yang singkat."), "{}", room.prompts()[0]);
+
+    // Frasa tidak pernah menjadi perintah, dan orang yang salah tidak bisa menyimpannya.
+    for (phrase, meaning) in
+        [("/run", "apa saja"), ("jalankan", "/run laporan"), ("jalankan", " \n/accept 1")]
+    {
+        assert_eq!(code(room.app().save_phrase(phrase, meaning)), "INVALID_INPUT", "{phrase} {meaning}");
+    }
+    let id = room.desk.board().phrases[0].id.clone();
+    room.app().remove_phrase(&id).unwrap();
+    assert!(room.desk.board().phrases.is_empty());
+}
+
+/// T169: chat yang belum boleh mengelola tim tidak mendapat apa pun dari sebuah frasa.
+#[tokio::test]
+async fn a_chat_that_does_not_manage_the_team_has_no_phrases() {
+    let room = Room::with(true, None, &[]).await;
+    room.app().save_phrase("laporan", "@Mira: rangkum penjualan rahasia").unwrap();
+    room.say("laporan");
+    room.nothing_told_of("rahasia").await;
+    assert!(room.prompts().is_empty());
 }
 
 /// AC-32: pekerjaan di perangkat ini jalan terus selagi COSMUS terkunci, seperti jadwal.
@@ -1167,6 +1200,34 @@ async fn an_answered_reply_is_written_again_and_the_old_button_dies() {
     assert_eq!(room.sent(), [to_the_team("Stoknya 40 kg.")]);
 }
 
+/// Keluhan 27 Desember 2026: percakapannya tidak ketemu, dicari tiga kali, lalu tugasnya berhenti tanpa kelanjutan.
+/// Sekarang dicari satu kali dan ditanyakan satu kali, lalu jawabannya melanjutkan perintah yang sama.
+#[tokio::test]
+async fn a_chat_that_is_not_found_is_asked_about_once() {
+    for (end, asked) in [
+        (BridgeError::NotFound, "tidak ketemu di daftar percakapannya"),
+        (BridgeError::Ambiguous, "lebih dari satu percakapan cocok"),
+    ] {
+        let room = Room::new(&[DRAFT]).await;
+        room.show_whatsapp();
+        room.let_read().await;
+        room.ends_with(Some(Outcome::NotDone(end)));
+        room.say("/task Raka balas pesan whatsapp untuk toko makmur.");
+        let asked = room.told(asked).await;
+        assert!(asked.contains("Balas pesan ini"), "{asked}");
+        room.desk.device.verify_after(60_000).await;
+        room.nothing_new().await;
+        assert_eq!(room.effects(), 1, "tidak dicari berulang-ulang");
+        let told = room.telegram.texts(OWNER).concat();
+        assert!(!told.contains("berhenti."), "{told}");
+
+        room.ends_with(Some(Outcome::Read(SEEN.into())));
+        room.say("Tim Gudang");
+        room.told(SHOWN).await;
+        assert_eq!(room.effects(), 2);
+    }
+}
+
 /// Yang pasti tidak terkirim disebut alasannya dan ditawarkan lagi. Tidak ada yang diulang tanpa tombol baru.
 #[tokio::test]
 async fn a_reply_that_did_not_go_out_says_why_and_is_offered_again() {
@@ -1489,7 +1550,7 @@ impl Cloud {
         let room = Room::with(false, Some(fake.base()), &[]).await;
         let app = room.app();
         let key = "kunci-uji-rahasia-123".into();
-        let new = NewModel::new(Provider::OpenAi, None, None, "model-uji", &key).unwrap();
+        let new = NewModel::new(Provider::OpenAi, None, None, "model-uji", &key, alat::PRICE).unwrap();
         app.connect_model(&new, proof(new.act())).unwrap();
         app.allow_cloud(proof(whole_workspace())).unwrap();
         room.put_in_charge().await;
@@ -1503,6 +1564,7 @@ async fn a_cloud_run_starts_only_from_its_button() {
     room.say("/task Mira rangkum penjualan");
     let asked = room.told("Minta izin mengirim").await;
     assert!(asked.contains("model-uji") && asked.contains("Tujuan: "), "{asked}");
+    assert!(asked.contains("Biaya paling banyak US$0,0"), "{asked}");
     room.nothing_new().await;
     assert_eq!(fake.connections(), 0, "menunggu tombolnya");
 
@@ -1538,6 +1600,26 @@ async fn a_cloud_run_starts_only_from_its_button() {
     assert_eq!(fake.seen().len(), 2);
     let approved = "SELECT count(*) || '' FROM egress_approvals WHERE proof_id IS NULL";
     assert_eq!(room.text(approved), "2");
+}
+
+/// D2: batas biaya juga berlaku di chat, sebelum ditanyakan dan saat tombolnya ditekan.
+#[tokio::test]
+async fn a_cost_limit_is_told_in_the_chat() {
+    let Cloud { room, fake } = Cloud::new().await;
+    let limit = |daily| {
+        let limits = CostLimits { daily, monthly: None };
+        room.app().set_cost_limits(limits, proof(cost_limits_act(limits))).unwrap();
+    };
+    room.say("/task Mira rangkum penjualan");
+    room.told("Minta izin mengirim").await;
+    limit(Some(1));
+    room.press("Minta izin mengirim", "Kirim ke cloud").await;
+    room.told("Batas biaya model cloud tidak cukup").await;
+    let task = room.task("rangkum penjualan", TaskStatus::Ready).await;
+    room.say(&format!("/work {}", reference(&task.id)));
+    room.told_times("Batas biaya model cloud tidak cukup", 2).await;
+    room.nothing_new().await;
+    assert_eq!(fake.connections(), 0);
 }
 
 /// Hasil kerjanya tidak pernah tertahan karena pemeriksaannya tidak jadi dikirim. Orangnya tahu itu belum diperiksa.

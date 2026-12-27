@@ -66,7 +66,7 @@ PIN dimasukkan lewat dialog native dan hanya diteruskan sebagai handle. Tidak ad
 | `POST /v1/workspaces/{w}/accept-older` | Bukti kehadiran `restore_backup` | `200` membuka data yang lebih lama dari yang terakhir dipakai. Semua izinnya dimatikan dan peristiwanya dicatat. |
 | `POST /v1/workspaces/discover` | — | `200` ruang kerja di perangkat ini yang belum ada di daftar, misalnya sesudah daftarnya dibuat ulang. |
 | `GET /v1/workspaces/{w}/projects/{p}/documents` | cursor | `200` dokumen aktif dan versi terbaru. |
-| `POST /v1/workspaces/{w}/projects/{p}/documents` | `file_handle, title` | `201` dokumen dan versi awal. |
+| `POST /v1/workspaces/{w}/projects/{p}/documents` | `file_handle, title` | `201` dokumen dan versi awal, dengan jumlah halaman dan yang tidak ikut terbaca. `INVALID_INPUT` dengan sebabnya bila berkasnya ditolak. Haknya diperiksa sebelum berkasnya dibuka. |
 | `POST /v1/workspaces/{w}/projects/{p}/documents/{doc_id}/versions` | `file_handle, expected_latest_version` | `201` versi baru dari file yang dipilih. |
 | `DELETE /v1/workspaces/{w}/projects/{p}/documents/{doc_id}` | `expected_latest_version` | `204` semua versinya dihapus. Hasil yang pernah mengutipnya tetap ada tanpa cuplikannya. |
 | `GET /v1/workspaces/{w}/projects/{p}/document-versions/{version_id}` | `start_scalar` dan `end_scalar` opsional | `200` sumber berversi dan cuplikan yang diizinkan. |
@@ -151,9 +151,12 @@ Untuk run `rules`, `usage_state=not_applicable` dengan `usage=[]`. Akumulasi jum
 | Endpoint logis | Request utama | Hasil |
 | --- | --- | --- |
 | `GET /v1/workspaces/{w}/models/profiles` | `route?`, cursor | `200` profil, capabilities, status koneksi, dan versi. |
-| `POST /v1/workspaces/{w}/models/profiles` | `route, provider_key, model_ref, region_key?, base_url?, parameters, credential_handle?` | `201` profil setelah input disahkan. `base_url` wajib untuk `openai_compatible` dan ditolak untuk provider lain. Alamat koneksi tidak bisa diubah, jadi alamat baru berarti koneksi baru dengan kuncinya sendiri. Untuk cloud hanya Owner dan Admin. Tidak menghubungi provider, dan kuncinya tidak pernah dikembalikan. |
+| `POST /v1/workspaces/{w}/models/profiles` | `route, provider_key, model_ref, region_key?, base_url?, parameters, credential_handle?, price` | `201` profil setelah input disahkan. `base_url` wajib untuk `openai_compatible` dan ditolak untuk provider lain. Alamat koneksi tidak bisa diubah, jadi alamat baru berarti koneksi baru dengan kuncinya sendiri. Untuk cloud hanya Owner dan Admin. Tidak menghubungi provider, dan kuncinya tidak pernah dikembalikan. |
 | `PATCH /v1/workspaces/{w}/models/profiles/{profile_id}` | `expected_version` dan field profil yang diizinkan | `200` profil terbaru. Koneksi cloud hanya bisa diputus, dan mengganti kunci berarti menghubungkan ulang. |
 | `POST /v1/workspaces/{w}/models/profiles/{profile_id}/check` | `expected_version` | `200` hasil uji metadata/koneksi yang didukung, tanpa mengirim isi. Membutuhkan izin cloud dan sesi segar. Tidak tersedia untuk Qwen Cloud. Uji inferensi mengikuti run kerja eksplisit. |
+| `PUT /v1/workspaces/{w}/models/profiles/{profile_id}/price` | `expected_version, input_micros, output_micros, presence_proof_id` | `200` harga per satu juta token dalam sepersejuta dolar AS, 0 sampai US$10.000. Buktinya terikat pada koneksi dan kedua angka itu. Berlaku mulai pengiriman berikutnya. Owner dan Admin. |
+| `GET /v1/workspaces/{w}/costs` | — | `200` biaya hari ini dan bulan ini menurut zona waktu perangkat, serta batasnya. Cadangan yang belum dilaporkan ikut dihitung. |
+| `PUT /v1/workspaces/{w}/cost-limits` | `daily_micros?, monthly_micros?, presence_proof_id` | `200` batas yang baru. Yang tidak diisi berarti tidak dibatasi, dan batas harian tidak boleh di atas batas bulanan. Buktinya terikat pada kedua angka itu. Owner dan Admin. |
 | `GET /v1/workspaces/{w}/models/local` | — | `200` perangkat, katalog dengan kecocokannya, model terpasang, pemindahan, dan model di memori. Semua peran boleh membaca. |
 | `POST /v1/workspaces/{w}/model-transfers` | `source` berupa ID katalog atau file yang dipilih untuk impor | `202` ID pemindahan. Unduhan memerlukan sesi segar, impor tidak. |
 | `POST /v1/workspaces/{w}/model-transfers/{transfer_id}/pause` | — | `202` dijeda. Yang sudah terunduh disimpan. |
@@ -176,14 +179,32 @@ Selain membaca dan melepas dari memori, semua perintah model lokal hanya untuk O
 | `POST /v1/workspaces/{w}/automation/targets` | `app_id` | `201` aplikasi terdaftar dalam keadaan mati. Identitas dan penanda tangannya dibaca dari OS, bukan dari pemanggil. |
 | `POST /v1/workspaces/{w}/automation/targets/{target_id}/inspect` | — | `200` `controls[]` berisi jenis dan nama kontrol, dan `marks[]` berisi tulisan yang terbaca dari layar. Tanpa isi kolom dan tanpa field rahasia. `controls` memerlukan izin `ui.read` dan `marks` memerlukan izin `screen.read`. Hanya untuk aplikasi yang diizinkan, dan hanya saat orang memintanya. Audit mencatat jumlahnya saja. |
 | `POST /v1/workspaces/{w}/automation/targets/{target_id}/plans` | `project_id, agent_id?, goal, request_key` | `201` tugas yang bahannya daftar dari aplikasi itu sekarang. Belum ada model yang dipanggil. Tanpa sesuatu yang bisa ditunjuk, jawabannya `INVALID_STATE`. |
+| `POST /v1/workspaces/{w}/automation/targets/{target_id}/control/preview` | `project_id, agent_id, goal, model, steps, minutes` | `200` tujuan, aplikasi, model, alamat, batas, aksi yang boleh dipakai, dan isi putaran pertama. Jendelanya dilihat satu kali. Tidak ada yang dikirim atau dijalankan. |
+| `POST /v1/workspaces/{w}/automation/control` | `preview_id, presence_proof_id` | `201` tugas dan run-nya dalam antrean. Pratinjau yang sama hanya menghasilkan satu sesi. Digest, epoch, koneksi, dan versi izinnya harus masih sama. |
+| `POST /v1/workspaces/{w}/automation/control/steps/{step_id}/answer` | `allow, presence_proof_id?` | `200`. Mengizinkan membutuhkan bukti `external_send` untuk langkah itu. Menolak tidak. |
+| `GET /v1/workspaces/{w}/automation/control/texts/{id}` | — | `200` isi satu putaran persis seperti yang dikirim, atau teks yang dibaca satu langkah. Kosong sesudah masa simpannya. |
+| `GET /v1/workspaces/{w}/automation/targets/{target_id}/vigils/places` | — | `200` jendela dan kolom yang bisa dipantau sekarang, menurut izin membacanya. Tanpa isinya. |
+| `POST /v1/workspaces/{w}/automation/targets/{target_id}/vigils/preview` | `place, until, minutes` | `200` aplikasi, tempat, syarat, dan lamanya. Tempatnya harus sedang terlihat dan tepat satu. Isinya belum dibaca. Syarat yang tidak jelas ditolak dengan `INVALID_INPUT`. |
+| `POST /v1/workspaces/{w}/automation/vigils` | `preview_id, presence_proof_id` | `201` pantauan berjalan. Buktinya `automation_run` untuk pantauan itu. Paling banyak tiga sekaligus, dan yang keempat ditolak dengan `INVALID_STATE`. |
+| `POST /v1/workspaces/{w}/automation/vigils/{id}/stop` | — | `200` pantauannya berakhir, juga selama otomasi dihentikan. |
+| `GET /v1/workspaces/{w}/connectors` | — | `200` connector, alat dengan pilihannya, dan masalah terakhirnya. Token tidak pernah ikut. |
+| `POST /v1/workspaces/{w}/connectors` | `name, address, sign_in, token?, client_id?, client_secret?, presence_proof_id` | `201` connector yang daftar alatnya belum dibaca. `sign_in` `token` atau `browser`. Alamatnya harus `https` dengan nama domain publik. Buktinya `grant_target` untuk connector itu. Paling banyak 20. |
+| `POST /v1/workspaces/{w}/connectors/{id}/sign-in` | — | `200` alamat halaman masuk yang ditunjuk servernya, untuk dibaca sebelum browser dibuka. Token ditulis ke vault sesudah jawabannya lolos pemeriksaan `state`, `iss`, dan PKCE. |
+| `POST /v1/workspaces/{w}/connectors/{id}/read` | — | `200` daftar alat dari servernya. Pada pembacaan pertama yang tidak terlarang `ask`. Sesudahnya yang baru atau berubah `off`. |
+| `PUT /v1/workspaces/{w}/connectors/{id}/tools` | `choices[]: {name, digest, choice}, presence_proof_id?` | `200`. `choice` `off`, `ask`, atau `runs`. Menyalakan membutuhkan bukti `grant_target`, mematikan tidak. `digest` harus masih sama dengan alat yang dilihat orangnya. |
+| `DELETE /v1/workspaces/{w}/connectors/{id}` | — | `200` tokennya dihapus dari vault, dan pekerjaan yang memakainya berhenti. |
+| `POST /v1/workspaces/{w}/connectors/missions/preview` | `project_id, agent_id, connector_ids[], goal, model, calls, minutes` | `200` tujuan, connector, alat yang boleh dipakai, model, alamat, batas, dan isi putaran pertama. Tidak ada yang dikirim. |
+| `POST /v1/workspaces/{w}/connectors/missions` | `preview_id, presence_proof_id` | `201` tugas dan run-nya dalam antrean. Buktinya `automation_run` untuk run itu. |
+| `POST /v1/workspaces/{w}/connectors/calls/{call_id}/answer` | `allow, presence_proof_id?` | `200`. Mengizinkan membutuhkan bukti `external_send` untuk panggilan itu. Menolak tidak. |
+| `GET /v1/workspaces/{w}/connectors/texts/{id}` | — | `200` isi satu putaran persis seperti yang dikirim, atau jawaban satu panggilan. Kosong sesudah masa simpannya. |
 | `POST /v1/workspaces/{w}/runs/{run_id}/workflow` | — | `201` workflow baru dari jawaban model, dengan versi `model_suggestion` yang belum aktif dan belum ditinjau. Diperiksa terhadap izin aplikasinya sekarang. Run yang sama selalu mengembalikan workflow yang sama. |
 | `PUT /v1/workspaces/{w}/automation/targets/{target_id}` | `expected_grant_version, enabled, allowed_actions[], reads_on_request, presence_proof_id?` | `200` grant lokal berversi. Mengaktifkan memerlukan bukti kehadiran. `reads_on_request` adalah **Langsung baca**, hanya berlaku bila ada aksi membaca, dan mati bersama izinnya. Aplikasi terlarang mengembalikan `TARGET_BLOCKED`. |
 | `GET /v1/workspaces/{w}/workflows` | `state, project_id`, cursor | `200` workflow dan versi aktif. |
 | `POST /v1/workspaces/{w}/workflows` | `project_id, title, request_key` | `201` workflow draf. |
-| `POST /v1/workspaces/{w}/workflows/{wf}/versions` | `expected_version, steps[]`. Langkah isi kolom boleh memakai pertanyaan sebagai ganti nilai. | `201` versi immutable dengan digest. |
+| `POST /v1/workspaces/{w}/workflows/{wf}/versions` | `expected_version, steps[], again, report`. Langkah isi kolom boleh memakai pertanyaan (`ask`) atau nilai yang dibaca sebelumnya (`fill`) sebagai ganti nilai. Langkah membaca boleh mengambil satu nilai (`take`), dan setiap langkah boleh punya syarat (`when`) dan waktu tunggu (`wait_s`). `again` mengulang satu bagian dengan jumlah tetap. Seluruhnya paling banyak 20 langkah sesudah pengulangan dihitung. | `201` versi immutable dengan digest. |
 | `POST /v1/workspaces/{w}/workflows/{wf}/activate` | `expected_version, version_id` | `200` versi ditandai sudah ditinjau pemanggil dan menjadi yang aktif, dalam satu transaksi. Layar menampilkan perbedaannya lebih dulu. Run dari versi lain berakhir. |
 | `PATCH /v1/workspaces/{w}/workflows/{wf}` | `expected_version, state` | `200` workflow dimatikan atau diarsipkan. Run yang belum selesai berakhir. |
-| `POST /v1/workspaces/{w}/workflows/{wf}/runs` | `values[], request_key` | `202` run `pending_approval` dari versi yang aktif, dengan nilai literal di dalam rencananya. Tidak pernah langsung antre. |
+| `POST /v1/workspaces/{w}/workflows/{wf}/runs` | `values[], request_key` | `202` run `pending_approval` dari versi yang aktif, dengan nilai literal di dalam rencananya. Tidak pernah langsung antre. Pada workflow bertahap, run pertama hanya memuat langkah yang nilainya sudah pasti. Tahap berikutnya menjadi run baru dengan nilai yang terbaca di dalamnya, dan menunggu persetujuannya sendiri. Bila nilainya tidak pasti, run pertama selesai dengan `follow_code` dan tidak ada yang diajukan. |
 | `POST /v1/workspaces/{w}/workflow-runs/{wr}/repeat` | `request_key` | `202` run baru dengan nilai yang sama. Ditolak bila versi aktifnya sudah berganti. Persetujuan lama tidak ikut. |
 | `GET /v1/workspaces/{w}/workflow-runs/{wr}` | — | `200` rencana, status, approval, dan bukti langkah yang diizinkan. |
 | `POST /v1/workspaces/{w}/workflow-runs/{wr}/cancel` | — | `202` pembatalan dan status efek yang belum pasti. |
@@ -212,18 +233,27 @@ Satu run berisi paling banyak 20 langkah dan bekerja paling lama 10 menit. Waktu
 | --- | --- | --- |
 | `app.launch` | `target_id` saja. Tanpa argumen, URL, atau file. | `ui_write` dan keputusan lokal. |
 | `window.focus` | `target_id, window_selector_id` | `ui_write` dan keputusan lokal. |
+| `app.open_file` | `target_id, file` berisi `path, bytes, sha256` | `external_send`. Membuka satu dokumen yang dipilih orangnya di dialog OS. Jenisnya dari daftar tertutup, paling besar 50 MB, dan ketiga isinya dihitung ulang sebelum dibuka. |
+| `app.open_url` | `target_id, address` | `external_send`. Hanya untuk browser. Alamatnya `https` dengan nama domain publik, tanpa nama pengguna, paling panjang 2.000 karakter, dan disimpan dalam satu bentuk tunggal. Selesai bila jendela browsernya menampilkan alamat itu atau pengalihannya di situs yang sama. |
 | `ui.read` | `target_id, control_selector_id, fields[]` | `read_only` pada elemen yang sudah dapat diakses. Field rahasia ditolak. |
 | `ui.set_text` | `target_id, control_selector_id` dan nilai literal | `ui_write`. Isi lama kolom diganti seluruhnya. |
 | `ui.invoke` | `target_id, control_selector_id` dan tanda selesai yang boleh kosong | `external_send`, kecuali label tombolnya termasuk daftar pendek yang dikenal tidak mengirim, seperti **Simpan**, **Batal**, **Tutup**, dan **Berikutnya**, dan jendela di sekitarnya tidak menyebut akibat lain. Label itu `ui_write`. |
+| `ui.select` | `target_id, control_selector_id, choice` | `ui_write`. Memilih tepat satu pilihan yang namanya sama dari sebuah daftar. |
+| `ui.menu` | `target_id, window?, path[]` dan tanda selesai yang boleh kosong | `external_send`, kecuali butirnya dikenal tidak mengirim, seperti **Simpan**. Jalurnya 2 sampai 4 nama, mulai dari bilah menu. Setiap nama dinilai. |
+| `ui.key` | `target_id, control_selector_id, stroke` | `stroke` hanya `tab`, `back_tab`, `enter`, atau `escape`. Enter `external_send` dan boleh punya tanda selesai. Yang lain `ui_write`. |
+| `ui.shortcut` | `target_id, window?, shortcut` dan tanda selesai yang boleh kosong | `ui_write`. Hanya dokumen baru, buka, simpan, cari, pilih semua, urungkan, dan ulangi. Dijalankan sebagai butir menu yang memakai pintasan itu, lalu dinilai dari nama butirnya. |
 | `screen.read` | `target_id, window?` | `read_only`. Semua tulisan di satu jendela. |
 | `screen.type` | `target_id, mark, place` dan nilai literal | `external_send`. Mengklik di, di kanan, atau di bawah sebuah tulisan, lalu mengetik. Isi lama tidak dihapus. |
 | `screen.press` | `target_id, mark` dan tulisan yang diharapkan baru muncul | `external_send`, apa pun tulisannya. |
+| `screen.drag` | `target_id, from, to` dan tulisan yang diharapkan baru muncul | `external_send`. Menarik dari satu tulisan ke tulisan lain di jendela yang sama. Tempat sampah dan tulisan yang terlarang ditolak. |
 | `screen.scroll` | `target_id, window?, pane, way, pages` | `ui_write`. Membaca sambil menggulir 2 sampai 10 layar di satu bagian jendela. |
 | `screen.tour` | `target_id, window?, names[], way, pages` | `external_send`. Membuka 1 sampai 10 percakapan yang namanya tertulis di sini, lalu membaca 1 sampai 5 layar dari masing-masing. |
 | `screen.reply` | `target_id, window?, name` dan isi balasan | `external_send`. Membuka satu percakapan dengan nama persis itu, menulis di kolom pesannya yang kosong, lalu menekan Enter satu kali. Hanya dibuat dari tombol **Kirim** di chat, dan tidak bisa ditulis di workflow. |
 | `task.run_model` | `task_id, model_profile_id, context[]` dan limits | Snapshot run model. Rute cloud termasuk `external_send` dan disetujui per run. Belum didukung, dan rencana yang memuatnya ditolak. |
 
 Pembayaran, transfer, penghapusan, login, dan pemberian izin tidak pernah ditekan, apa pun persetujuannya, dan diserahkan kepada pengguna. Yang dinilai adalah nama tombol, jenis kontrol, jendela, dan tulisan di sekitarnya. **OK** pada dialog penghapusan karena itu ditolak, sedangkan baris **Sales Order** di daftar menu boleh dibuka. Bila akibatnya tidak bisa dinilai, langkahnya ditahan dengan `impact_unknown`. Tombol tanpa tanda selesai selalu berakhir `needs_confirmation`, karena COSMUS tidak bisa membuktikan akibatnya.
+
+Di browser, `control_selector_id` wajib memuat `origin`: skema `https`, host, dan port situsnya, tanpa jalur. Yang boleh hanya `ui.read`, `screen.read`, `ui.set_text`, `ui.invoke`, `ui.select`, `ui.key`, dan `app.open_url` yang tidak memakai kontrol. Semuanya selain membaca berkelas `external_send`. Tanda selesainya harus berada di situs yang sama. Kontrol dengan `origin` tidak bisa dipakai di aplikasi yang bukan browser.
 
 Contoh permintaan persetujuan yang ditampilkan untuk langkah isi formulir pada aplikasi terdaftar.
 
@@ -256,7 +286,7 @@ Run yang tidak selesai menyimpan alasannya di `workflow_runs.error_code` dengan 
 | `session_changed`, `approval_required` | `APPROVAL_REQUIRED` |
 | `approval_expired` | `APPROVAL_EXPIRED` |
 | `presence_required` | `PRESENCE_REQUIRED` |
-| `plan_changed`, `step_changed`, `target_missing`, `target_ambiguous`, `target_changed`, `target_moved`, `target_covered`, `field_unproven`, `element_missing`, `element_ambiguous` | `TARGET_CHANGED` |
+| `plan_changed`, `step_changed`, `target_missing`, `target_ambiguous`, `target_changed`, `target_moved`, `target_covered`, `field_unproven`, `element_missing`, `element_ambiguous`, `person_active` | `TARGET_CHANGED` |
 | `target_disabled`, `permission_missing`, `screen_permission_missing` | `PERMISSION_REQUIRED` |
 | `target_blocked`, `secret_field`, `prohibited`, `prohibited_here`, `impact_unknown` | `TARGET_BLOCKED` |
 | `screen_unreadable` | `RUNTIME_UNAVAILABLE` |
@@ -266,6 +296,7 @@ Run yang tidak selesai menyimpan alasannya di `workflow_runs.error_code` dengan 
 | `field_occupied` | — Kolom pesannya sudah berisi tulisan. Tidak ada yang diketik. |
 | `text_altered` | — Tulisan di kolom pesan berbeda dari yang disetujui, jadi ditarik lagi dan tidak dikirim. |
 | `not_sent` | — Aplikasinya tidak menerima Enter. Tulisannya ditarik lagi. |
+| `person_active` | — Mouse atau papan ketiknya sedang dipakai orangnya. Tidak ada yang dikirim. |
 | `uncertain` | — Efeknya mungkin terjadi, dan orang harus memastikannya. |
 | `partial` | — Ketikannya berhenti di tengah, dan orang harus memeriksa isi kolomnya. |
 | `paused`, `restarted` | — COSMUS terkunci atau tertutup di sela langkah. Run bisa dilanjutkan. |
@@ -283,9 +314,29 @@ Semuanya perintah di dalam proses, seperti yang lain di dokumen ini.
 | Buat, ubah, arsipkan peran | Nama, deskripsi, dan instruksi kerja. Peran yang masih dipakai agen tidak bisa diarsipkan |
 | Riwayat | Filter tanggal, agen, jenis, dan status, dengan halaman. Isinya dari catatan run dan audit yang sebenarnya |
 | Ekspor riwayat | Berkas CSV berisi waktu, jenis, objek, dan hasil, tanpa prompt atau isi dokumen. Tercatat di audit |
+| Simpan hasil ke file | Satu hasil sebagai teks, atau satu tabelnya sebagai CSV. Untuk siapa pun yang boleh membacanya, seperti tombol **Salin**. Tercatat di audit sebagai `result.export` dengan ID run dan bentuknya saja |
+| Periksa berkas pembaruan | Perlu COSMUS yang terbuka kuncinya. Memeriksa tanda tangan, versi, perangkat, susunan data, isi, dan penanda tangan aplikasinya, lalu membukanya di folder data. Aplikasi yang terpasang belum berubah. Tercatat sebagai `update.checked` atau `update.refused` dengan kodenya |
+| Pasang pembaruan | Hanya yang baru saja diperiksa, dan satu kali. Ditolak selama ada tugas yang sedang dikerjakan. Menukar aplikasinya lalu membuka ulang COSMUS. Tercatat sebagai `update.installed` atau `update.failed` |
 | Monitoring | CPU dan RAM COSMUS serta perangkat, ruang disk, run aktif, antrean persetujuan, dan keadaan pekerja. Disampel tiap 2 detik saat Kantor terlihat dan 15 detik saat tidak, paling banyak 60 sampel di memori |
 
 `PART_HELD` berarti tindakannya ditahan di profil uji coba. Mencabut, memutuskan, dan menghentikan tidak pernah ditahan.
+
+## Kontrak agen coding
+
+`cosmus-mcp` adalah server MCP lewat stdio untuk satu sambungan. Versinya `2026-07-28`, dan yang memakai `initialize` sampai `2025-03-26`. Yang ditawarkan hanya `tools`. Perintahnya disalin orangnya dari Pengaturan, bagian Agen coding.
+
+| Alat | Isian | Jawaban |
+| --- | --- | --- |
+| `list_apps` | — | Nama aplikasi yang diizinkan dan yang boleh dilakukan di sana. Tidak membaca isinya |
+| `start_session` | `app`, `goal` paling banyak 2.000 karakter, `steps` 1–60, `minutes` 1–30 | Menunggu orangnya paling lama 45 detik untuk satu panggilan. Sesudah disetujui: aturan mainnya dan yang terlihat di jendelanya |
+| `take_steps` | Tepat satu dari `langkah` (paling banyak tiga, bernomor), `selesai` (laporannya), atau `belum_bisa` (sebabnya), sama dengan jawaban model di Kendali AI | Akhir tiap langkah dan yang terlihat sesudahnya |
+| `session_status` | — | Keadaan permintaan atau sesinya, atau layar terakhir yang diserahkan |
+| `session_events` | `after`, nomor langkah terakhir yang sudah diketahui | Langkah di sesi yang sedang berjalan sesudah nomor itu: nomor, aksi, keadaan, sebab, dan waktunya. Tanpa nama kontrol dan tanpa tulisan |
+| `stop_session` | — | Permintaannya ditarik atau sesinya diakhiri |
+
+- Yang ditolak COSMUS dijawab sebagai hasil alat dengan `isError`, dalam kalimat yang bisa dibaca agennya, bukan sebagai kode. Kesalahan bentuk pesan memakai kode JSON-RPC: `-32700`, `-32600`, `-32601`, `-32602`, dan `-32022` untuk versi yang tidak dikenal.
+- COSMUS yang tertutup, terkunci, atau menghentikan otomasi dijawab dengan sebabnya. Programnya tetap berjalan, dan panggilan berikutnya mencoba lagi.
+- Perintah di dalam aplikasinya `add_guest`, `remove_guest`, `preview_guest`, dan `decline_guest`. Semuanya untuk owner dan admin, dan hanya di desktop. Sesinya dimulai lewat `start_control` dengan bukti kehadiran seperti Kendali AI lain.
 
 ## Kontrak Telegram
 
@@ -320,7 +371,7 @@ Perintah berikut hanya dilayani untuk chat yang mengelola tim. Kode tugas adalah
 | Input Bot | Penerjemahan |
 | --- | --- |
 | `/agents` | Semua agen, perannya, tugas yang sedang dikerjakan, dan jumlah yang menunggu. |
-| `/task <agen> <tugas>` atau `@agen tugas` | Buat tugas di proyek **Dari Telegram** dan kerjakan di perangkat ini. Tanpa model lokal, pengirimannya ke cloud ditanyakan. Bila tugasnya menyebut aplikasi sebagai sumbernya, tugasnya menunggu sampai aplikasinya dibaca. Dengan **Langsung baca** semuanya berjalan tanpa pertanyaan. Tanpa itu, pembacaannya ditanyakan. Perencana menerima tugasnya, pelaksana mengerjakan, dan pemeriksa memeriksa sebelum hasilnya dikirim. Permintaan membalas percakapan berakhir dengan balasan bertombol **Kirim**. Izin yang belum ada disebut satu kali, dan tugasnya berlanjut sendiri sesudahnya, paling lama 24 jam. |
+| `/task <agen> <tugas>` atau `@agen tugas` | Buat tugas di proyek **Dari Telegram** dan kerjakan di perangkat ini. Tanpa model lokal, pengirimannya ke cloud ditanyakan. Bila tugasnya menyebut aplikasi sebagai sumbernya, tugasnya menunggu sampai aplikasinya dibaca. Dengan **Langsung baca** semuanya berjalan tanpa pertanyaan. Tanpa itu, pembacaannya ditanyakan. Perencana menerima tugasnya, pelaksana mengerjakan, dan pemeriksa memeriksa sebelum hasilnya dikirim. Permintaan membalas percakapan berakhir dengan balasan bertombol **Kirim**. Percakapan yang tidak ketemu ditanyakan satu kali, dan jawabannya melanjutkan tugas yang sama. Izin yang belum ada disebut satu kali, dan tugasnya berlanjut sendiri sesudahnya, paling lama 24 jam. |
 | `/tasks` | Tugas yang belum selesai, dengan agen dan kodenya. |
 | `/result <kode>` | Kirim lagi hasil terakhirnya. |
 | `/revise <kode> <catatan>` | Minta revisi dan langsung kerjakan lagi. Bila bahannya belum ada, aplikasinya dibaca dulu. |
@@ -369,6 +420,7 @@ Event durabel membawa `sequence, workspace_id, type, occurred_at_ms, payload`. R
 | `SUGGESTION_INVALID` | 422 | Jelaskan bagian usulan model yang tidak bisa dipakai. Tidak ada workflow yang dibuat. |
 | `TARGET_BLOCKED` | 403 | Jelaskan bahwa aplikasi itu tidak dapat diotomasi. |
 | `EGRESS_CHANGED` | 409 | Tampilkan ulang pratinjau dan minta persetujuan baru. |
+| `COST_UNKNOWN`, `COST_DAILY_LIMIT`, `COST_MONTHLY_LIMIT` | 409 | Buka harga koneksinya atau batas biayanya di Pengaturan. Jangan mengirim sebagian. |
 | `NOT_FOUND` | 404 | Objek tidak tersedia pada scope permintaan. |
 | `BACKUP_REFUSED` | 422 | Passphrase salah atau file rusak. Keduanya tidak dibedakan. |
 | `INVALID_INPUT`, `UNSUPPORTED_CAPABILITY` | 422 | Tandai field atau kemampuan yang perlu diperbaiki. |
@@ -381,6 +433,10 @@ Event durabel membawa `sequence, workspace_id, type, occurred_at_ms, payload`. R
 | `PROVIDER_ERROR`, `RUNTIME_UNAVAILABLE` | 502, 503 | Tampilkan kegagalan adapter dan status pemakaian yang diketahui. |
 | `MODEL_INCOMPATIBLE`, `INSUFFICIENT_DISK`, `MEMORY_LIMIT` | 422 | Tampilkan alasan perangkat dan tindakan yang tersedia. |
 | `MODEL_TRANSFER_EXISTS` | 409 | Model itu sedang dipasang atau dijeda. Arahkan ke daftar **Pemasangan**. |
+| `UPDATE_NOT_A_PACKAGE`, `UPDATE_FORGED`, `UPDATE_DAMAGED`, `UPDATE_OTHER_MAKER` | 422 | Berkasnya bukan pembaruan COSMUS, bukan dari penerbitnya, atau tidak utuh. Minta berkas yang baru dari penerbit. Tidak ada yang berubah. |
+| `UPDATE_OTHER_APP`, `UPDATE_OTHER_MACHINE`, `UPDATE_OLD_SYSTEM`, `UPDATE_NOT_NEWER`, `UPDATE_OLDER_DATA` | 409 | Pembaruannya asli, tetapi bukan untuk COSMUS, perangkat, atau data ini. Sebutkan sebabnya. |
+| `UPDATE_BUSY`, `UPDATE_NOT_REPLACEABLE`, `UPDATE_OTHER_DISK`, `UPDATE_DISK_FULL`, `UPDATE_IO` | 409 | Aplikasinya belum bisa diganti. Sebutkan yang perlu dilakukan, seperti menunggu tugasnya selesai atau memindahkan COSMUS ke folder Aplikasi. |
+| `VOICE_UNAVAILABLE` | 409 | Mikrofonnya belum diizinkan, paket bahasanya belum ada, atau perangkatnya tidak mendukung. Arahkan ke bagian **Suara** di Pengaturan. |
 
 Saat jadwal yang tidak menghasilkan pekerjaan menyimpan alasannya di `schedule_fires.code`. Selain kode di atas, alasannya adalah `late` (terlambat melewati batasnya), `still_waiting` (usulan sebelumnya belum diputuskan), `stopped` (orang menghentikan otomasi), `no_local_model` (tugasnya hanya disiapkan), atau `timing_unreadable` (zona waktunya tidak dikenal lagi).
 
@@ -397,6 +453,8 @@ Run yang gagal menyimpan salah satu kode ini di `task_runs.error_code`. Tugasnya
 | `NETWORK_DISABLED`, `PROVIDER_ADDRESS_REFUSED` | Paksa offline aktif, cloud dimatikan, atau nama provider mengarah ke alamat yang bukan internet publik. Tidak ada yang dikirim. |
 | `PROVIDER_UNREACHABLE` | Koneksi tidak terbentuk, jadi tidak ada yang dikirim. Pemakaiannya tetap `unknown`, karena panggilannya sudah dicatat. |
 | `APPROVAL_REQUIRED`, `APPROVAL_EXPIRED`, `EGRESS_CHANGED` | Persetujuannya dicabut, lewat 30 menit, atau isinya berubah. Tidak ada yang dikirim. |
+| `COST_UNKNOWN` | Koneksinya belum punya harga, jadi biayanya tidak bisa diperkirakan. Tidak ada yang dikirim. |
+| `COST_DAILY_LIMIT`, `COST_MONTHLY_LIMIT` | Biaya terbesar permintaan ini melewati sisa batas hari ini atau bulan ini. Tidak ada yang dikirim. Diperiksa saat pratinjau, saat disetujui, dan sekali lagi tepat sebelum dikirim. |
 | `ONLINE_VERIFICATION_REQUIRED` | Sesinya tidak segar lagi tepat sebelum pengiriman. Tidak ada yang dikirim. |
 | `CREDENTIAL_MISSING`, `CREDENTIAL_REJECTED`, `PROVIDER_FORBIDDEN` | Kuncinya tidak ada di vault, ditolak provider, atau tidak berhak atas model atau region itu. |
 | `PROVIDER_QUOTA`, `RATE_LIMITED`, `PROVIDER_BUSY` | Saldo habis, terlalu banyak permintaan, atau provider sedang gangguan. `retry_at_ms` pada run menyimpan waktu tunggu bila provider menyebutnya. |
@@ -406,8 +464,26 @@ Run yang gagal menyimpan salah satu kode ini di `task_runs.error_code`. Tugasnya
 | `FORBIDDEN`, `VERSION_CONFLICT` | Sebelum run dimulai, pemintanya kehilangan hak atau profil modelnya berubah. |
 | `INTERRUPTED` | Aplikasi tertutup di tengah run. Tidak ada yang dikirim ulang. |
 | `WORKER_CRASHED` | Pekerja latarnya gagal karena kesalahan program. Pekerja lain tetap berjalan. |
+| `CONTROL_LIMIT` | Sesi Kendali AI mencapai batas langkah, waktu, atau putarannya. Yang sudah dikerjakan disimpan sebagai `partial`. |
+| `CONTROL_REFUSED` | Dua langkah ditolak aturan COSMUS atau tidak diizinkan orangnya. |
+| `CONTROL_STALLED` | Model mencoba langkah yang sama untuk ketiga kalinya di layar yang sama. |
+| `CONTROL_UNREADABLE` | Dua jawaban model berturut-turut tidak bisa dipakai. |
+| `CONTROL_PERSON_ACTIVE` | Orangnya memakai mouse atau papan ketik selagi COSMUS menekan atau mengetik. |
+| `CONTROL_UNANSWERED` | Satu langkah yang ditanyakan tidak dijawab dalam lima menit, jadi tidak dilakukan. |
+| `CONTROL_AGENT_GONE` | Agen codingnya tertutup, terlalu lama diam, atau sambungannya dicabut. Yang sudah dikerjakan disimpan sebagai `partial`. |
+| `CONNECTOR_CHANGED` | Connector, alat, atau pekerjaannya berubah sesudah disetujui. Panggilannya tidak dikirim. |
+| `CONNECTOR_LIMIT` | Pekerjaan dengan connector mencapai batas panggilan, waktu, pertanyaan, atau putarannya. Yang sudah dikerjakan disimpan sebagai `partial`. |
+| `CONNECTOR_DENIED` | Dua panggilan ditolak aturan COSMUS atau tidak diizinkan orangnya. |
+| `CONNECTOR_STALLED` | Model meminta panggilan yang sama persis untuk ketiga kalinya. |
+| `CONNECTOR_UNREADABLE` | Dua jawaban model berturut-turut tidak bisa dipakai. |
+| `CONNECTOR_UNANSWERED` | Satu panggilan yang ditanyakan tidak dijawab dalam lima menit, jadi tidak dikirim. |
+| `CONNECTOR_SIGN_IN`, `CONNECTOR_CLIENT_NEEDED` | Servernya tidak menerima tokennya, atau membutuhkan ID klien yang dibuat orangnya di layanan itu. |
+| `CONNECTOR_UNAVAILABLE`, `CONNECTOR_REFUSED`, `CONNECTOR_UNSUPPORTED` | Servernya tidak bisa dihubungi, menolak permintaannya, atau memakai cara yang belum didukung. |
+| `CONNECTOR_ADDRESS_REFUSED` | Alamat server, halaman masuk, atau penerbit tokennya tidak berada di internet publik. Tidak ada yang dikirim ke sana. |
 | `STORAGE_UNAVAILABLE` | Catatan panggilan tidak bisa ditulis, jadi model tidak dipanggil. |
 | `UNSUPPORTED_CAPABILITY` | Rute run belum didukung. |
+
+Panggilan connector menyimpan sebab akhirnya di `connector_calls.code`: salah satu kode `CONNECTOR_` di atas, `RATE_LIMITED`, `CONNECTOR_TOOL_FAILED` (alatnya berjalan tetapi melaporkan kegagalan), `ended` (pekerjaannya berhenti sebelum jawabannya diterima), atau alasan dari gerbangnya, seperti `tool_off` dan `answer_expired`.
 
 Pemindahan model yang gagal menyimpan kodenya di `model_transfers.error_code`, dan uji load di `model_load_checks.error_code`. Uji load memakai kode run di atas, ditambah `MODEL_INCOMPATIBLE` bila runtime menolak modelnya.
 

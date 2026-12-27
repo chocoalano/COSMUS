@@ -1,10 +1,10 @@
 //! Halaman Tugas: proyek, daftar tugas, isian, hasil, dan riwayatnya.
 
 use cosmus_app_core::{
-    Agent, AppError, AppSight, Board, EgressRefusal, Lack, OpenedWorkspace, Part, Run, SIMULATION,
-    StoreError, Task, UsedSource, Verdict, app_to_read, local_zone, proposed_orders,
+    Agent, AppError, AppSight, Board, EgressRefusal, Lack, OpenedWorkspace, Part, ResultForm, Run,
+    SIMULATION, StoreError, Task, UsedSource, Verdict, app_to_read, local_zone, proposed_orders,
     rules::{Ability, Decision, ExecutionKind, Priority, Route, RunStatus, TaskStatus, Template},
-    shown, spelled, stuck, talk_app, today, verdict, wants_reading,
+    shown, spelled, stuck, tables, talk_app, today, verdict, wants_reading,
 };
 use gpui::{AnyElement, Context, Div, Role, Stateful, div, prelude::*, px};
 
@@ -14,6 +14,7 @@ use crate::{
     removal::Target,
     schedules::is_schedulable,
     shell::{Page, Shell},
+    start::{Next, next, no_price},
     text::{self, Notice, Tone},
     theme,
     widgets::{
@@ -262,6 +263,10 @@ impl Shell {
                 "Tulis satu hal per baris. Baris \"cari: teks\" dicocokkan dengan bahan tugas, dan baris lain \
                  diperiksa orang. Tidak memakai model."
             }
+            ExecutionKind::Model if opened.board.recalls => {
+                "Instruksi ini dikirim ke model bersama cuplikan yang Anda pilih, atau pengetahuan yang membahas hal \
+                 yang sama."
+            }
             ExecutionKind::Model => "Instruksi ini dikirim ke model bersama cuplikan yang Anda pilih.",
         };
         panel()
@@ -277,6 +282,8 @@ impl Shell {
                     .flex_col()
                     .gap_2()
                     .child(desk.instructions.clone())
+                    .children(self.talk_button("bicara-instruksi", &desk.instructions, cx))
+                    .children(self.phrase_button("frasa-instruksi", &desk.instructions, cx))
                     .child(muted("instruksi-bantuan", help)),
             )
             .children(self.source_choice(form, cx))
@@ -445,7 +452,7 @@ impl Shell {
                     .items_center()
                     .gap_3()
                     .child(heading("tugas-judul", task.title.clone()).flex_1())
-                    .child(chip("tugas-status", &text::standing_of(task))),
+                    .child(chip("tugas-status", &status_of(task))),
             )
             .children(terms.map(|terms| chip("tugas-syarat", &terms)))
             .when(task.starts_itself, |detail| detail.child(muted("tugas-mulai", format!("{STARTS_ITSELF}."))))
@@ -516,7 +523,7 @@ impl Shell {
             .when(task.status.is_editable() || last.is_some_and(|run| !run.sources.is_empty()), |detail| {
                 detail.child(self.excerpt_list(task, cx))
             })
-            .child(self.task_actions(desk, opened, task, last, open.is_empty(), cx))
+            .child(self.task_actions(desk, opened, task, last, cx))
             .children(self.removal_of(&task.id, cx))
     }
 
@@ -668,9 +675,10 @@ impl Shell {
     fn model_hint(&self, board: &Board, task: &Task) -> Option<Notice> {
         let has_cloud = board.models.iter().any(|model| model.cloud.is_some());
         match (self.chosen_cloud(), self.chosen_local()) {
-            (Some(_), _) if !board.is_cloud_allowed => {
-                let refused = AppError::Store(StoreError::Egress(EgressRefusal::CloudOff));
-                Some(Notice::new(Tone::Attention, text::app_error(&refused).text))
+            (Some(_), _) if !board.is_cloud_allowed => Some(cloud_off()),
+            (None, None) if has_cloud && !board.is_cloud_allowed => Some(cloud_off()),
+            _ if let Next::Price(model) = next(task.template.kind(), self.chosen_cloud(), board) => {
+                Some(Notice::new(Tone::Attention, no_price(model)))
             }
             (None, None) if has_cloud => {
                 Some(Notice::new(Tone::Info, "Pilih model yang mengerjakan tugas ini."))
@@ -701,11 +709,12 @@ impl Shell {
                 format!("{} · bukan model sungguhan", model.title)
             }
             (None, Some(model)) => format!("{} · di perangkat ini", model.title),
+            (None, None) if board.models.iter().any(|model| model.cloud.is_some()) => "Belum dipilih".into(),
             (None, None) => "Belum ada model".into(),
         }
     }
 
-    fn model_choice(&self, board: &Board, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn model_choice(&self, board: &Board, cx: &mut Context<Self>) -> Div {
         let chosen = self.chosen_cloud().map(|model| &model.id);
         let chosen_local = self.chosen_local().map(|model| &model.model_ref);
         let local = board.local.iter().enumerate().map(|(index, model)| {
@@ -721,12 +730,16 @@ impl Shell {
         let clouds = board.models.iter().filter(|model| model.cloud.is_some()).enumerate();
         let clouds = clouds.map(|(index, model)| {
             let choice = Choice::Cloud(model.id.clone());
-            radio(
+            let option = radio(
                 format!("model-cloud-{index}"),
                 text::connection(model),
                 chosen == Some(&model.id),
                 cx.listener(move |shell, _, _, cx| shell.choose_model(choice.clone(), cx)),
-            )
+            );
+            match &self.desk {
+                Some(desk) if index == 0 => option.focused_by(&desk.first_model),
+                _ => option,
+            }
         });
         let clouds: Vec<_> = clouds.collect();
         labelled("model-label", "Pilih model", group("model", "Pilih model").children(local).children(clouds))
@@ -738,32 +751,17 @@ impl Shell {
         opened: &OpenedWorkspace,
         task: &Task,
         last: Option<&Run>,
-        is_unblocked: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let is_ready = self.busy.is_none();
-        let is_rules = task.template.kind() == ExecutionKind::Rules;
-        let has_runner = is_rules || !opened.board.local.is_empty();
-        let is_cloud = !is_rules && self.chosen_cloud().is_some();
         // Selama bahannya belum ada, membacanya yang didahulukan.
         let is_lacking = self.lack(&opened.board).is_some_and(|lack| lack.target_id.is_some());
         let look = if is_lacking { Look::Secondary } else { Look::Primary };
         let actions = div().flex().flex_wrap().gap_3();
         let actions = match task.status {
-            _ if is_startable(task) && is_cloud => actions.child(button(
-                "tinjau-kirim",
-                "Tinjau pengiriman",
-                look,
-                is_ready && is_unblocked && opened.board.is_cloud_allowed,
-                cx.listener(|shell, _, window, cx| shell.preview_sending(window, cx)),
-            )),
-            TaskStatus::Ready | TaskStatus::RevisionRequested => actions.child(button(
-                "jalankan",
-                if last.is_some() { "Jalankan lagi" } else { "Jalankan" },
-                look,
-                is_ready && is_unblocked && has_runner,
-                cx.listener(|shell, _, window, cx| shell.start_task(window, cx)),
-            )),
+            _ if is_startable(task) => {
+                actions.children(self.start_buttons(task, &opened.board, last.is_some(), look, cx))
+            }
             TaskStatus::Queued | TaskStatus::Running => {
                 let id = last.map(|run| run.id.clone()).unwrap_or_default();
                 actions.child(button(
@@ -879,6 +877,25 @@ impl Shell {
             && self.may(Ability::ChangeWork);
         let (going, settled) = (run.id.clone(), run.id.clone());
         let copied = run.result.clone().or_else(|| run.partial.clone()).unwrap_or_default();
+        let save = |id_text: String, label: String, form, cx: &mut Context<Self>| {
+            let (title, run_id) = (task.title.clone(), run.id.clone());
+            let save = cx.listener(move |shell, _, window, cx| {
+                shell.save_result(&title, run_id.clone(), form, window, cx);
+            });
+            button(id_text, label, Look::Plain, self.busy.is_none(), save)
+        };
+        // Lebih dari ini tombolnya menutupi hasilnya. Seluruh hasilnya tetap bisa disimpan.
+        const TABLES: usize = 6;
+        let count = run.result.as_deref().map_or(0, |text| tables(text).len()).min(TABLES);
+        let saves = (0..count).map(|at| {
+            let label = if count == 1 {
+                "Simpan tabel (CSV)".into()
+            } else {
+                format!("Simpan tabel {} (CSV)", at + 1)
+            };
+            save(format!("simpan-tabel-{at}"), label, ResultForm::Table(at), cx)
+        });
+        let saves: Vec<_> = saves.collect();
         let id = run.id.clone();
         let review = |id_text: &'static str, label, look, decision, cx: &mut Context<Self>| {
             let id = id.clone();
@@ -920,6 +937,26 @@ impl Shell {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()));
                             }),
                         ))
+                    })
+                    .when(run.result.is_some() && self.can_read_aloud(), |row| {
+                        let run_id = run.id.clone();
+                        row.child(button(
+                            "bacakan-hasil",
+                            "Bacakan",
+                            Look::Plain,
+                            true,
+                            cx.listener(move |shell, _, window, cx| {
+                                shell.read_aloud(run_id.clone(), window, cx);
+                            }),
+                        ))
+                    })
+                    .when(run.result.is_some(), |row| {
+                        row.child(save(
+                            "simpan-hasil".into(),
+                            "Simpan ke file".into(),
+                            ResultForm::Text,
+                            cx,
+                        ))
                     }),
             )
             .when(run.partial.is_some(), |result| {
@@ -939,6 +976,9 @@ impl Shell {
                     .rounded(px(theme::RADIUS_INSET))
                     .bg(theme::now().muted),
                 None => muted("tanpa-hasil", "Pengerjaan ini tidak menghasilkan apa pun."),
+            })
+            .when(!saves.is_empty(), |result| {
+                result.child(div().flex().flex_wrap().gap_3().children(saves))
             })
             .when(!run.sources.is_empty(), |result| {
                 let rows = run.sources.iter().enumerate().map(|(index, source)| source_row(index, source));
@@ -979,6 +1019,8 @@ impl Shell {
                         )
                     })
                     .child(desk.note.clone())
+                    .children(self.talk_button("bicara-catatan", &desk.note, cx))
+                    .children(self.phrase_button("frasa-catatan", &desk.note, cx))
                     .child(
                         div()
                             .flex()
@@ -1271,6 +1313,11 @@ fn terms_of(task: &Task, today: &str) -> Option<Notice> {
     }
     let tone = if due.is_some_and(is_late) { Tone::Attention } else { Tone::Info };
     (!said.is_empty()).then(|| Notice::new(tone, said.join(" · ")))
+}
+
+fn cloud_off() -> Notice {
+    let refused = AppError::Store(StoreError::Egress(EgressRefusal::CloudOff));
+    Notice::new(Tone::Attention, text::app_error(&refused).text)
 }
 
 const fn is_startable(task: &Task) -> bool {

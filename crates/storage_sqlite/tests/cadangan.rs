@@ -392,7 +392,8 @@ fn nothing_that_was_allowed_is_still_allowed_after_a_restore() {
          INSERT INTO presence_proofs VALUES ('pr','{own}','s','os_local_auth','grant_target','tg',1000000,1300000);
          UPDATE automation_targets SET reads_on_request = 1, grant_proof_id = 'pr', grant_version = 2;
          INSERT INTO chat_orders VALUES ('{queued}','tp','pm',1000002,NULL);
-         INSERT INTO chat_buttons VALUES ('{d2}','tp','tx','show_result','rc','{d1}',1000003,1300000,NULL);",
+         INSERT INTO chat_buttons VALUES ('{d2}','tp','tx','show_result','rc','{d1}',1000003,1300000,NULL);
+         INSERT INTO recording_settings VALUES (1, 1, 1);",
         project = studio.project,
         agent = studio.agents[0],
         d1 = d("1"),
@@ -404,12 +405,23 @@ fn nothing_that_was_allowed_is_still_allowed_after_a_restore() {
     conn.execute_batch(&sql).unwrap();
     // Syarat sebuah tekanan diuji di skema.rs. Di sini cukup barisnya ada, lalu syaratnya dipasang lagi.
     let mut guards = Vec::new();
-    for name in ["chat_replies_come_from_a_press", "chat_replies_answer_an_order"] {
+    for name in [
+        "chat_replies_come_from_a_press",
+        "chat_replies_answer_an_order",
+        "control_sessions_need_presence",
+        "recording_frames_in_session",
+    ] {
         let query = "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?1";
         guards.push(conn.query_row(query, [name], |row| row.get::<_, String>(0)).unwrap());
         conn.execute_batch(&format!("DROP TRIGGER {name}")).unwrap();
     }
     conn.execute_batch("INSERT INTO chat_replies VALUES ('wr','rc','tp','pm',1000003)").unwrap();
+    let film = format!(
+        "INSERT INTO control_sessions VALUES ('rc','tg','{{}}','{}','pp',3,1000100,0,NULL);
+         INSERT INTO recording_frames VALUES ('33333333-3333-7333-8333-333333333333','rc',1,100,1000300);",
+        d("5")
+    );
+    conn.execute_batch(&film).unwrap();
     for guard in guards {
         conn.execute_batch(&guard).unwrap();
     }
@@ -431,6 +443,8 @@ fn nothing_that_was_allowed_is_still_allowed_after_a_restore() {
         "telegram_connections WHERE state = 'active'",
         "telegram_pairings WHERE state = 'active' OR grant_read_approval = 1",
         "telegram_callback_grants",
+        "recording_settings WHERE is_on = 1",
+        "recording_frames",
         "chat_managers",
         "chat_buttons",
         "chat_replies",

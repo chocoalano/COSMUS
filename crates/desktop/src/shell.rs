@@ -9,8 +9,9 @@ use std::{
 #[cfg(not(feature = "pilot"))]
 use cosmus_app_core::Revocation;
 use cosmus_app_core::{
-    AppError, AppService, Ask, CloudPreview, DeviceSettings, LOGIN_TIME, LoginAttempt, NewModel, OfficeView,
-    Part, Theme, View, managing_team, new_id, whole_workspace,
+    AppError, AppService, Ask, CloudPreview, ControlPreview, DeviceSettings, LOGIN_TIME, LoginAttempt,
+    MissionPreview, NewModel, NewPrice, NewService, OfficeView, Part, Theme, ToolChoice, View, VigilPreview,
+    connector_act, cost::CostLimits, cost_limits_act, managing_team, new_id, whole_workspace,
 };
 use cosmus_presence::{Act, PresenceError, Purpose, Reason};
 use gpui::{
@@ -25,16 +26,23 @@ use tokio::{
 
 use crate::{
     attention::Herald,
+    check_up::CheckUp,
     connections, consent,
+    control::{self, StepAsk},
+    costs,
     desk::Desk,
     feed::{Feed, Reading, Snapshot, System, Unlock},
+    float::Float,
     flows::{self, NewGrant},
     intro::Intro,
-    office::{Asked, OfficePanel},
+    missions::{self, CallAsk},
+    office::{Asked, Calls, OfficePanel},
     recovery::{self, Replacing, Trouble},
-    removal, safekeeping, sending, telegram,
+    removal, safekeeping, sending, services, telegram,
     text::{self, Notice, Tone},
     text_field::{Kind, Submitted, TextField},
+    vigils,
+    voice::VoiceDesk,
     widgets::Scroll,
 };
 
@@ -88,6 +96,8 @@ pub enum Screen {
     Onboarding,
     Locked,
     Workspace,
+    /// Semua yang menunggu keputusan pengguna ini.
+    Queue,
     Crew,
     Tasks,
     Workflows,
@@ -118,6 +128,8 @@ impl Screen {
 pub(crate) enum Page {
     /// Kantor dari ruang kerja yang terbuka, atau daftar ruang kerja.
     Office,
+    /// Dibuka dari header dan dari Kantor, tanpa tombol sendiri di rail.
+    Queue,
     /// Delapan halaman ini hanya ada selama ruang kerja terbuka.
     Crew,
     Tasks,
@@ -163,8 +175,24 @@ pub(crate) enum Goal {
     DeleteWorkspace(String, String),
     AllowCloud,
     Connect(NewModel),
+    Price(NewPrice),
+    CostLimits(CostLimits),
     Send(Arc<CloudPreview>),
     Approve(Arc<Ask>),
+    /// Satu sesi Kendali AI.
+    Control(Arc<ControlPreview>),
+    /// Satu langkah yang ditanyakan sesi itu.
+    AllowStep(Arc<StepAsk>),
+    /// Satu pantauan layar.
+    Vigil(Arc<VigilPreview>),
+    /// Connector baru.
+    Service(NewService),
+    /// ID connector dan alat yang boleh jalan sendiri.
+    Tools(String, Vec<ToolChoice>),
+    /// Satu pekerjaan dengan connector.
+    Mission(Arc<MissionPreview>),
+    /// Satu panggilan yang ditanyakan pekerjaan itu.
+    AllowCall(Arc<CallAsk>),
     Grant(NewGrant),
     Release,
     /// ID koneksi bot.
@@ -179,6 +207,8 @@ pub(crate) struct Waiting {
     pub headline: &'static str,
     pub since: Instant,
     url: String,
+    /// Yang ditunggu login akun COSMUS, bukan masuk ke layanan lain.
+    pub is_account: bool,
     /// Melepasnya menghentikan percobaan dan menutup listener.
     _attempt: AbortOnDrop,
     _tasks: [Task<()>; 2],
@@ -192,7 +222,7 @@ struct Creation {
     key: String,
 }
 
-struct AbortOnDrop(AbortHandle);
+pub(crate) struct AbortOnDrop(pub(crate) AbortHandle);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -256,6 +286,10 @@ pub struct Shell {
     last_input: Option<Instant>,
     probe: Option<Task<()>>,
     pub(crate) herald: Herald,
+    /// Panel di atas aplikasi lain, selama ada yang berjalan di sana.
+    pub(crate) float: Option<Float>,
+    pub(crate) voice: VoiceDesk,
+    pub(crate) check_up: CheckUp,
     _heart: AbortOnDrop,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -412,6 +446,9 @@ impl Shell {
             last_input: None,
             probe: None,
             herald: Herald::default(),
+            float: None,
+            voice: VoiceDesk::default(),
+            check_up: CheckUp::default(),
             _heart: heart,
             _tasks: vec![showing, aging],
             _subscriptions: subscriptions,
@@ -426,6 +463,7 @@ impl Shell {
         shell.sync_desk(window, cx);
         shell.sync_load();
         shell.probe_if_signed_out(cx);
+        shell.ask_voice(cx);
         shell
     }
 
@@ -464,6 +502,7 @@ impl Shell {
                 Page::Legal => Screen::Legal,
                 _ if snapshot.opened.is_none() => Screen::Home,
                 Page::Office => Screen::Workspace,
+                Page::Queue => Screen::Queue,
                 Page::Crew => Screen::Crew,
                 Page::History => Screen::History,
                 Page::Tasks => Screen::Tasks,
@@ -508,11 +547,20 @@ impl Shell {
         self.fit_to_os(window, cx);
         self.enter(before, is_other_session, window, cx);
         self.drop_stale_consent(window, cx);
+        self.drop_stale_control(window, cx);
+        self.drop_stale_vigil(window, cx);
+        self.drop_stale_mission(window, cx);
         self.sync_notices(window, cx);
+        self.sync_float(window, cx);
+        self.sync_voice(window, cx);
         cx.notify();
     }
 
     fn sync_notices_on_return(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Mikrofon hanya menyala selama jendelanya di depan.
+        if !window.is_window_active() {
+            self.drop_talk(cx);
+        }
         self.sync_notices(window, cx);
     }
 
@@ -576,14 +624,16 @@ impl Shell {
                         }
                     }
                     Asked::Task { project_id, task_id } => shell.open_task(project_id, task_id, window, cx),
+                    Asked::Start { task_id } => shell.start_from_office(&task_id, window, cx),
                     Asked::NewTask { agent_id } => shell.give_task(agent_id, window, cx),
                     Asked::Agent { agent_id } => shell.open_agent(agent_id, window, cx),
                 });
             self.office = Some(OpenOffice { workspace_id: opened.id.clone(), panel, _asked: asked });
         }
         if let Some(office) = &self.office {
-            let (reduces, waiting) = (snapshot.reduces_motion, self.agents_waiting(opened));
-            office.panel.update(cx, |panel, cx| panel.sync(opened, reduces, is_shown, waiting, cx));
+            let reduces = snapshot.reduces_motion;
+            let calls = Calls { waiting: self.agents_waiting(opened), ready: self.agents_ready(opened) };
+            office.panel.update(cx, |panel, cx| panel.sync(opened, reduces, is_shown, calls, cx));
         }
     }
 
@@ -671,6 +721,8 @@ impl Shell {
         self.has_workspace_menu = false;
         self.notice = None;
         self.scroll.to_top();
+        // Yang tampil selalu baru diperiksa, dan yang sedang berjalan dibuang.
+        self.check_up = CheckUp::default();
         if is_other_session || now.is_outside() {
             self.title.update(cx, |field, cx| field.clear(window, cx));
             self.creation = None;
@@ -685,10 +737,16 @@ impl Shell {
             desk.inbox.leave();
             desk.bot.leave();
             desk.crew.leave();
+            desk.services.leave();
+            desk.guests.leave();
+            desk.phrases.leave();
         }
         #[cfg(feature = "pilot")]
         self.pilot.leave(window, cx);
-        let keys = self.desk.iter().flat_map(|desk| [&desk.link.key, &desk.bot.token]);
+        let keys = self.desk.iter().flat_map(|desk| {
+            let [token, client_secret] = desk.services.secrets();
+            [&desk.link.key, &desk.bot.token, token, client_secret]
+        });
         for secret in
             [&self.pin, &self.phrase, &self.phrase_again, &self.restore_phrase].into_iter().chain(keys)
         {
@@ -890,6 +948,13 @@ impl Shell {
             Goal::Connect(new) => {
                 (Begin::Again(new.act()), "Buktikan diri Anda lagi di browser untuk menghubungkan model ini.")
             }
+            Goal::Price(new) => {
+                (Begin::Again(new.act()), "Buktikan diri Anda lagi di browser untuk menyimpan harga ini.")
+            }
+            Goal::CostLimits(limits) => (
+                Begin::Again(cost_limits_act(*limits)),
+                "Buktikan diri Anda lagi di browser untuk menyimpan batas biaya ini.",
+            ),
             Goal::Send(preview) => (
                 Begin::Again(preview.act()),
                 "Buktikan diri Anda lagi di browser untuk mengirim isi yang baru saja Anda baca.",
@@ -897,6 +962,34 @@ impl Shell {
             Goal::Approve(ask) => (
                 Begin::Again(consent::act(ask)),
                 "Buktikan diri Anda lagi di browser untuk menyetujui yang baru saja Anda baca.",
+            ),
+            Goal::Control(preview) => (
+                Begin::Again(preview.act()),
+                "Buktikan diri Anda lagi di browser untuk memulai sesi AI yang baru saja Anda baca.",
+            ),
+            Goal::AllowStep(ask) => (
+                Begin::Again(ask.act()),
+                "Buktikan diri Anda lagi di browser untuk mengizinkan langkah yang baru saja Anda baca.",
+            ),
+            Goal::Vigil(preview) => (
+                Begin::Again(preview.act()),
+                "Buktikan diri Anda lagi di browser untuk memulai pantauan yang baru saja Anda baca.",
+            ),
+            Goal::Service(new) => (
+                Begin::Again(new.act()),
+                "Buktikan diri Anda lagi di browser untuk menghubungkan connector ini.",
+            ),
+            Goal::Tools(id, _) => (
+                Begin::Again(connector_act(id)),
+                "Buktikan diri Anda lagi di browser untuk mengizinkan alat itu jalan sendiri.",
+            ),
+            Goal::Mission(preview) => (
+                Begin::Again(preview.act()),
+                "Buktikan diri Anda lagi di browser untuk memulai pekerjaan yang baru saja Anda baca.",
+            ),
+            Goal::AllowCall(ask) => (
+                Begin::Again(ask.act()),
+                "Buktikan diri Anda lagi di browser untuk mengizinkan panggilan yang baru saja Anda baca.",
             ),
             Goal::Grant(new) => (
                 Begin::Again(new.act()),
@@ -944,8 +1037,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let url = attempt.url().to_string();
-        cx.open_url(&url);
-
         let feed = self.feed.clone();
         let is_leaving = matches!(goal, Goal::DeleteWorkspace(..));
         let job = self.runtime.spawn(async move {
@@ -986,6 +1077,15 @@ impl Shell {
                     let work = move |feed: &Feed, proof| connections::connect(feed, &new, proof);
                     return feed.confirmed(attempt, act, work).await;
                 }
+                Goal::Price(new) => {
+                    let act = new.act();
+                    let work = move |feed: &Feed, proof| costs::set_price(feed, &new, proof);
+                    return feed.confirmed(attempt, act, work).await;
+                }
+                Goal::CostLimits(limits) => {
+                    let work = move |feed: &Feed, proof| costs::set_limits(feed, limits, proof);
+                    return feed.confirmed(attempt, cost_limits_act(limits), work).await;
+                }
                 Goal::Send(preview) => {
                     let act = preview.act();
                     let work = move |feed: &Feed, proof| sending::deliver(feed, &preview, proof);
@@ -994,6 +1094,41 @@ impl Shell {
                 Goal::Approve(ask) => {
                     let act = consent::act(&ask);
                     let work = move |feed: &Feed, proof| consent::approve(feed, &ask, Some(proof));
+                    return feed.confirmed(attempt, act, work).await;
+                }
+                Goal::Control(preview) => {
+                    let act = preview.act();
+                    let work = move |feed: &Feed, proof| control::start(feed, &preview, proof);
+                    return feed.confirmed(attempt, act, work).await;
+                }
+                Goal::AllowStep(ask) => {
+                    let act = ask.act();
+                    let work = move |feed: &Feed, proof| control::allow(feed, &ask, proof);
+                    return feed.confirmed(attempt, act, work).await;
+                }
+                Goal::Vigil(preview) => {
+                    let act = preview.act();
+                    let work = move |feed: &Feed, proof| vigils::start(feed, &preview, proof);
+                    return feed.confirmed(attempt, act, work).await;
+                }
+                Goal::Service(new) => {
+                    let act = new.act();
+                    let work = move |feed: &Feed, proof| services::connect(feed, &new, proof);
+                    return feed.confirmed(attempt, act, work).await;
+                }
+                Goal::Tools(id, choices) => {
+                    let act = connector_act(&id);
+                    let work = move |feed: &Feed, proof| services::choose(feed, &id, &choices, Some(proof));
+                    return feed.confirmed(attempt, act, work).await;
+                }
+                Goal::Mission(preview) => {
+                    let act = preview.act();
+                    let work = move |feed: &Feed, proof| missions::start(feed, &preview, proof);
+                    return feed.confirmed(attempt, act, work).await;
+                }
+                Goal::AllowCall(ask) => {
+                    let act = ask.act();
+                    let work = move |feed: &Feed, proof| missions::allow(feed, &ask, proof);
                     return feed.confirmed(attempt, act, work).await;
                 }
                 Goal::Grant(new) => {
@@ -1036,6 +1171,20 @@ impl Shell {
             feed.refresh();
             result.map(|()| None).map_err(|error| text::app_error(&error))
         });
+        self.await_browser((url, headline), (true, is_leaving), job, window, cx);
+    }
+
+    /// Membuka alamatnya, lalu menunggu `job` yang selesai sesudah browser kembali. Meninggalkan layarnya menghentikan
+    /// percobaannya.
+    pub(crate) fn await_browser(
+        &mut self,
+        (url, headline): (String, &'static str),
+        (is_account, is_leaving): (bool, bool),
+        job: JoinHandle<Result<Option<Notice>, Notice>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.open_url(&url);
         let abort = AbortOnDrop(job.abort_handle());
         let finishing = cx.spawn_in(window, async move |this, cx| {
             let result = job.await;
@@ -1065,6 +1214,7 @@ impl Shell {
             headline,
             since: cx.background_executor().now(),
             url,
+            is_account,
             _attempt: abort,
             _tasks: [finishing, ticking],
         });

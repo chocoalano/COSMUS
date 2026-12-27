@@ -96,6 +96,7 @@ fn question() -> CloudQuestion {
         readings: 12,
         characters: 34_000,
         input_ceiling: 41_000,
+        cost: Some(36_800),
         output_tokens: 8_192,
         is_check: false,
     }
@@ -349,6 +350,12 @@ fn what_happens_in_the_office_is_said_in_plain_words() {
     let late = say(OfficeEvent::ScheduleHeld, Some("Laporan pagi"), Some("late"));
     assert!(late.contains("Jadwal “Laporan pagi” tidak berjalan. COSMUS tertutup"), "{late}");
     assert!(say(OfficeEvent::Stopped, None, None).contains("Aktifkan otomasi"));
+    let met = say(OfficeEvent::VigilMet, Some("Antrean"), None);
+    assert!(met.contains("Pantauan di Antrean terpenuhi") && met.contains("tidak dikirim ke sini"), "{met}");
+    let ended = |code| say(OfficeEvent::VigilEnded, Some("Antrean"), code);
+    assert!(ended(None).contains("waktunya habis"), "{}", ended(None));
+    assert!(ended(Some("restarted")).contains("COSMUS sempat tertutup"), "{}", ended(Some("restarted")));
+    assert!(ended(Some("stopped")).contains("otomasi dihentikan"), "{}", ended(Some("stopped")));
     for event in OfficeEvent::ALL {
         let text = say(*event, Some(&long), Some("tidak dikenal"));
         assert!(units(&text) <= TEXT_CHARS && text.lines().count() > 1, "{text}");

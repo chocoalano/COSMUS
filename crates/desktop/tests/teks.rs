@@ -3,11 +3,13 @@
 use std::time::Duration;
 
 use cosmus_app_core::{
-    Action, AddressError, AgendaAccess, AppError, BlockReason, BotError, Call, Control, ControlKind,
-    CrewError, Delivery, LockReason, LoginError, Mark, PinError, Place, Reason, RejectedPlan, RuleError,
-    RuleFilter, RuleMatch, Run, SIMULATION, SessionError, SessionState, SettingsError, Side, Signer, Skill,
-    SourceKey, SourceState, Status, StepDenied, StoreError, SuggestError, WorkflowError,
+    Action, AddressError, AgendaAccess, AppError, Barred, BlockReason, BotError, Call, Control, ControlKind,
+    CrewError, Delivery, ImportError, ImportNotes, LeftOut, LockReason, LoginError, Mark, Pages, PickedFile,
+    PinError, Place, Reason, RejectedMission, RejectedPlan, RuleError, RuleFilter, RuleMatch, Run,
+    SIMULATION, ServiceError, SessionError, SessionState, SettingsError, Side, Signer, Skill, SourceKey,
+    SourceState, Status, StepDenied, StoreError, Stroke, SuggestError, UpdateError, WorkflowError,
     automation::{ActionKey, FlowStatus, Risk, StepStatus},
+    connector::{CallStatus, ToolUse},
     notices::{Category, Hours, MatchEnd, NoticeState, Priority},
     rules::{Provider, Route, RunStatus, UsageState},
 };
@@ -148,6 +150,9 @@ fn every_change_of_a_task_explains_itself() {
         "VERSION_CONFLICT",
         "STORAGE_UNAVAILABLE",
         "NETWORK_DISABLED",
+        "COST_UNKNOWN",
+        "COST_DAILY_LIMIT",
+        "COST_MONTHLY_LIMIT",
         "ONLINE_VERIFICATION_REQUIRED",
         "APPROVAL_REQUIRED",
         "APPROVAL_EXPIRED",
@@ -239,6 +244,7 @@ fn a_compatible_service_is_called_by_its_host() {
         usage_state: UsageState::Pending,
         input: None,
         output: None,
+        cost: None,
     };
     assert_eq!(
         text::model_of(&call("https://ai.contoh.com:8443/v1"), &[]),
@@ -263,6 +269,7 @@ fn numbers_use_dots_and_usage_says_what_is_known() {
         usage_state,
         input,
         output,
+        cost: None,
     };
     assert_eq!(text::usage(None), "0 token");
     assert_eq!(
@@ -326,7 +333,7 @@ fn every_reason_for_a_fit_has_its_numbers() {
 }
 
 fn control(kind: ControlKind, label: &str) -> Control {
-    Control { kind, identifier: None, label: Some(label.into()), window: None }
+    Control { kind, identifier: None, label: Some(label.into()), window: None, origin: None }
 }
 
 /// Kalimat disusun dari data langkahnya. Nama dari aplikasi lain tidak bisa menyembunyikan karakter.
@@ -354,6 +361,25 @@ fn every_step_is_told_as_what_will_happen_and_where() {
     assert_eq!(deed(&write(Side::Below)), "Mengetik di bawah tulisan Judul di Editor kerja");
     let press = Action::ScreenPress { mark: mark("Kirim\u{202E}"), expect: None };
     assert_eq!(deed(&press), "Menekan tulisan Kirim[U+202E] di Editor kerja");
+}
+
+/// AC-48: nama menu, berkas, dan situsnya ikut di kalimatnya, dengan karakter tak terlihat yang dieja.
+#[test]
+fn the_new_actions_are_told_with_their_exact_target() {
+    let deed = |action: &Action| text::deed("Editor", action);
+    let path = ["Berkas", "Eks\u{202E}por"].map(String::from).into();
+    let menu = Action::Menu { window: None, path, expect: None };
+    assert_eq!(deed(&menu), "Memilih menu Berkas > Eks[U+202E]por di Editor");
+    let file =
+        PickedFile { path: "/Users/ani/Lap\u{200B}oran.pdf".into(), bytes: 1_200, sha256: "a".repeat(64) };
+    assert_eq!(text::file(&file), "Lap[U+200B]oran.pdf · /Users/ani/ · 2 KB");
+    assert_eq!(deed(&Action::OpenFile { file }), "Membuka berkas Lap[U+200B]oran.pdf di Editor");
+    let page = Action::OpenUrl { address: "https://toko.contoh.id/pesanan?x=1".into() };
+    assert_eq!(deed(&page), "Membuka alamat https://toko.contoh.id/pesanan?x=1 di Editor");
+    let field =
+        Control { origin: Some("https://toko.contoh.id".into()), ..control(ControlKind::TextField, "Kota") };
+    let enter = Action::Key { control: field, stroke: Stroke::Enter, expect: None };
+    assert_eq!(deed(&enter), "Menekan Enter di kolom Kota di Editor, situs https://toko.contoh.id");
 }
 
 /// AC-18: usulan yang ditolak punya alasannya sendiri, tanpa isi jawaban modelnya.
@@ -608,6 +634,7 @@ fn every_telegram_entry_in_the_history_is_readable() {
         "role.update",
         "role.archive",
         "history.export",
+        "result.export",
     ];
     let mut sentences: Vec<_> = actions.iter().map(|action| text::audit_action(action)).collect();
     assert!(actions.iter().all(|action| !sentences.contains(action)));
@@ -654,4 +681,209 @@ fn every_bot_failure_says_what_to_do() {
     assert_eq!(sentences.len(), errors.len());
     assert!(text::bot_help(BlockReason::Conflict).contains("/revoke"));
     assert_ne!(text::delivery(Delivery::Unknown).text, text::delivery(Delivery::Failed).text);
+}
+
+/// D3: tiap sebab punya kalimat sendiri yang menyebut apa yang bisa dilakukan.
+#[test]
+fn every_refused_import_says_what_to_do() {
+    let errors = [
+        ImportError::Kind,
+        ImportError::Unreadable,
+        ImportError::TooLarge,
+        ImportError::TooLong,
+        ImportError::NotText,
+        ImportError::Damaged,
+        ImportError::Locked,
+        ImportError::Barred,
+        ImportError::TooManyPages,
+        ImportError::TooManyScans,
+        ImportError::ReaderNotReady,
+        ImportError::Empty,
+        ImportError::Unsupported,
+    ];
+    let mut sentences: Vec<_> = errors.map(|error| text::app_error(&error.into()).text).into();
+    sentences.sort();
+    sentences.dedup();
+    assert_eq!(sentences.len(), errors.len());
+}
+
+/// F1: tiap sebab punya kalimat sendiri, dan yang palsu tidak pernah menawarkan jalan lain untuk memasangnya.
+#[test]
+fn every_refused_update_says_what_to_do() {
+    let errors = [
+        UpdateError::NotAPackage,
+        UpdateError::Forged,
+        UpdateError::Damaged,
+        UpdateError::OtherApp,
+        UpdateError::OtherMachine,
+        UpdateError::OldSystem,
+        UpdateError::NotNewer,
+        UpdateError::OlderData,
+        UpdateError::NotReplaceable,
+        UpdateError::OtherDisk,
+        UpdateError::DiskFull,
+        UpdateError::OtherMaker,
+        UpdateError::Busy,
+        UpdateError::Io,
+    ];
+    let mut sentences: Vec<_> = errors.map(|error| text::app_error(&error.into()).text).into();
+    sentences.sort();
+    sentences.dedup();
+    assert_eq!(sentences.len(), errors.len());
+    assert!(text::update_error(UpdateError::Forged).contains("Jangan memakai berkas ini"));
+    assert_eq!(text::version("0.2.0+20270101.900"), "0.2.0 (20270101.900)");
+    assert_eq!(text::version("0.2.0"), "0.2.0");
+}
+
+#[test]
+fn an_import_says_what_was_read_and_what_was_left_out() {
+    let notes =
+        |pages, left_out: &[LeftOut]| text::imported(&ImportNotes { pages, left_out: left_out.to_vec() });
+    assert!(notes(None, &[]).is_none(), "berkas teks terbaca seluruhnya");
+    let typed = notes(Some(Pages { count: 12, recognised: 0, blank: 0 }), &[]).unwrap();
+    assert_eq!((typed.text.as_ref(), typed.tone), ("12 halaman PDF terbaca.", Tone::Good));
+    let scanned = notes(Some(Pages { count: 12, recognised: 3, blank: 1 }), &[]).unwrap();
+    assert_eq!(scanned.tone, Tone::Attention);
+    for part in
+        ["11 halaman", "3 di antaranya hasil pindai", "periksa angka", "1 halaman tidak berisi tulisan"]
+    {
+        assert!(scanned.text.contains(part), "{}", scanned.text);
+    }
+    let office = notes(None, &[LeftOut::Pictures(2), LeftOut::HiddenSheets(1)]).unwrap();
+    assert_eq!(office.text, "2 gambar tidak ikut diimpor. 1 lembar tersembunyi tidak ikut diimpor.");
+}
+
+#[test]
+fn a_title_becomes_a_safe_file_name() {
+    for (title, name) in [
+        ("Brief promosi", "Brief promosi"),
+        ("Stok 5/6: \"Mei\"", "Stok 5 6 Mei"),
+        ("../../.ssh/config", "ssh config"),
+        ("...", "hasil"),
+        ("ringkasan\u{202E}txt.exe", "ringkasan txt.exe"),
+    ] {
+        assert_eq!(text::file_name(title), name);
+    }
+    assert_eq!(text::file_name(&"a".repeat(300)).len(), 80);
+}
+
+/// AC-51: sebuah panggilan yang tidak terkirim, dan pekerjaan yang berhenti, punya alasan yang bisa ditindaklanjuti.
+#[test]
+fn every_connector_outcome_has_its_own_sentence() {
+    all_differ(ToolUse::ALL, |choice| text::tool_use(choice).into(), ToolUse::as_str);
+    all_differ(Barred::ALL, |why| text::barred(why).into(), Barred::as_str);
+    let called = [
+        "CONNECTOR_TOOL_FAILED",
+        "CONNECTOR_REFUSED",
+        "CONNECTOR_SIGN_IN",
+        "CONNECTOR_UNAVAILABLE",
+        "CONNECTOR_UNSUPPORTED",
+        "CONNECTOR_ADDRESS_REFUSED",
+        "RATE_LIMITED",
+        "ended",
+    ];
+    all_differ(&called, |code| text::call_end(code).into(), |code| code);
+    let ends = called.into_iter().chain(Barred::ALL.iter().map(|why| why.as_str()));
+    let mut sentences: Vec<_> = ends.map(text::call_end).collect();
+    assert!(!sentences.contains(&text::call_end("KODE_BARU")));
+    sentences.sort_unstable();
+    sentences.dedup();
+    assert_eq!(sentences.len(), called.len() + Barred::ALL.len());
+
+    let stopped = [
+        "CONNECTOR_CHANGED",
+        "CONNECTOR_LIMIT",
+        "CONNECTOR_DENIED",
+        "CONNECTOR_STALLED",
+        "CONNECTOR_UNREADABLE",
+        "CONNECTOR_UNANSWERED",
+        "CONNECTOR_SIGN_IN",
+        "CONNECTOR_CLIENT_NEEDED",
+        "CONNECTOR_UNAVAILABLE",
+        "CONNECTOR_UNSUPPORTED",
+        "CONNECTOR_REFUSED",
+        "CONNECTOR_ADDRESS_REFUSED",
+        "PERMISSION_REQUIRED",
+        "DEVICE_LOCKED",
+        "KODE_BARU",
+    ];
+    all_differ(&stopped, |code| text::run_error(code, Route::Gguf).into(), |code| code);
+    // Setiap larangan yang mengakhiri pekerjaannya punya kalimat. Dua yang lain hanya menolak satu panggilan.
+    let unknown = text::run_error("KODE_BARU", Route::Gguf);
+    for why in Barred::ALL.iter().filter(|why| !matches!(why, Barred::AlreadySent | Barred::LimitReached)) {
+        assert_ne!(text::run_error(why.code(), Route::Gguf), unknown, "{why:?}");
+    }
+    let statuses = CallStatus::ALL.iter().filter(|status| **status != CallStatus::Allowed);
+    let statuses: Vec<_> = statuses.copied().collect();
+    all_differ(&statuses, |status| text::call_status(status).text, CallStatus::as_str);
+}
+
+/// Menghubungkan yang gagal menyebut apa yang harus diubah, tanpa menyebut SSO-AUTH atau provider AI.
+#[test]
+fn a_connector_that_cannot_be_added_says_why() {
+    let services = [
+        ServiceError::SignIn,
+        ServiceError::ClientNeeded,
+        ServiceError::Unavailable,
+        ServiceError::Unsupported,
+        ServiceError::Refused,
+        ServiceError::AddressRefused,
+    ];
+    let logins = [
+        LoginError::CallbackPortBusy,
+        LoginError::TimedOut,
+        LoginError::TooManyCallbacks,
+        LoginError::TokenRejected,
+    ];
+    let errors = services.into_iter().map(AppError::from).chain(logins.into_iter().map(AppError::from));
+    let errors = errors.chain([
+        AppError::InvalidKey,
+        AddressError::NotHttps.into(),
+        AddressError::NotPublic.into(),
+        AddressError::Malformed.into(),
+        StoreError::AlreadyConnected.into(),
+    ]);
+    let mut sentences: Vec<_> = errors.map(|error| text::service_failure(&error).text).collect();
+    let count = sentences.len();
+    for sentence in &sentences {
+        assert!(!sentence.contains("SSO-AUTH") && !sentence.contains("API key"), "{sentence}");
+    }
+    sentences.sort();
+    sentences.dedup();
+    assert_eq!(sentences.len(), count);
+
+    let missions = [
+        RejectedMission::BadGoal,
+        RejectedMission::BadDoors,
+        RejectedMission::BadLimits,
+        RejectedMission::Unreadable,
+    ];
+    let mut sentences: Vec<_> = missions.map(|error| text::app_error(&error.into()).text).into();
+    sentences.sort();
+    sentences.dedup();
+    assert_eq!(sentences.len(), missions.len());
+}
+
+/// Kata yang ditulis `storage_sqlite::connectors`, `app_core::connectors`, dan `app_core::missions` ke riwayat keamanan.
+#[test]
+fn every_connector_entry_in_the_history_is_readable() {
+    let actions = [
+        "connector.add",
+        "connector.sign_in",
+        "connector.read",
+        "connector.tools",
+        "connector.remove",
+        "connector.preview",
+        "connector.start",
+        "connector.choose",
+        "connector.allow",
+        "connector.decline",
+        "connector.dispatch",
+        "connector.call",
+    ];
+    let mut sentences: Vec<_> = actions.iter().map(|action| text::audit_action(action)).collect();
+    assert!(actions.iter().all(|action| !sentences.contains(action)));
+    sentences.sort_unstable();
+    sentences.dedup();
+    assert_eq!(sentences.len(), actions.len());
 }

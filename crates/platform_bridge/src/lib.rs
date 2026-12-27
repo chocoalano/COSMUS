@@ -1,6 +1,8 @@
 //! Desktop di luar COSMUS. Satu-satunya crate yang menyentuh aplikasi lain, dan efeknya hanya lewat
 //! [`ApprovedStep`].
 
+mod bundle;
+mod files;
 mod load;
 mod machine;
 #[cfg(target_os = "macos")]
@@ -12,9 +14,15 @@ mod macos_apps;
 #[cfg(target_os = "macos")]
 mod macos_ax;
 #[cfg(target_os = "macos")]
+mod macos_film;
+#[cfg(target_os = "macos")]
 mod macos_hand;
 #[cfg(target_os = "macos")]
 mod macos_load;
+#[cfg(target_os = "macos")]
+mod macos_marker;
+#[cfg(target_os = "macos")]
+mod macos_pdf;
 #[cfg(target_os = "macos")]
 mod macos_screen;
 #[cfg(target_os = "macos")]
@@ -30,6 +38,8 @@ mod pages;
 mod process;
 #[cfg(any(target_os = "macos", test))]
 mod sight;
+#[cfg(any(target_os = "macos", test))]
+mod takeover;
 mod unread;
 #[cfg(windows)]
 mod windows;
@@ -38,6 +48,8 @@ use std::{fmt, ops::Range};
 
 use cosmus_approval::{Action, App, ApprovedStep, Control, Mark, SeenApp, SeenElement};
 
+pub use bundle::{Bundle, os_version};
+pub use files::{is_same as is_same_file, picked as picked_file};
 pub use load::{CpuTime, OwnLoad, cpu_time, own_load};
 pub use machine::{device, memory_of};
 #[cfg(target_os = "macos")]
@@ -50,6 +62,9 @@ pub use native::{NativeAgenda, StopSwitch};
 pub use nothing::Nothing;
 pub use process::{forbid_core_dumps, is_elevated};
 pub use unread::unread_reason;
+
+/// Judul panel melayang COSMUS. Dipakai untuk mengenali jendelanya sendiri.
+pub const PANEL: &str = "COSMUS sedang bekerja";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Permission {
@@ -103,6 +118,10 @@ pub enum BridgeError {
     Unreadable,
     #[error("aplikasi target tidak menjawab")]
     TargetUnavailable,
+    #[error("berkasnya hilang atau berubah sejak dipilih")]
+    FileChanged,
+    #[error("orangnya sedang memakai mouse atau papan ketik")]
+    PersonActive,
     #[error("izinnya sudah lewat atau otomasi dihentikan")]
     Withdrawn,
 }
@@ -139,7 +158,7 @@ pub enum Outcome {
     Partial,
 }
 
-/// Yang bisa ditanyakan dan dilakukan pada desktop. Hanya [`Desktop::perform`] yang punya efek.
+/// Yang bisa ditanyakan dan dilakukan pada desktop. Hanya [`Desktop::perform`] yang punya efek di aplikasi lain.
 pub trait Desktop: Send + Sync {
     /// Izin untuk membaca dan mengendalikan aplikasi lain.
     fn permission(&self) -> Permission;
@@ -180,8 +199,24 @@ pub trait Desktop: Send + Sync {
     /// Nama percakapan yang terlihat di daftar aplikasinya. Tidak ada yang diklik atau digulir.
     fn talks(&self, app: &App) -> Result<Vec<Mark>, BridgeError>;
 
+    /// Jendela terbesar aplikasinya sebagai JPEG, untuk rekaman yang disetujui orangnya. Ditolak selama jendelanya memuat
+    /// kolom rahasia, atau bila hal itu tidak bisa dipastikan.
+    fn picture(&self, _app: &App) -> Result<Vec<u8>, BridgeError> {
+        Err(BridgeError::Unsupported)
+    }
+
+    /// Menandai tempat sebuah aksi di layar untuk orangnya. Tandanya tidak bisa diklik, dan tidak ada yang dikirim ke
+    /// aplikasinya. Tanda sebelumnya diganti.
+    fn point(&self, _app: &App, _action: &Action) -> Result<(), BridgeError> {
+        Err(BridgeError::Unsupported)
+    }
+
+    /// Menghapus tandanya. Boleh dipanggil dari thread mana pun, juga bila tidak ada tandanya.
+    fn unpoint(&self) {}
+
     /// Menjalankan tepat satu langkah dan menghabiskan izinnya. `may_go_on` ditanya sekali lagi tepat sebelum
-    /// efeknya dan sebelum tiap potongan ketikan, sehingga penghentian di tengah pekerjaan tetap berlaku.
+    /// efeknya dan sebelum tiap potongan ketikan, sehingga penghentian di tengah pekerjaan tetap berlaku. Langkah yang
+    /// memakai mouse atau papan ketik juga berhenti begitu orangnya memakainya.
     fn perform(&self, step: ApprovedStep, may_go_on: &dyn Fn() -> bool) -> Outcome;
 }
 
@@ -213,6 +248,49 @@ impl fmt::Debug for AgendaItem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AgendaItem").field("at_ms", &self.at_ms).finish_non_exhaustive()
     }
+}
+
+/// Tulisan sebuah PDF, halaman demi halaman.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PdfText {
+    pub text: String,
+    pub pages: usize,
+    /// Halaman yang tulisannya dibaca dari gambarnya, jadi bisa salah baca.
+    pub recognised: usize,
+    /// Halaman tanpa tulisan sama sekali.
+    pub blank: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PdfError {
+    #[error("PDF ini rusak")]
+    Damaged,
+    #[error("PDF ini dikunci kata sandi")]
+    Locked,
+    #[error("pembuat PDF ini melarang isinya disalin")]
+    Barred,
+    #[error("halaman PDF ini terlalu banyak")]
+    TooManyPages,
+    #[error("halaman PDF yang harus dibaca dari gambarnya terlalu banyak")]
+    TooManyScans,
+    #[error("pengenal tulisan belum siap")]
+    ReaderNotReady,
+    #[error("PDF ini tidak berisi tulisan")]
+    Empty,
+    #[error("PDF belum bisa dibaca di platform ini")]
+    Unsupported,
+}
+
+/// Membaca PDF di perangkat ini. Halaman pindaian dibaca dengan pengenal tulisan milik OS.
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(clippy::missing_const_for_fn, unused_variables, reason = "belum ada adapter")
+)]
+pub fn read_pdf(bytes: &[u8]) -> Result<PdfText, PdfError> {
+    #[cfg(target_os = "macos")]
+    return macos_pdf::read(bytes);
+    #[cfg(not(target_os = "macos"))]
+    Err(PdfError::Unsupported)
 }
 
 /// Kalender dan Pengingat milik OS. Tidak ada jalan untuk mengubahnya.
@@ -250,6 +328,13 @@ pub fn set_badge(count: usize) {
     macos::set_badge(count);
     #[cfg(not(target_os = "macos"))]
     let _ = count;
+}
+
+/// Membuat jendela berjudul [`PANEL`] tetap terlihat saat COSMUS disembunyikan. Hanya berlaku dari thread utama, dan
+/// baru ada di macOS.
+pub fn keep_panel() {
+    #[cfg(target_os = "macos")]
+    macos_marker::keep_panel();
 }
 
 /// Suara peringatan yang dipilih pengguna di pengaturan OS-nya. Hanya berlaku dari thread utama, dan baru ada di macOS.

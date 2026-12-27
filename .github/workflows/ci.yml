@@ -64,6 +64,12 @@ jobs:
       - name: Profil uji coba
         if: runner.os == 'macOS'
         run: scripts/check.sh pilot
+      - name: Suara milik macOS
+        if: runner.os == 'macOS'
+        # Kalimatnya dibuat pembaca suara macOS ke berkas, tanpa mikrofon dan tanpa bunyi.
+        run: cargo test --locked -p cosmus-voice --features test-support --test suara_macos
+        env:
+          COSMUS_UJI_UNDUH: '1'
       - name: Vault OS
         if: runner.os != 'Linux'
         run: cargo test --locked -p cosmus-secure-store --test vault_os -- --ignored

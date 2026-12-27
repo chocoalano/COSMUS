@@ -334,7 +334,7 @@ fn the_text_field_edits_like_any_other(cx: &mut TestAppContext) {
 
     window.cx.write_to_clipboard(ClipboardItem::new_string("dua\nbaris\t".into()));
     window.cx.simulate_keystrokes("secondary-a secondary-v");
-    assert_eq!(text(&mut window), "duabaris");
+    assert_eq!(text(&mut window), "dua baris");
     window.cx.write_to_clipboard(ClipboardItem::new_string("x".repeat(500)));
     window.cx.simulate_keystrokes("secondary-a secondary-v");
     assert_eq!(text(&mut window).len(), 160);

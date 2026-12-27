@@ -66,6 +66,17 @@ fn looks_latin(c: char) -> bool {
     c != 'μ' && c.to_lowercase().all(|c| latin_look(c).is_some_and(|look| look.is_ascii_alphabetic()))
 }
 
+/// Untuk tulisan yang dikenali dari gambar berbahasa Latin. Pengenalnya kadang memilih huruf Kiril yang bentuknya sama,
+/// misalnya pada "A4", dan sejak itu kata itu tidak bisa dicari.
+pub fn in_latin(text: &str) -> String {
+    let latin = |c: char| {
+        let small =
+            c.to_lowercase().next().filter(|_| is_foreign(c) && looks_latin(c)).and_then(latin_look)?;
+        Some(if c.is_uppercase() { small.to_ascii_uppercase() } else { small })
+    };
+    text.chars().map(|c| latin(c).unwrap_or(c)).collect()
+}
+
 /// Letak huruf yang menyamar sebagai huruf Latin. Teks yang memang ditulis dengan aksara lain tidak ikut.
 pub(crate) fn disguised(text: &str) -> Vec<usize> {
     /// Kata satu atau dua huruf dari aksara lain terlalu biasa.

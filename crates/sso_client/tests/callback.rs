@@ -5,7 +5,7 @@ mod common;
 use std::time::Duration;
 
 use common::{Esas, browse, callback_request, raw, sent};
-use cosmus_sso_client::{LoginError, Options, Purpose};
+use cosmus_sso_client::{Callback, LoginError, Named, Options, Purpose};
 use serde_json::json;
 
 #[tokio::test]
@@ -138,4 +138,21 @@ async fn a_refusal_from_the_platform_ends_the_login() {
         let (_, result) = tokio::join!(browse(&sent["redirect_uri"], &query), client.complete(attempt));
         assert_eq!(result.unwrap_err(), expected);
     }
+}
+
+/// Penerbit token sebuah connector boleh tidak menyebut dirinya, dan yang menyebut nama lain tetap ditolak.
+#[tokio::test]
+async fn an_issuer_that_never_promised_its_name_may_leave_it_out() {
+    const ISSUER: &str = "https://login.contoh.example";
+    let wait = |named| async move {
+        let callback = Callback::listen(&[0]).await.unwrap();
+        let to = callback.redirect_uri();
+        let waiting = tokio::spawn(callback.wait_for("s-1".into(), named, Duration::from_millis(400)));
+        let other = [("code", "jahat"), ("iss", "https://palsu.contoh.example"), ("state", "s-1")];
+        assert!(browse(&to, &other).await.starts_with("HTTP/1.1 400 "));
+        browse(&to, &[("code", "kode-1"), ("state", "s-1")]).await;
+        waiting.await.unwrap()
+    };
+    assert_eq!(wait(Named::IfGiven(ISSUER.into())).await.as_deref(), Ok("kode-1"));
+    assert_eq!(wait(Named::Always(ISSUER.into())).await, Err(LoginError::TimedOut));
 }

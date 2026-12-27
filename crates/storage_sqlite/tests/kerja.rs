@@ -533,6 +533,43 @@ fn an_agent_shows_the_work_that_is_furthest_along() {
     assert_eq!((work.task_id, work.project_id), (first, studio.project.clone()));
 }
 
+/// Kantor memulai tugas dari proyek mana pun, jadi yang siap dikenal tanpa membuka proyeknya.
+#[test]
+fn work_that_can_start_is_known_with_what_holds_it() {
+    let studio = Studio::new();
+    let ready = || studio.ws.ready_work().unwrap();
+    assert!(ready().is_empty());
+    let brief = studio.task("Brief", Template::Brief, &[]);
+    let script = studio.task("Naskah", Template::Script, std::slice::from_ref(&brief));
+    let urgent = studio.task("Periksa", Template::Checklist, &[]);
+    studio.ws.connection().execute("UPDATE tasks SET priority = 'high' WHERE id = ?1", [&urgent]).unwrap();
+    let seen: Vec<_> = ready().into_iter().map(|work| (work.task_id, work.waits_for)).collect();
+    assert_eq!(seen, [(urgent.clone(), None), (brief.clone(), None), (script.clone(), Some(brief.clone()))]);
+    let first = ready().remove(1);
+    assert_eq!((first.title.as_str(), first.version), ("Brief", studio.seen(&brief).version));
+    assert_eq!((first.project_id, first.template), (studio.project.clone(), Template::Brief));
+
+    let run = studio.start(&brief, 2);
+    assert!(ready().iter().all(|work| work.task_id != brief), "sedang antre");
+    studio.work(3, Some((420, 210)));
+    studio.review(&brief, &run, Decision::RevisionRequested);
+    let again = ready().into_iter().find(|work| work.task_id == brief).unwrap();
+    assert_eq!(again.status, TaskStatus::RevisionRequested);
+    let run = studio.start(&brief, 5);
+    studio.work(6, Some((420, 210)));
+    studio.review(&brief, &run, Decision::Approved);
+    assert_eq!(ready().iter().find(|work| work.task_id == script).unwrap().waits_for, None);
+
+    // Agen yang tidak aktif tidak bisa mengerjakannya, dan proyek yang ditutup tidak menawarkan apa pun.
+    studio.ws.connection().execute_batch("UPDATE agents SET active = 0").unwrap();
+    assert!(ready().is_empty());
+    studio.ws.connection().execute_batch("UPDATE agents SET active = 1").unwrap();
+    assert_eq!(ready().len(), 2);
+    let project = studio.ws.projects().unwrap().remove(0);
+    studio.ws.archive_project(&studio.at(60), &project.id, project.version).unwrap();
+    assert!(ready().is_empty());
+}
+
 #[test]
 fn finished_and_archived_work_is_no_longer_shown() {
     let studio = Studio::new();

@@ -55,11 +55,14 @@ cosmus-ai-gateway.workspace = true
 cosmus-approval.workspace = true
 cosmus-domain.workspace = true
 cosmus-egress = { workspace = true, features = ["test-support"] }
+cosmus-guest-door.workspace = true
 cosmus-pilot.workspace = true
 cosmus-presence = { workspace = true, features = ["test-support"] }
 cosmus-secure-store.workspace = true
 cosmus-sso-client.workspace = true
 cosmus-storage-sqlite.workspace = true
+cosmus-updater.workspace = true
+cosmus-voice.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["test-support"] }
 openidconnect.workspace = true

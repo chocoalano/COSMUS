@@ -339,20 +339,28 @@ fn held_parts_are_named_once_and_offered_nowhere(cx: &mut TestAppContext) {
     window.wait(Screen::Workspace);
     for page in ["menu-kantor", "menu-tugas", "menu-inbox", "menu-pemakaian", "menu-pengaturan"] {
         window.click(page);
-        for held in ["hentikan-otomasi", "rute-cloud", "telegram-judul", "cloud-judul"] {
+        for held in ["hentikan-otomasi", "rute-cloud", "telegram-judul", "cloud-judul", "connectors-judul"] {
             assert!(!window.has(held), "{held} masih ada di {page}");
         }
     }
     window.wait_for(
         "Ditahan selama uji coba: membaca dan mengendalikan aplikasi lain, Kalender dan Pengingat, bot",
     );
+    window.wait_for("connectors ke layanan lain");
     window.click("menu-inbox");
     window.assert_hidden("Kalender");
     // Di balik tombol ini hanya ada jadwal tugas.
     window.click("menu-tugas");
     window.click("ke-workflow");
     window.wait_for("Belum ada jadwal. Buat dari sebuah tugas.");
-    for held in ["workflow-baru", "cari-aplikasi", "lepas-otomasi", "minta-izin", "hentikan-otomasi"] {
+    for held in [
+        "workflow-baru",
+        "cari-aplikasi",
+        "lepas-otomasi",
+        "minta-izin",
+        "hentikan-otomasi",
+        "kerja-connector-baru",
+    ] {
         assert!(!window.has(held), "{held} masih ada di halaman jadwal");
     }
     window.assert_hidden("Workflow");

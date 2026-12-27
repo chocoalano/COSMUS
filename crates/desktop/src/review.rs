@@ -1,5 +1,5 @@
-//! Isi yang harus dibaca seluruhnya sebelum bisa disetujui. Dipakai pratinjau pengiriman cloud dan sheet persetujuan
-//! perangkat, sehingga keduanya tidak bisa berbeda aturan. Lihat `docs/05-design-system.md` bagian "Sheet
+//! Isi yang harus dibaca seluruhnya sebelum bisa disetujui. Dipakai pratinjau pengiriman cloud, sheet persetujuan
+//! perangkat, dan Kendali AI, sehingga ketiganya tidak bisa berbeda aturan. Lihat `docs/05-design-system.md` bagian "Sheet
 //! persetujuan".
 
 use std::{
@@ -174,13 +174,27 @@ impl Shell {
     pub(crate) fn shown_review(&self) -> Option<&Review> {
         let desk = self.desk.as_ref()?;
         let consent = desk.flows.consent.as_ref().map(|consent| &consent.review);
-        consent.or_else(|| desk.sending.as_ref().map(|sending| &sending.review))
+        let control = || desk.flows.control.asking.as_ref().map(|asking| &asking.review);
+        let vigil = || desk.flows.vigils.asking.as_ref().map(|asking| &asking.review);
+        let mission = || desk.flows.mission.asking.as_ref().map(|asking| &asking.review);
+        consent
+            .or_else(control)
+            .or_else(vigil)
+            .or_else(mission)
+            .or_else(|| desk.sending.as_ref().map(|sending| &sending.review))
     }
 
     fn review_mut(&mut self) -> Option<&mut Review> {
         let desk = self.desk.as_mut()?;
         let consent = desk.flows.consent.as_mut().map(|consent| &mut consent.review);
-        consent.or_else(|| desk.sending.as_mut().map(|sending| &mut sending.review))
+        let control = desk.flows.control.asking.as_mut().map(|asking| &mut asking.review);
+        let vigil = desk.flows.vigils.asking.as_mut().map(|asking| &mut asking.review);
+        let mission = desk.flows.mission.asking.as_mut().map(|asking| &mut asking.review);
+        consent
+            .or(control)
+            .or(vigil)
+            .or(mission)
+            .or_else(|| desk.sending.as_mut().map(|sending| &mut sending.review))
     }
 
     fn roll_review(&self, by: impl FnOnce(&Review) -> Pixels, cx: &mut Context<Self>) {

@@ -54,6 +54,9 @@ const PROHIBITED: &[&str] = &[
     "kata sandi",
 ];
 
+/// Yang ditarik ke sini dibuang.
+const BINS: &[&str] = &["sampah", "trash", "recycle bin", "spam", "junk"];
+
 /// Nama dokumen dan daftar yang memuat kata di atas tanpa melakukannya. Harus cocok dengan seluruh namanya.
 const RECORDS: &[&str] = &[
     "sales order",
@@ -125,6 +128,148 @@ const GENERAL: &[&str] = &[
     "start",
 ];
 const SENDS: &[&str] = &["kirim", "send"];
+
+/// Yang sampai ke orang lain. Pintasan untuk menyimpan atau membuat dokumen tidak pernah dipakai bila aplikasinya
+/// memasangkannya ke salah satu dari ini.
+const REACHES: &[&str] = &[
+    "kirim",
+    "kirimkan",
+    "mengirim",
+    "send",
+    "balas",
+    "reply",
+    "teruskan",
+    "forward",
+    "bagikan",
+    "share",
+    "terbitkan",
+    "publikasikan",
+    "publish",
+    "posting",
+    "post",
+    "tweet",
+    "siarkan",
+    "broadcast",
+];
+
+/// Menu yang menjalankan program, makro, atau skrip lain.
+const RUNNERS: &[&str] = &[
+    "layanan",
+    "services",
+    "makro",
+    "macro",
+    "macros",
+    "skrip",
+    "script",
+    "scripts",
+    "applescript",
+    "automator",
+    "visual basic",
+    "terminal",
+    "shell",
+];
+/// Ada di bilah menu hampir semua editor, dan di sana berarti tampilan tulisannya.
+const BAR_TITLES: &[&str] = &["format"];
+
+/// Tombol yang akibatnya sampai ke orang lain, menyimpan sesuatu, atau tidak bisa ditarik. Model tidak menekannya
+/// tanpa orangnya. "Simpan" selalu ikut, karena dari namanya tidak terlihat siapa yang akan melihat perubahannya.
+const ASKED: &[&str] = &[
+    "kirim",
+    "kirimkan",
+    "mengirim",
+    "send",
+    "balas",
+    "reply",
+    "teruskan",
+    "forward",
+    "bagikan",
+    "share",
+    "terbitkan",
+    "publikasikan",
+    "publish",
+    "posting",
+    "post",
+    "tweet",
+    "siarkan",
+    "broadcast",
+    "unggah",
+    "upload",
+    "simpan",
+    "save",
+    "perbarui",
+    "update",
+    "ajukan",
+    "submit",
+    "setujui",
+    "approve",
+    "tolak",
+    "reject",
+    "decline",
+    "terima",
+    "accept",
+    "konfirmasi",
+    "confirm",
+    "undang",
+    "invite",
+    "gabung",
+    "join",
+    "keluar",
+    "leave",
+    "logout",
+    "log out",
+    "sign out",
+    "telepon",
+    "panggil",
+    "hubungi",
+    "call",
+    "blokir",
+    "block",
+    "arsipkan",
+    "archive",
+    "jadwalkan",
+    "schedule",
+    "impor",
+    "import",
+    "ekspor",
+    "export",
+    "cetak",
+    "print",
+    "sinkronkan",
+    "sync",
+    "pasang",
+    "install",
+    "aktifkan",
+    "nonaktifkan",
+    "enable",
+    "disable",
+    "ganti",
+    "replace",
+    "pindahkan",
+    "move",
+];
+
+/// Kolom yang isinya tidak pernah ditulis model, juga bila aplikasinya tidak menandainya sebagai kolom rahasia.
+const SECRET_FIELDS: &[&str] = &[
+    "password",
+    "passcode",
+    "passphrase",
+    "kata sandi",
+    "sandi",
+    "pin",
+    "otp",
+    "kode verifikasi",
+    "verification code",
+    "security code",
+    "kode keamanan",
+    "cvv",
+    "cvc",
+    "nomor kartu",
+    "card number",
+    "secret",
+    "token",
+    "api key",
+    "kunci api",
+];
 
 /// Kata di sebuah pertanyaan yang jawabannya hanya boleh dari orang. Kata seperti "masuk" dan "order" terlalu umum di
 /// kalimat, jadi tidak ikut.
@@ -262,6 +407,39 @@ pub fn judge_press(label: Option<&str>, around: Option<&Around>) -> Result<(), D
     if needs_words && texts.is_empty() { Err(Denied::ImpactUnknown) } else { Ok(()) }
 }
 
+/// Enter di sebuah kolom menekan tombol utama jendelanya. Tanpa tombol utama, akibatnya hanya bisa dinilai dari
+/// sekitarnya, jadi ia diperlakukan seperti tombol yang namanya tidak menyebutkan apa pun.
+pub fn judge_enter(enters: Option<&str>, around: Option<&Around>) -> Result<(), Denied> {
+    judge_press(Some(enters.unwrap_or(GENERAL[0])), around)
+}
+
+/// Setiap nama di jalurnya ikut dinilai, karena "Hapus › Semua" berbahaya walaupun "Semua" tidak.
+pub fn is_prohibited_menu(path: &[String]) -> bool {
+    path.iter().enumerate().any(|(level, name)| {
+        let is_bar_title = level == 0 && is_one_of(&plain(name), BAR_TITLES);
+        has_any(&plain(name), RUNNERS) || (!is_bar_title && is_prohibited(name))
+    })
+}
+
+pub fn reaches_others(label: &str) -> bool {
+    has_any(&plain(label), REACHES)
+}
+
+/// Tombol yang lolos [`judge_press`] tetapi tetap ditanyakan ke orangnya bila model yang memilihnya. Jawaban atas sebuah
+/// dialog selalu ditanyakan, kecuali yang hanya menutupnya.
+pub(crate) fn asks_first(label: Option<&str>, around: Option<&Around>) -> bool {
+    let name = plain(label.unwrap_or_default());
+    if is_one_of(&name, WAY_OUT) {
+        return false;
+    }
+    let is_in_window = around.is_some_and(|around| around.frame != Frame::Dialog);
+    name.is_empty() || !is_in_window || is_one_of(&name, GENERAL) || has_any(&name, ASKED)
+}
+
+pub(crate) fn holds_a_secret(label: &str) -> bool {
+    has_any(&plain(label), SECRET_FIELDS)
+}
+
 /// Membuka satu percakapan untuk dibaca, dari baris yang terbukti bagian dari daftarnya. Nama grup dan cuplikan pesannya
 /// boleh menyebut "bayar" atau "hapus", karena di sana kata itu bukan nama tombol. `button` adalah nama tombol terlarang
 /// di titik itu menurut aplikasinya. Yang menyerupai tombol atau berada di dialog tetap dinilai [`judge_press`].
@@ -305,6 +483,11 @@ pub fn stays_local(label: &str) -> bool {
 /// Tombol dengan nama seperti ini tidak pernah ditekan, apa pun persetujuannya.
 pub fn is_prohibited(label: &str) -> bool {
     has_any(&plain(label), PROHIBITED) && !is_record(label)
+}
+
+/// Tempat yang tidak boleh menjadi akhir sebuah tarikan: yang terlarang ditekan, dan tempat sampah.
+pub fn is_no_place(label: &str) -> bool {
+    is_prohibited(label) || has_any(&plain(label), BINS) || is_one_of(&plain(label), &["bin"])
 }
 
 fn is_record(label: &str) -> bool {

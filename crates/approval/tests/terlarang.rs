@@ -68,7 +68,7 @@ fn a_browser_can_only_be_read() {
         "org.mozilla.firefox",
         "com.microsoft.edgemac",
     ] {
-        assert_eq!(of(id), Standing::ReadOnly, "{id}");
+        assert_eq!(of(id), Standing::Browser, "{id}");
     }
 }
 

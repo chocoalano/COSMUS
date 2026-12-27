@@ -46,9 +46,11 @@ pub const DUTIES: &[&str] = &[
     "copy",
     "monitor",
     "reader",
+    "vigil",
+    "guests",
 ];
 
-type Changed = Arc<dyn Fn() + Send + Sync>;
+pub(crate) type Changed = Arc<dyn Fn() + Send + Sync>;
 
 /// Keadaan perangkat yang menentukan kunci otomatis.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -78,10 +80,15 @@ enum Duty {
     Copy,
     Measure,
     Read,
+    Look,
+    /// Pintu untuk agen coding.
+    Door,
+    /// Sesi yang diminta agen coding.
+    Host,
 }
 
 impl Duty {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 19] = [
         Self::Verify,
         Self::Local,
         Self::Cloud,
@@ -98,6 +105,9 @@ impl Duty {
         Self::Copy,
         Self::Measure,
         Self::Read,
+        Self::Look,
+        Self::Door,
+        Self::Host,
     ];
 
     /// Nama di catatan kerja dan di Pengaturan.
@@ -118,6 +128,8 @@ impl Duty {
             Self::Copy => "copy",
             Self::Measure => "monitor",
             Self::Read => "reader",
+            Self::Look => "vigil",
+            Self::Door | Self::Host => "guests",
         }
     }
 
@@ -142,6 +154,8 @@ impl Duty {
                 | Self::Listen
                 | Self::Relay
                 | Self::Copy
+                | Self::Look
+                | Self::Host
         )
     }
 }
@@ -236,7 +250,7 @@ impl AppService {
                 continue;
             }
             beat(Beat::Working);
-            match caught(self.turn(duty, &*on_change)).await {
+            match caught(self.turn(duty, &on_change)).await {
                 Some(did_work) => {
                     crashes = 0;
                     if did_work {
@@ -261,7 +275,8 @@ impl AppService {
     }
 
     /// Satu putaran. `true` bila ada yang dikerjakan, sehingga putaran berikutnya langsung dimulai.
-    async fn turn(&self, duty: Duty, on_change: &(dyn Fn() + Send + Sync)) -> bool {
+    async fn turn(self: &Arc<Self>, duty: Duty, changed: &Changed) -> bool {
+        let on_change = &**changed;
         match duty {
             Duty::Verify => {
                 let is_due = self.sessions.is_verification_due();
@@ -306,6 +321,17 @@ impl AppService {
                 self.tend_reader(on_change).await;
                 false
             }
+            Duty::Look => self.look_once(on_change).await,
+            Duty::Door => {
+                let rest = Beat::Resting(HEARTBEAT.as_millis() as i64);
+                let beat = || self.monitor.beat(duty.name(), duty as u8, rest, self.now_ms());
+                #[cfg(unix)]
+                self.keep_door(changed, beat).await;
+                #[cfg(not(unix))]
+                beat();
+                false
+            }
+            Duty::Host => self.work_once(Lane::Guest, on_change).await,
             Duty::Measure => {
                 if self.monitor.sample(self.now_ms()) {
                     on_change();
@@ -325,13 +351,16 @@ impl AppService {
             Duty::Listen => Some(&self.wake_bot),
             Duty::Relay => Some(&self.wake_outbox),
             Duty::Copy => Some(&self.wake_copy),
+            Duty::Host => Some(&self.wake_guest),
             Duty::Verify
             | Duty::Schedule
             | Duty::Capture
             | Duty::Release
             | Duty::Keep
             | Duty::Measure
-            | Duty::Read => None,
+            | Duty::Read
+            | Duty::Look
+            | Duty::Door => None,
         };
         let most = duty.longest_rest();
         match wake {
@@ -412,6 +441,7 @@ impl AppService {
             let workspace = Workspace::open(&data_dir, &*vault, &binding)?;
             // Yang sudah lewat masa simpannya tidak ikut disalin.
             workspace.purge_seen_text(now_ms)?;
+            workspace.purge_films(now_ms)?;
             workspace.purge_records(now_ms)?;
             let is_new = workspace.keep_copy(&data_dir, now_ms)?;
             Ok(is_new | (prune_copies(&data_dir, &*vault, &binding.workspace_id, now_ms)? > 0))

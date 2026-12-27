@@ -96,6 +96,7 @@ fn the_risk_comes_from_the_action_and_doubt_makes_it_heavier() {
             identifier: Some("b".into()),
             label: label.map(Into::into),
             window: None,
+            origin: None,
         };
         Action::Invoke { control, expect: None }.risk()
     };
@@ -123,8 +124,13 @@ fn a_plan_outside_the_limits_is_refused() {
     assert_eq!(plan(&vec![read(); 20]).check(), Ok(()));
     assert_eq!(plan(&vec![read(); 21]).check(), Err(PlanError::StepCount));
 
-    let nameless =
-        Control { kind: ControlKind::Text, identifier: None, label: None, window: Some("W".into()) };
+    let nameless = Control {
+        kind: ControlKind::Text,
+        identifier: None,
+        label: None,
+        window: Some("W".into()),
+        origin: None,
+    };
     assert_eq!(of(Action::Read { control: nameless.clone() }), Err(PlanError::VagueControl));
     let expect = Some(Expect { control: nameless, text: "x".into() });
     assert_eq!(

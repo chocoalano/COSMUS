@@ -1,4 +1,4 @@
-//! Listener loopback yang menunggu browser kembali dari ESAS.
+//! Listener loopback yang menunggu browser kembali dari ESAS, atau dari halaman masuk sebuah connector.
 //!
 //! Program lokal lain dapat mengirim apa saja ke port ini. Permintaan yang salah dijawab 400 dan login yang sah
 //! tetap menunggu, sehingga tebakan tidak bisa membatalkannya. Aturannya di `docs/08-sso-integration.md`.
@@ -28,10 +28,19 @@ pub struct Callback {
     host: String,
 }
 
+/// Penerbit yang menjawab, di `iss`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Named {
+    /// Harus disebut.
+    Always(String),
+    /// Boleh tidak disebut, karena penerbitnya tidak berjanji menyebutnya. Bila disebut, harus sama.
+    IfGiven(String),
+}
+
 struct Expected {
     host: String,
     state: String,
-    issuer: String,
+    issuer: Named,
 }
 
 type Answer = Result<String, LoginError>;
@@ -55,6 +64,11 @@ impl Callback {
 
     /// Menunggu callback yang sah dan mengembalikan kodenya. Listener tertutup begitu fungsi ini selesai.
     pub async fn wait(self, state: String, issuer: String, limit: Duration) -> Answer {
+        self.wait_for(state, Named::Always(issuer), limit).await
+    }
+
+    /// Seperti [`Self::wait`], untuk penerbit token connector.
+    pub async fn wait_for(self, state: String, issuer: Named, limit: Duration) -> Answer {
         let expected = Arc::new(Expected { host: self.host, state, issuer });
         let deadline = Instant::now() + limit;
         let mut accepted = 0;
@@ -81,7 +95,7 @@ impl Callback {
     }
 }
 
-/// `None` berarti permintaan itu bukan callback dari ESAS untuk percobaan ini.
+/// `None` berarti permintaan itu bukan callback untuk percobaan ini.
 async fn serve(mut stream: TcpStream, expected: Arc<Expected>) -> Option<Answer> {
     timeout(CONNECTION_TIME, async {
         let answer = read_head(&mut stream).await.and_then(|head| parse(&head, &expected));
@@ -144,7 +158,11 @@ fn parse(head: &str, expected: &Expected) -> Option<Answer> {
         }
     }
     let same_state = bool::from(state?.as_bytes().ct_eq(expected.state.as_bytes()));
-    if !same_state || issuer? != expected.issuer {
+    let same_issuer = match &expected.issuer {
+        Named::Always(own) => issuer? == *own,
+        Named::IfGiven(own) => issuer.is_none_or(|issuer| issuer == *own),
+    };
+    if !same_state || !same_issuer {
         return None;
     }
     match (code, error) {

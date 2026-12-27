@@ -32,7 +32,11 @@ impl Digest {
     }
 
     pub fn of_text(text: &str) -> Self {
-        Self(Sha256::digest(text).into())
+        Self::of_data(text.as_bytes())
+    }
+
+    pub fn of_data(data: &[u8]) -> Self {
+        Self(Sha256::digest(data).into())
     }
 }
 

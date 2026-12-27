@@ -1,10 +1,11 @@
 //! Satu-satunya klien jaringan COSMUS dan daftar tujuannya.
 //!
 //! Tiap tujuan punya klien sendiri dengan syaratnya: [`Egress`] untuk issuer ESAS, [`ProviderEgress`] untuk provider
-//! cloud, [`HubEgress`] untuk unduhan model, [`BotEgress`] untuk Telegram, dan [`RuntimeEgress`] untuk runtime GGUF di
-//! perangkat ini. Aturannya ada di `docs/06-security.md`.
+//! cloud, [`HubEgress`] untuk unduhan model, [`BotEgress`] untuk Telegram, [`ConnectorEgress`] untuk server connector,
+//! dan [`RuntimeEgress`] untuk runtime GGUF di perangkat ini. Aturannya ada di `docs/06-security.md`.
 
 mod bot;
+mod connector;
 mod hub;
 mod provider;
 mod runtime;
@@ -15,6 +16,7 @@ use http::{Request, Response};
 use url::{Host, Url};
 
 pub use bot::{Ask, BOT_HOST, BotAnswer, BotEgress, BotToken, Button, Letter};
+pub use connector::{ConnectorEgress, Era, Hail, PublicUrl, Reply};
 pub use hub::{Download, HubEgress, HubError, HubFile, is_hub};
 pub use provider::{Answer, Credential, Destination, Parcel, ProviderEgress, is_public};
 pub use runtime::RuntimeEgress;

@@ -162,7 +162,9 @@ async fn device(program: PathBuf, files: &Path, is_offline: bool) -> Device {
     );
     let screen = Arc::<alat::layar::FakeDesktop>::default();
     let agenda = Arc::<alat::agenda::FakeAgenda>::default();
+    let voice = Arc::<alat::suara::FakeVoice>::default();
     let app = app.expect("layanan aplikasi").with_desktop(screen.clone()).with_agenda(agenda.clone());
+    let app = app.with_voice(voice.clone());
     let (rig, app) = (Rig::default(), Arc::new(app));
     let words = OnlyKnownWords(dir.path().to_owned());
     Device {
@@ -174,9 +176,12 @@ async fn device(program: PathBuf, files: &Path, is_offline: bool) -> Device {
         gateway,
         provider: None,
         telegram: None,
+        connector: None,
         rig,
         screen,
         agenda,
+        voice,
+        updates: None,
         app,
     }
 }

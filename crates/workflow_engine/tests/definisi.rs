@@ -5,7 +5,7 @@ use cosmus_domain::automation::{Platform, Risk};
 use cosmus_workflow_engine::{Change, Definition, FlowError, StepDraft};
 
 fn control(kind: ControlKind, label: &str) -> Control {
-    Control { kind, identifier: None, label: Some(label.into()), window: None }
+    Control { kind, identifier: None, label: Some(label.into()), window: None, origin: None }
 }
 
 fn write(value: &str) -> Action {

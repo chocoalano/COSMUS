@@ -18,6 +18,7 @@ use cosmus_ai_gateway::{Answer, Counted, GatewayError, InferenceGateway, Model, 
 use cosmus_app_core::{AppError, StoreError, View, new_id};
 use cosmus_desktop::{Choice, Failure, Rescue, Screen, text};
 use cosmus_presence::Purpose;
+use cosmus_storage_sqlite::{Binding, Registry, Workspace};
 use gpui::{Modifiers, TestAppContext};
 
 /// Penyimpanan yang tidak bisa dibuka selalu menyebut sebabnya, dan daftar baru perlu dua kali tekan.
@@ -152,6 +153,35 @@ fn a_damaged_workspace_comes_back_from_its_daily_copy(cx: &mut TestAppContext) {
     window.click("ya-salinan-0");
     window.wait(Screen::Workspace);
     assert!(projects(&window).len() <= 1, "isi salinannya, bukan isi yang rusak");
+}
+
+/// Versi baru sudah menaikkan susunan datanya, lalu versi sebelumnya dipasang lagi.
+#[gpui::test]
+fn data_from_a_newer_version_leads_back_to_the_copy_before_it(cx: &mut TestAppContext) {
+    let (mut window, id) = studio(cx);
+    until("salinan harian", || !window.back.app.copies(&id).unwrap().is_empty());
+    window.back.app.close_workspace();
+    let binding = {
+        let registry = Registry::open(&window.back.data, &*window.back.vault).unwrap();
+        let query = "SELECT issuer, tenant_id FROM workspaces WHERE id = ?1";
+        let found = registry.connection().query_row(query, [&id], |row| Ok((row.get(0)?, row.get(1)?)));
+        let (issuer, tenant_id) = found.unwrap();
+        Binding { workspace_id: id.clone(), issuer, tenant_id }
+    };
+    let workspace = Workspace::open(&window.back.data, &*window.back.vault, &binding).unwrap();
+    workspace.connection().execute_batch("PRAGMA user_version = 9999").unwrap();
+    drop(workspace);
+    window.click("menu-pengaturan");
+    window.click("menu-kantor");
+    window.wait(Screen::Home);
+    window.click("buka-0");
+    window.wait_for("dibuat oleh COSMUS yang lebih baru");
+    window.click("salinan-0");
+    window.wait_for("Isi yang sekarang dipindahkan");
+    assert_eq!(asked(&window), 0);
+    window.click("ya-salinan-0");
+    window.wait(Screen::Workspace);
+    assert!(projects(&window).len() <= 1);
 }
 
 /// Salinan dan catatan kerja ada di Pengaturan, dan laporannya tidak memuat isi pekerjaan.

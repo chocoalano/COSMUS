@@ -4,12 +4,11 @@ use std::path::PathBuf;
 
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, NaiveTime, TimeZone};
 use cosmus_app_core::{
-    ActivityFilter, ActivityKind, AppError, OpenedWorkspace, Outcome, Part, StoreError, rules::Ability,
+    ActivityFilter, ActivityKind, AppService, OpenedWorkspace, Outcome, Part, rules::Ability,
 };
 use gpui::{AnyElement, Context, Div, Entity, Role, SharedString, Window, div, prelude::*, px};
 
 use crate::{
-    feed::Feed,
     picker::{Item, Picker, Picking},
     shell::Shell,
     text::{self, Notice, Tone},
@@ -158,38 +157,17 @@ impl Shell {
     }
 
     fn save_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
-            return;
-        }
-        let today = Local::now().format("%Y-%m-%d");
-        let folder = std::env::home_dir().unwrap_or_default();
-        let answer = cx.prompt_for_new_path(&folder, Some(&format!("riwayat-cosmus-{today}.csv")));
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = answer.await;
-            let _ = this.update_in(cx, |shell, window, cx| match answer {
-                Ok(Ok(Some(path))) => shell.write_history(path, window, cx),
-                Ok(Ok(None)) | Err(_) => {}
-                Ok(Err(_)) => shell.no_dialog(cx),
-            });
-        })
-        .detach();
-    }
-
-    fn write_history(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let Some(filter) = self.board().map(|board| board.view.history.clone()) else { return };
-        let work = move |feed: &Feed| {
-            let csv = feed.app.history_report(&filter, |entry| {
-                (text::audit_action(&entry.action).to_owned(), text::activity_end(entry).text)
-            })?;
-            std::fs::write(path, csv).map_err(|error| AppError::from(StoreError::from(error)))
+        let today = Local::now().format("%Y-%m-%d");
+        let then = move |shell: &mut Self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>| {
+            let content = move |app: &AppService| {
+                app.history_report(&filter, |entry| {
+                    (text::audit_action(&entry.action).to_owned(), text::activity_end(entry).text)
+                })
+            };
+            shell.save_file(path, content, "Laporan riwayat tersimpan.", window, cx);
         };
-        let then = |shell: &mut Self, result: Result<(), AppError>, _: &mut Window, _: &mut Context<Self>| {
-            shell.notice = Some(match result {
-                Ok(()) => Notice::new(Tone::Good, "Laporan riwayat tersimpan."),
-                Err(error) => text::app_error(&error),
-            });
-        };
-        self.run("Menyimpan laporan…", work, then, window, cx);
+        self.pick_new_file(&format!("riwayat-cosmus-{today}.csv"), then, window, cx);
     }
 
     // Gambar

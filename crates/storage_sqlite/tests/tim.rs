@@ -6,17 +6,18 @@ mod common;
 use common::{DAY, Studio, T0};
 use cosmus_approval::{
     Action, App, ApprovedStep, Around, Control, ControlKind, Denied, Digest, Frame, Live, Lock, Plan,
-    SeenApp, SeenElement, Session, Signer, Spot, Step, StepScope, Stop, Target, Way, authorize,
+    SeenApp, SeenElement, Session, Signer, Spot, Step, StepScope, Stop, Target, Until, Vigil, Way, authorize,
 };
 use cosmus_domain::{
     automation::{ActionKey, Channel, FlowStatus, Platform, Risk},
+    cost::Price,
     new_id,
     work::{Decision, Provider, Role, TaskStatus, Template},
 };
 use cosmus_storage_sqlite::{
     Actor, AgentDraft, Allowance, Button, Does, EgressRefusal, Finish, HandOver, How, Limits, NewConnection,
     NewDocument, NewProof, NewReview, NewRole, RunRequest, SendEnd, Source, StepEnd, StoreError, TaskDraft,
-    Wanted, Workspace,
+    VigilEnd, Wanted, Workspace,
 };
 use cosmus_telegram_bridge::{
     Bot, Report, Sender, Team, reference,
@@ -50,7 +51,7 @@ struct Room {
 }
 
 fn control(kind: ControlKind, label: &str) -> Control {
-    Control { kind, identifier: None, label: Some(label.into()), window: None }
+    Control { kind, identifier: None, label: Some(label.into()), window: None, origin: None }
 }
 
 fn read() -> Action {
@@ -235,6 +236,7 @@ impl Live for Gate<'_> {
             window: None,
             around: Some(Around { frame: Frame::Window, texts: vec!["Obrolan".into()] }),
             spot: None,
+            ..SeenElement::default()
         })
     }
     fn asked_spot(&self) -> Option<Spot> {
@@ -608,6 +610,7 @@ impl Offer {
             base: None,
             model_ref: "model-uji",
             secret_ref: "provider/acak",
+            price: Price { input: 1_000_000, output: 2_000_000 },
         };
         let profile_id = room.ws().connect_model(&room.at(1), &connection, &HERE).unwrap();
         room.ws().allow_cloud(&room.at(1), &HERE).unwrap();
@@ -628,6 +631,7 @@ impl Offer {
             readings: 0,
             characters: 120,
             input_ceiling: 300,
+            cost: None,
             output_tokens: 500,
         };
         room.news(1);
@@ -678,7 +682,7 @@ fn a_cloud_run_leaves_only_with_its_own_button_and_contents() {
     assert_eq!(room.studio.count("egress_approvals WHERE proof_id IS NULL"), 1);
     let job = room.ws().claim_cloud_run(&room.at(6), false).unwrap().unwrap();
     assert_eq!(job.run_id, run);
-    room.ws().dispatch_cloud_call(&room.at(7), &run, digest, false).unwrap();
+    room.ws().dispatch_cloud_call(&room.at(7), &run, digest, 300, false).unwrap();
 }
 
 #[test]
@@ -689,7 +693,7 @@ fn a_chat_that_lost_its_say_sends_nothing() {
     let run = offer.start(digest, &send, 3).unwrap();
     room.ws().claim_cloud_run(&room.at(4), false).unwrap().unwrap();
     room.ws().forbid_team(&room.at(5), &room.chat()).unwrap();
-    let refused = room.ws().dispatch_cloud_call(&room.at(6), &run, digest, false);
+    let refused = room.ws().dispatch_cloud_call(&room.at(6), &run, digest, 300, false);
     assert!(matches!(refused, Err(StoreError::Egress(EgressRefusal::NotApproved))), "{refused:?}");
 
     let offer = Offer::new();
@@ -1475,4 +1479,35 @@ fn a_press_does_not_outlive_its_five_minutes_or_its_permission() {
     room.regrant(true, 8);
     room.ws().expire_flows(T0 + 9).unwrap();
     assert!(fate(&room, &run).ends_with(" approval_expired"), "{}", fate(&room, &run));
+}
+
+/// Pantauan yang selesai dikabarkan satu kali dengan nama aplikasinya. Baris yang cocok tidak pernah ikut, dan yang
+/// dihentikan orangnya sendiri bukan kabar.
+#[test]
+fn a_watch_is_told_without_what_was_seen() {
+    let room = Room::in_charge();
+    let start = || {
+        let id = new_id();
+        let until = Until::Appears { texts: vec!["harga".into()] };
+        let action = Action::ScreenRead { window: None };
+        let vigil = Vigil { target: room.target.clone(), action, until, minutes: 60 };
+        room.ws().start_vigil(&room.at(2), &id, &vigil, EPOCH, &HERE).unwrap();
+        id
+    };
+    let (met, over, stopped) = (start(), start(), start());
+    assert!(room.news(3).is_empty());
+    room.sql(&format!("UPDATE vigils SET looks = 1, looked_at_ms = {} WHERE id = '{met}'", T0 + 3));
+    room.ws().end_vigil(&met, VigilEnd::Met(SECRET), T0 + 4).unwrap();
+    room.ws().end_vigil(&over, VigilEnd::Expired, T0 + 5).unwrap();
+    room.ws().stop_vigil(&room.at(6), &stopped).unwrap();
+    let told = room.news(7);
+    let texts: Vec<_> = told.iter().map(|letter| letter.text.as_str()).collect();
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[0].contains("Pantauan di Obrolan terpenuhi"), "{texts:?}");
+    assert!(texts[1].contains("waktunya habis"), "{texts:?}");
+    assert!(told.iter().all(|letter| !letter.text.contains(SECRET) && letter.keys.is_empty()));
+    assert!(
+        !room.text("SELECT group_concat(report_redacted_json, ' ') FROM telegram_outbox").contains("45 ribu")
+    );
+    assert!(room.news(8).is_empty());
 }

@@ -4,6 +4,7 @@
 use cosmus_ai_gateway::cloud::{self, CloudError, Connection};
 use cosmus_domain::{
     address::BaseUrl,
+    cost::{CostLimits, Price},
     new_id,
     work::{Ability, Provider, Region},
 };
@@ -37,6 +38,8 @@ pub struct CloudPreview {
     pub limits: Limits,
     /// Batas atas token masukan dari isi ini.
     pub input_ceiling: i64,
+    /// Biaya terbesarnya dengan harga koneksi ini, dalam sepersejuta dolar. Dicadangkan saat dikirim.
+    pub cost: i64,
     run_id: String,
     expected_version: i64,
     profile: (String, i64),
@@ -49,16 +52,39 @@ pub struct CloudPreview {
 pub struct NewModel {
     connection: Connection,
     key: SecretString,
+    price: Price,
+}
+
+/// Harga baru untuk koneksi yang sudah ada.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewPrice {
+    /// ID koneksi dan versinya.
+    pub model: (String, i64),
+    pub price: Price,
+}
+
+impl NewPrice {
+    pub fn act(&self) -> Act {
+        let ((id, version), Price { input, output }) = (&self.model, self.price);
+        Act::on(Presence::EnableCloud, format!("harga {id} {version} {input} {output}"))
+    }
+}
+
+/// Yang dibuktikan saat mengganti batas biaya. Bukti untuk angka lain tidak berlaku.
+pub fn cost_limits_act(limits: CostLimits) -> Act {
+    let shown = |limit: Option<i64>| limit.map_or_else(|| "-".to_owned(), |limit| limit.to_string());
+    Act::on(Presence::EnableCloud, format!("batas {} {}", shown(limits.daily), shown(limits.monthly)))
 }
 
 impl NewModel {
-    /// `base` hanya untuk layanan yang kompatibel dengan OpenAI.
+    /// `base` hanya untuk layanan yang kompatibel dengan OpenAI. `price` ditulis orangnya dari halaman harga provider.
     pub fn new(
         provider: Provider,
         region: Option<Region>,
         base: Option<&str>,
         model_ref: &str,
         key: &SecretString,
+        price: Price,
     ) -> Result<Self, AppError> {
         let key = key.expose_secret().trim();
         if !KEY_BYTES.contains(&key.len()) || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
@@ -69,19 +95,25 @@ impl NewModel {
         if !provider.accepts(region, base.as_ref()) || !provider.names(&model_ref) {
             return Err(StoreError::InvalidConnection.into());
         }
-        Ok(Self { connection: Connection { provider, region, base, model_ref }, key: key.into() })
+        Ok(Self { connection: Connection { provider, region, base, model_ref }, key: key.into(), price })
     }
 
     pub const fn connection(&self) -> &Connection {
         &self.connection
     }
 
-    /// Yang dibuktikan saat menghubungkannya. Bukti untuk tujuan atau model lain tidak berlaku.
+    pub const fn price(&self) -> Price {
+        self.price
+    }
+
+    /// Yang dibuktikan saat menghubungkannya. Bukti untuk tujuan, model, atau harga lain tidak berlaku.
     pub fn act(&self) -> Act {
         let Connection { provider, region, base, model_ref } = &self.connection;
         let region = region.map_or("", Region::as_str);
         let base = base.as_ref().map(ToString::to_string).unwrap_or_default();
-        Act::on(Presence::EnableCloud, format!("{} {region} {base} {model_ref}", provider.as_str()))
+        let Price { input, output } = self.price;
+        let to = format!("{} {region} {base} {model_ref} {input} {output}", provider.as_str());
+        Act::on(Presence::EnableCloud, to)
     }
 }
 
@@ -114,6 +146,7 @@ impl CloudPreview {
             prompt: String::new(),
             limits: LIMITS,
             input_ceiling: 0,
+            cost: 0,
             run_id,
             expected_version: task.1,
             profile: (profile.0.into(), profile.1),
@@ -125,7 +158,7 @@ impl CloudPreview {
     /// Mengisi permintaan ini tanpa mengubah apa pun.
     pub(crate) fn previewed(self, workspace: &Workspace, by: &Actor<'_>) -> Result<(Self, Job), AppError> {
         let job = workspace.preview_run(by, &self.request())?;
-        Ok((self.filled(&job)?, job))
+        Ok((self.filled(workspace, by.now_ms, &job)?, job))
     }
 
     /// Yang ditanyakan lewat chat untuk isi ini.
@@ -148,6 +181,7 @@ impl CloudPreview {
             readings: count(|kind| matches!(kind, InputKind::Reading { .. } | InputKind::Sight)),
             characters: self.system.chars().count() + self.prompt.chars().count(),
             input_ceiling: self.input_ceiling,
+            cost: Some(self.cost),
             output_tokens: self.limits.output_tokens,
             is_check: job.is_check,
         }
@@ -170,25 +204,25 @@ impl CloudPreview {
     }
 
     /// Mengisi pratinjau dari pekerjaan yang akan benar-benar dijalankan.
-    fn filled(self, job: &Job) -> Result<Self, AppError> {
+    fn filled(self, workspace: &Workspace, now_ms: i64, job: &Job) -> Result<Self, AppError> {
         let connection = connection_of(job).ok_or(StoreError::InvalidState)?;
         let request = request_for(job, LIMITS.output_tokens, CLOUD_ROOM);
         let input_ceiling = cloud::input_ceiling(&request);
         if input_ceiling > LIMITS.input_tokens {
             return Err(AppError::InputTooLong);
         }
+        let tokens = (input_ceiling, LIMITS.output_tokens);
+        let cost = workspace.most_cost(&self.profile.0, tokens, now_ms)?;
         let parcel = cloud::parcel(&connection, &request).map_err(CloudError::from)?;
         Ok(Self {
             task_title: job.title.clone(),
-            host: match &connection.base {
-                Some(base) => base.to_string(),
-                None => connection.destination().map_err(CloudError::from)?.host().to_owned(),
-            },
+            host: host_of(&connection)?,
             digest: hex(&parcel.digest()),
             connection,
             system: request.system,
             prompt: request.prompt,
             input_ceiling,
+            cost,
             ..self
         })
     }
@@ -212,6 +246,7 @@ impl AppService {
                 base: to.base.clone(),
                 model_ref: &to.model_ref,
                 secret_ref: &secret_ref,
+                price: new.price,
             };
             workspace
                 .connect_model(by, &connection, &stored(&proof))
@@ -250,6 +285,25 @@ impl AppService {
         Ok(())
     }
 
+    // Biaya
+
+    /// Berlaku mulai pengiriman berikutnya. `proof` harus untuk [`NewPrice::act`].
+    pub fn set_price(&self, new: &NewPrice, proof: Confirmation) -> Result<(), AppError> {
+        self.confirmed(&proof, new.act())?;
+        let (id, version) = &new.model;
+        self.change_now(Ability::Connect, "model.price", |workspace, by| {
+            workspace.set_price(by, id, *version, new.price, &stored(&proof))
+        })
+    }
+
+    /// Berlaku seketika. `proof` harus untuk [`cost_limits_act`] dengan angka yang sama.
+    pub fn set_cost_limits(&self, limits: CostLimits, proof: Confirmation) -> Result<(), AppError> {
+        self.confirmed(&proof, cost_limits_act(limits))?;
+        self.change_now(Ability::Connect, "cost.limit", |workspace, by| {
+            workspace.set_cost_limits(by, limits, &stored(&proof))
+        })
+    }
+
     // Izin
 
     /// Membutuhkan bukti kehadiran, karena sesudahnya isi workspace bisa keluar dari perangkat.
@@ -278,11 +332,11 @@ impl AppService {
         profile: (&str, i64),
     ) -> Result<CloudPreview, AppError> {
         let blank = CloudPreview::blank(new_id(), (task_id, expected_version), sources, profile);
-        let job = self.change_now(Ability::ChangeWork, "run.preview", |workspace, by| {
+        self.change_now(Ability::ChangeWork, "run.preview", |workspace, by| {
             must_allow_cloud(workspace)?;
-            workspace.preview_run(by, &blank.request())
-        })?;
-        blank.filled(&job)
+            let job = workspace.preview_run(by, &blank.request())?;
+            Ok(blank.filled(workspace, by.now_ms, &job))
+        })?
     }
 
     /// Menyetujui pengiriman isi yang tampil di `preview`, lalu memasukkannya ke antrean. Isinya disusun ulang di
@@ -310,8 +364,9 @@ impl AppService {
         proof: &NewProof<'_>,
     ) -> Result<String, StoreError> {
         let job = workspace.preview_run(by, &preview.request())?;
-        match preview.clone().filled(&job) {
+        match preview.clone().filled(workspace, by.now_ms, &job) {
             Ok(now) if now == *preview => workspace.start_cloud_run(by, &preview.request(), proof),
+            Err(AppError::Store(StoreError::Egress(refusal))) => Err(refusal.into()),
             _ => Err(EgressRefusal::Changed.into()),
         }
     }
@@ -331,7 +386,15 @@ pub(crate) fn connection_of(job: &Job) -> Option<Connection> {
     Some(connected(job.cloud.clone()?, job.model_ref.clone()?))
 }
 
-fn connected(target: CloudModel, model_ref: String) -> Connection {
+/// Host yang dihubungi, atau alamat dasar lengkap untuk layanan yang kompatibel.
+pub(crate) fn host_of(connection: &Connection) -> Result<String, CloudError> {
+    Ok(match &connection.base {
+        Some(base) => base.to_string(),
+        None => connection.destination()?.host().to_owned(),
+    })
+}
+
+pub(crate) fn connected(target: CloudModel, model_ref: String) -> Connection {
     Connection { provider: target.provider, region: target.region, base: target.base, model_ref }
 }
 

@@ -1,15 +1,18 @@
 //! Desktop macOS yang sebenarnya. Tiap langkah memeriksa ulang aplikasinya sendiri, tanpa memercayai pemanggil.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use cosmus_approval::{
-    Action, App, ApprovedStep, Control, Mark, SeenApp, SeenElement, Signer, Standing, StartedStep, standing,
+    Action, App, ApprovedStep, Control, Document, Mark, Place, SeenApp, SeenElement, Signer, Standing,
+    StartedStep, Way, is_same_page, is_same_site, standing,
 };
 use objc2::rc::autoreleasepool;
 
 use crate::{
-    BridgeError, Clarity, Desktop, FoundApp, OsSession, Outcome, Permission, macos, macos_apps as apps,
-    macos_ax::{self, Screen},
+    BridgeError, Clarity, Desktop, FoundApp, OsSession, Outcome, Permission, is_same_file, macos,
+    macos_apps as apps,
+    macos_ax::{self, Screen, comes_true_within},
+    macos_marker,
     macos_screen::{self, Eye, Reach},
 };
 
@@ -39,6 +42,12 @@ impl NativeDesktop {
         macos_screen::prefer_quick_reader();
     }
 
+    /// Seolah orangnya menekan satu tombol. Tidak ada yang dikirim ke mana pun.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_a_key(&self) {
+        crate::macos_hand::pretend_a_key();
+    }
+
     /// Jendelanya milik proses ini sendiri, jadi tidak butuh izin macOS.
     fn is_own_window(&self) -> bool {
         self.own.as_ref().is_some_and(|(.., pid)| u32::try_from(*pid) == Ok(std::process::id()))
@@ -51,12 +60,10 @@ impl NativeDesktop {
     }
 
     /// PID aplikasi yang tepat satu, dari penanda tangan yang sama, dan tidak terlarang untuk aksi ini.
-    fn verified(&self, app: &App, is_read_only: bool) -> Result<i32, BridgeError> {
+    fn verified(&self, app: &App, allows: impl Fn(Standing) -> bool) -> Result<i32, BridgeError> {
         let (seen, pid) = self.look(app).ok_or(BridgeError::AppChanged)?;
-        match standing(app, seen.is_developer_tool) {
-            Standing::Allowed => {}
-            Standing::ReadOnly if is_read_only => {}
-            Standing::ReadOnly | Standing::Blocked => return Err(BridgeError::Forbidden),
+        if !allows(standing(app, seen.is_developer_tool)) {
+            return Err(BridgeError::Forbidden);
         }
         if seen.copies > 1 {
             return Err(BridgeError::Ambiguous);
@@ -64,20 +71,20 @@ impl NativeDesktop {
         pid.filter(|_| seen.signer.as_ref() == Some(&app.signer)).ok_or(BridgeError::AppChanged)
     }
 
-    fn screen(&self, app: &App, is_read_only: bool) -> Result<Screen, BridgeError> {
-        let pid = self.verified(app, is_read_only)?;
+    fn screen(&self, app: &App, allows: impl Fn(Standing) -> bool) -> Result<Screen, BridgeError> {
+        let pid = self.verified(app, allows)?;
         if self.permission() == Permission::Missing {
             return Err(BridgeError::PermissionMissing);
         }
-        Screen::of(pid)
+        Screen::of(pid, self.reach(), standing(app, false) == Standing::Browser)
     }
 
-    fn eye(&self, app: &App, is_read_only: bool) -> Result<Eye, BridgeError> {
-        let pid = self.verified(app, is_read_only)?;
+    fn eye(&self, app: &App, allows: impl Fn(Standing) -> bool) -> Result<Eye, BridgeError> {
+        let pid = self.verified(app, &allows)?;
         if self.screen_permission() == Permission::Missing {
             return Err(BridgeError::ScreenPermissionMissing);
         }
-        Ok(Eye { pid, reach: self.reach(), screen: self.screen(app, is_read_only).ok() })
+        Ok(Eye { pid, reach: self.reach(), screen: self.screen(app, allows).ok() })
     }
 
     fn reach(&self) -> Reach {
@@ -90,7 +97,12 @@ impl NativeDesktop {
 
     fn act(&self, step: &StartedStep, may_go_on: &dyn Fn() -> bool) -> Result<Outcome, BridgeError> {
         let (app, action) = (&step.scope().step.target.app, &step.scope().step.action);
-        let is_read_only = action.risk().is_read_only();
+        let allows = |standing: Standing| standing.lets(action);
+        match action {
+            Action::OpenFile { file } => return self.open(app, file, may_go_on),
+            Action::OpenUrl { address } => return self.open_page(app, address, may_go_on),
+            _ => {}
+        }
         if matches!(action, Action::Launch) {
             return match self.look(app) {
                 Some((seen, _)) if seen.copies == 0 => {
@@ -100,20 +112,76 @@ impl NativeDesktop {
                     apps::launch(app, may_go_on)
                 }
                 // Sudah terbuka. Tidak ada yang perlu dilakukan.
-                _ => self.verified(app, is_read_only).map(|_| Outcome::Verified),
+                _ => self.verified(app, allows).map(|_| Outcome::Verified),
             };
         }
         let before = || {
             // Selama mencari kontrolnya, aplikasi itu bisa diganti dengan yang lain.
-            self.verified(app, is_read_only)?;
+            self.verified(app, allows)?;
             if may_go_on() { Ok(()) } else { Err(BridgeError::Withdrawn) }
         };
         if action.is_on_screen() {
-            self.eye(app, is_read_only)?.act(action, step.spot(), &before)
+            self.eye(app, allows)?.act(action, step.spot(), &before)
         } else {
-            self.screen(app, is_read_only)?.act(action, &before)
+            self.screen(app, allows)?.act(action, &before)
         }
     }
+
+    /// Terbukti bila sebuah jendela aplikasinya menyebut berkas itu sebagai dokumennya.
+    fn open(&self, app: &App, file: &Document, may_go_on: &dyn Fn() -> bool) -> Result<Outcome, BridgeError> {
+        let (seen, _) = self.look(app).ok_or(BridgeError::AppChanged)?;
+        if standing(app, seen.is_developer_tool) != Standing::Allowed {
+            return Err(BridgeError::Forbidden);
+        }
+        if seen.copies > 1 {
+            return Err(BridgeError::Ambiguous);
+        }
+        let (outcome, pid) = apps::open_file(app, file, may_go_on)?;
+        let Some(pid) = pid else { return Ok(outcome) };
+        let screen = Screen::of(pid, self.reach(), false).ok();
+        let is_shown = screen.is_some_and(|screen| comes_true_within(SHOWN, || screen.shows(&file.path)));
+        Ok(if is_shown { Outcome::Verified } else { Outcome::Uncertain })
+    }
+
+    /// Terbukti bila sebuah jendela browsernya menampilkan alamat itu. Browser yang belum berjalan ikut dibuka.
+    fn open_page(
+        &self,
+        app: &App,
+        address: &str,
+        may_go_on: &dyn Fn() -> bool,
+    ) -> Result<Outcome, BridgeError> {
+        let (seen, pid) = self.look(app).ok_or(BridgeError::AppChanged)?;
+        if standing(app, seen.is_developer_tool) != Standing::Browser {
+            return Err(BridgeError::Forbidden);
+        }
+        if seen.copies > 1 {
+            return Err(BridgeError::Ambiguous);
+        }
+        let pages = |pid| {
+            let screen = Screen::of(pid, self.reach(), true).ok();
+            screen.map(|screen| screen.pages()).unwrap_or_default()
+        };
+        let before = pid.map(pages).unwrap_or_default();
+        let (outcome, pid) = apps::open_page(app, address, may_go_on)?;
+        let Some(pid) = pid else { return Ok(outcome) };
+        let is_shown = comes_true_within(SHOWN, || has_arrived(address, &before, &pages(pid)));
+        Ok(if is_shown { Outcome::Verified } else { Outcome::Uncertain })
+    }
+}
+
+/// Alamatnya tampil, atau dialihkan ke halaman lain di situs yang sama. Halaman yang sudah tampil sebelumnya tidak
+/// membuktikan pengalihan.
+fn has_arrived(address: &str, before: &[String], now: &[String]) -> bool {
+    now.iter().any(|page| {
+        is_same_page(address, page) || (is_same_site(address, page) && !before.iter().any(|old| old == page))
+    })
+}
+
+/// Dokumen besar bisa lama terbuka. Lewat dari ini hasilnya tidak pasti.
+const SHOWN: Duration = Duration::from_secs(15);
+
+const fn anyone(standing: Standing) -> bool {
+    !matches!(standing, Standing::Blocked)
 }
 
 impl Desktop for NativeDesktop {
@@ -154,26 +222,61 @@ impl Desktop for NativeDesktop {
     }
 
     fn element(&self, app: &App, action: &Action) -> Option<SeenElement> {
-        let is_read_only = action.risk().is_read_only();
+        if let Action::OpenFile { file } = action {
+            return Some(SeenElement { matches: 1, can_do: is_same_file(file), ..SeenElement::default() });
+        }
+        let allows = |standing: Standing| standing.lets(action);
         autoreleasepool(|_| {
             if action.is_on_screen() {
-                self.eye(app, is_read_only).ok()?.see(action).ok()
+                self.eye(app, allows).ok()?.see(action).ok()
             } else {
-                self.screen(app, is_read_only).ok()?.see(action).ok()
+                self.screen(app, allows).ok()?.see(action).ok()
             }
         })
     }
 
     fn controls(&self, app: &App) -> Result<Vec<Control>, BridgeError> {
-        autoreleasepool(|_| self.screen(app, true)?.controls())
+        autoreleasepool(|_| self.screen(app, anyone)?.controls())
     }
 
     fn marks(&self, app: &App) -> Result<Vec<Mark>, BridgeError> {
-        autoreleasepool(|_| self.eye(app, true)?.marks())
+        autoreleasepool(|_| self.eye(app, anyone)?.marks())
     }
 
     fn talks(&self, app: &App) -> Result<Vec<Mark>, BridgeError> {
-        autoreleasepool(|_| self.eye(app, true)?.talks())
+        autoreleasepool(|_| self.eye(app, anyone)?.talks())
+    }
+
+    fn picture(&self, app: &App) -> Result<Vec<u8>, BridgeError> {
+        autoreleasepool(|_| {
+            let eye = self.eye(app, anyone)?;
+            // Halaman web di dalam aplikasi biasa juga bisa memuat kolom rahasia, jadi isinya ikut diperiksa.
+            let screen = Screen::of(eye.pid, self.reach(), true)?;
+            Eye { screen: Some(screen), ..eye }.picture()
+        })
+    }
+
+    fn point(&self, app: &App, action: &Action) -> Result<(), BridgeError> {
+        macos_marker::hide();
+        let words = match action {
+            Action::Invoke { .. } | Action::ScreenPress { .. } => "Tekan ini",
+            Action::SetText { .. } => "Isi ini",
+            Action::ScreenType { place: Place::On, .. } => "Isi di sini",
+            Action::ScreenType { place: Place::Right, .. } => "Isi di kanannya",
+            Action::ScreenType { place: Place::Below, .. } => "Isi di bawahnya",
+            Action::ScreenScroll { way: Way::Up, .. } => "Gulir ke atas",
+            Action::ScreenScroll { way: Way::Down, .. } => "Gulir ke bawah",
+            _ => return Err(BridgeError::Unsupported),
+        };
+        let area = autoreleasepool(|_| match action.control() {
+            Some(control) => self.screen(app, |standing| standing.lets(action))?.area_of(control),
+            None => self.eye(app, |standing| standing.lets(action))?.area_of(action),
+        })?;
+        if macos_marker::show(area, words) { Ok(()) } else { Err(BridgeError::TargetUnavailable) }
+    }
+
+    fn unpoint(&self) {
+        macos_marker::hide();
     }
 
     fn perform(&self, step: ApprovedStep, may_go_on: &dyn Fn() -> bool) -> Outcome {
@@ -186,5 +289,28 @@ impl Desktop for NativeDesktop {
             return Outcome::NotDone(BridgeError::Withdrawn);
         }
         autoreleasepool(|_| self.act(&step, &may_go_on).unwrap_or_else(Outcome::NotDone))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_arrived;
+
+    /// T154: halaman yang sudah tampil sebelumnya tidak membuktikan bahwa alamatnya baru saja terbuka.
+    #[test]
+    fn a_redirect_is_proven_only_by_a_page_that_was_not_there() {
+        let asked = "https://toko.contoh.id/masuk";
+        let pages = |pages: &[&str]| pages.iter().map(|page| (*page).to_owned()).collect::<Vec<_>>();
+        let (home, bank) = ("https://www.toko.contoh.id/beranda", "https://bank.contoh.id/");
+        for (before, now, is_shown) in [
+            (pages(&[]), pages(&[asked]), true),
+            (pages(&[asked]), pages(&[asked]), true),
+            (pages(&[bank]), pages(&[bank, home]), true),
+            (pages(&[home]), pages(&[home]), false),
+            (pages(&[]), pages(&[bank]), false),
+            (pages(&[]), pages(&[]), false),
+        ] {
+            assert_eq!(has_arrived(asked, &before, &now), is_shown, "{before:?} {now:?}");
+        }
     }
 }

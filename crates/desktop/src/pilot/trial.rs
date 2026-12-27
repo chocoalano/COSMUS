@@ -20,6 +20,7 @@ impl Shell {
     pub(crate) fn trial_strip(&self, cx: &mut Context<Self>) -> Div {
         let place = match self.page {
             Page::Office => "kantor",
+            Page::Queue => "menunggu anda",
             Page::Crew => "agen",
             Page::Tasks => "tugas",
             Page::Workflows => "jadwal",

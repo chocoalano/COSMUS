@@ -6,8 +6,13 @@ fn main() {}
 
 #[cfg(target_os = "macos")]
 fn main() {
-    macos::run();
+    if terbuka::is_open("aksesibilitas_macos") {
+        macos::run();
+    }
 }
+
+#[cfg(target_os = "macos")]
+mod terbuka;
 
 #[cfg(target_os = "macos")]
 #[path = "../../approval/tests/common/mod.rs"]
@@ -22,16 +27,18 @@ mod macos {
     };
 
     use cosmus_approval::{
-        Action, App, ApprovedStep, Control, ControlKind, Denied, Expect, Frame, SeenElement, Signer,
+        Action, App, ApprovedStep, Control, ControlKind, Denied, Expect, Frame, SeenElement, Shortcut, Signer,
     };
     use cosmus_domain::automation::Platform;
     use cosmus_platform_bridge::{BridgeError, Desktop, NativeDesktop, Outcome};
+    use dispatch2::DispatchQueue;
     use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, sel};
     use objc2_app_kit::{
         NSAccessibility, NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSButton,
-        NSSecureTextField, NSTextField, NSView, NSWindow, NSWindowStyleMask,
+        NSEventModifierFlags, NSMenu, NSMenuItem, NSSecureTextField, NSTextField, NSView, NSWindow,
+        NSWindowStyleMask,
     };
-    use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, ns_string};
+    use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string};
 
     use super::gates::{World, app};
 
@@ -49,6 +56,12 @@ mod macos {
             #[unsafe(method(send:))]
             fn send(&self, _: &NSButton) {
                 self.ivars().setStringValue(ns_string!("Terkirim"));
+            }
+
+            /// Menuliskan nama butir menunya, supaya terlihat tepat butir mana yang ditekan.
+            #[unsafe(method(tell:))]
+            fn tell(&self, item: &NSMenuItem) {
+                self.ivars().setStringValue(&item.title());
             }
         }
     );
@@ -99,6 +112,9 @@ mod macos {
             content.addSubview(&button);
         }
         window.orderFront(None);
+        ns_app.setMainMenu(Some(&menu_bar(mtm, &sender)));
+        let site = page(mtm);
+        site.orderFront(None);
         let other = self::window(mtm, "Lain");
         field(&other.contentView().unwrap(), "jauh", "nama", 10.);
         other.orderFront(None);
@@ -141,6 +157,82 @@ mod macos {
         ns_app.run();
     }
 
+    /// Bilah menu dengan butir kembar, butir terlarang, pintasan, dan submenu.
+    fn menu_bar(mtm: MainThreadMarker, sender: &Sender) -> Retained<NSMenu> {
+        let item = |title: &str, key: &str| {
+            // SAFETY: selector-nya ada pada `sender`, yang hidup selama proses ini berjalan.
+            #[expect(unsafe_code)]
+            unsafe {
+                let item = NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &NSString::from_str(title),
+                    Some(sel!(tell:)),
+                    &NSString::from_str(key),
+                );
+                item.setTarget(Some(sender));
+                item
+            }
+        };
+        let menu = |title: &str, items: Vec<Retained<NSMenuItem>>| {
+            let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
+            menu.setAutoenablesItems(false);
+            items.iter().for_each(|item| menu.addItem(item));
+            menu
+        };
+        let opener = |title: &str, items: Vec<Retained<NSMenuItem>>| {
+            let opener = NSMenuItem::new(mtm);
+            opener.setTitle(&NSString::from_str(title));
+            opener.setSubmenu(Some(&menu(title, items)));
+            opener
+        };
+        let redo = item("Ulangi", "z");
+        redo.setKeyEquivalentModifierMask(NSEventModifierFlags::Command | NSEventModifierFlags::Shift);
+        let dead = item("Buka Berkas…", "o");
+        dead.setEnabled(false);
+        let export = opener("Ekspor", vec![item("Gambar", ""), item("Teks", "")]);
+        let remove = opener("Hapus", vec![item("Semua", "")]);
+        let file = opener(
+            "Berkas",
+            vec![item("Cetak", ""), item("Cetak…", ""), item("Dokumen Baru", "n"), dead, export, remove],
+        );
+        let edit =
+            opener("Edit", vec![item("Urungkan", "z"), redo, item("Balas", "s"), item("Hapus Baris", "a")]);
+        let twins = opener("Lihat", vec![item("Besar", "f"), item("besar", "f")]);
+        let services = opener("Layanan", vec![item("Ringkas", "")]);
+        let own = opener("Editor", vec![services]);
+        menu("Utama", vec![own, file, edit, twins])
+    }
+
+    /// Jendela berisi satu halaman, dengan bingkai dari situs lain di dalamnya. Bilah alamatnya di luar halaman.
+    fn page(mtm: MainThreadMarker) -> Retained<NSWindow> {
+        let window = window(mtm, "Toko");
+        let content = window.contentView().unwrap();
+        field(&content, "https://toko.contoh.id", "alamat", 270.);
+        let area = |address: &str, inside: &NSView, height: f64| {
+            let area = NSView::initWithFrame(
+                NSView::alloc(mtm),
+                NSRect::new(NSPoint::new(0., 0.), NSSize::new(300., height)),
+            );
+            area.setAccessibilityElement(true);
+            let url = NSURL::URLWithString(&NSString::from_str(address)).unwrap();
+            area.setAccessibilityURL(Some(&url));
+            // SAFETY: NSView menerima NSString untuk perannya, menurut NSAccessibility.
+            #[expect(unsafe_code)]
+            let () = unsafe { msg_send![&*area, setAccessibilityRole: ns_string!("AXWebArea")] };
+            inside.addSubview(&area);
+            area
+        };
+        let shop = area("https://toko.contoh.id/pesanan?no=7", &content, 260.);
+        field(&shop, "", "penerima", 200.);
+        field(&shop, "", "kota", 230.);
+        let ad = area("https://iklan.contoh.com/x", &shop, 90.);
+        field(&ad, "", "penerima", 50.);
+        field(&ad, "", "surel", 20.);
+        let odd = area("about:blank", &shop, 110.);
+        field(&odd, "", "tanpa-situs", 90.);
+        window
+    }
+
     fn frame(y: f64) -> NSRect {
         NSRect::new(NSPoint::new(10., y), NSSize::new(200., 24.))
     }
@@ -170,7 +262,13 @@ mod macos {
     }
 
     fn by_id(kind: ControlKind, id: &str) -> Control {
-        Control { kind, identifier: Some(id.into()), label: None, window: Some("Laporan".into()) }
+        Control {
+            kind,
+            identifier: Some(id.into()),
+            label: None,
+            window: Some("Laporan".into()),
+            origin: None,
+        }
     }
 
     fn read(id: &str) -> Action {
@@ -187,6 +285,7 @@ mod macos {
             identifier: None,
             label: Some(label.into()),
             window: Some("Laporan".into()),
+            origin: None,
         };
         let expect =
             expected.map(|text| Expect { control: by_id(ControlKind::Text, "status"), text: text.into() });
@@ -198,7 +297,13 @@ mod macos {
     }
 
     fn perform(action: Action) -> Outcome {
-        desktop().perform(World::of(action).authorize().unwrap(), &|| true)
+        let is_shortcut = matches!(action, Action::Shortcut { .. });
+        let mut world = World::of(action);
+        if is_shortcut {
+            // Sebuah pintasan tidak menyebutkan nama butirnya. Gerbangnya selalu melihat nama yang aman.
+            world.element.as_mut().unwrap().label = Some("Simpan".into());
+        }
+        desktop().perform(world.authorize().unwrap(), &|| true)
     }
 
     fn seen(action: &Action) -> SeenElement {
@@ -212,6 +317,10 @@ mod macos {
         presses_and_proves_the_result();
         refuses_a_general_name_in_a_harmful_dialog();
         lists_controls_without_their_contents();
+        refuses_a_menu_while_an_unclear_dialog_is_open();
+        presses_exactly_one_menu_item();
+        carries_out_a_shortcut_as_its_menu_item();
+        writes_only_into_the_named_site();
         withdraws_right_before_the_effect(old);
         never_touches_an_app_it_cannot_verify();
     }
@@ -275,6 +384,172 @@ mod macos {
         assert_eq!(perform(press("Kirim", Some("Terkirim"))), Outcome::Verified);
         // Tulisan dari penekanan sebelumnya tidak membuktikan penekanan ini.
         assert_eq!(perform(press("Kirim", Some("Terkirim"))), Outcome::Uncertain);
+    }
+
+    /// Untuk menunya sendiri, macOS hanya menjawab sebuah proses dari thread utamanya.
+    fn on_main<T: Send>(ask: impl FnOnce() -> T + Send) -> T {
+        let mut answer = None;
+        DispatchQueue::main().exec_sync(|| answer = Some(ask()));
+        answer.unwrap()
+    }
+
+    fn menu(path: &[&str]) -> Action {
+        Action::Menu {
+            window: None,
+            path: path.iter().map(|name| (*name).to_owned()).collect(),
+            expect: None,
+        }
+    }
+
+    fn shortcut(shortcut: Shortcut) -> Action {
+        Action::Shortcut { window: None, shortcut, expect: None }
+    }
+
+    /// Nama butir yang benar-benar ditekan, yang ditulis butir itu sendiri ke statusnya.
+    fn is_carried_out(action: Action, title: &str) -> bool {
+        assert_eq!(
+            on_main(|| perform(action)),
+            Outcome::Uncertain,
+            "tanpa tanda, hasilnya tidak pernah pasti"
+        );
+        let since = Instant::now();
+        while since.elapsed() < Duration::from_secs(3) {
+            if status() == title {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    fn status() -> String {
+        let Outcome::Read(text) = perform(Action::Read { control: by_id(ControlKind::Text, "status") })
+        else {
+            panic!("statusnya selalu terbaca")
+        };
+        text
+    }
+
+    fn bring_forward(title: &'static str) {
+        on_main(move || {
+            let mtm = MainThreadMarker::new().unwrap();
+            let windows = NSApplication::sharedApplication(mtm).windows();
+            let window = windows.iter().find(|window| window.title().to_string() == title).unwrap();
+            window.makeMainWindow();
+        });
+        assert_eq!(on_main(|| seen(&menu(&["Berkas", "Cetak"]))).window.as_deref(), Some(title));
+    }
+
+    /// Butirnya biasa saja, tetapi dialog di depannya tidak menyebutkan apa yang sedang ditanyakan.
+    fn refuses_a_menu_while_an_unclear_dialog_is_open() {
+        bring_forward("Kosong");
+        let print = menu(&["Berkas", "Cetak"]);
+        let mut world = World::of(print.clone());
+        world.element = Some(on_main(|| seen(&print)));
+        assert_eq!(world.authorize().err(), Some(Denied::ImpactUnknown));
+        assert_eq!(on_main(|| perform(print)), Outcome::NotDone(BridgeError::Moved));
+        bring_forward("Laporan");
+    }
+
+    fn presses_exactly_one_menu_item() {
+        assert!(is_carried_out(menu(&["Berkas", "Ekspor", "Teks"]), "Teks"));
+        assert!(is_carried_out(menu(&["berkas", "ekspor", "gambar"]), "Gambar"));
+        // "Cetak" dan "Cetak…" berdampingan. Yang ditulis persis yang ditekan.
+        assert!(is_carried_out(menu(&["Berkas", "Cetak…"]), "Cetak…"));
+        assert!(is_carried_out(menu(&["Berkas", "Cetak"]), "Cetak"));
+
+        let seen = |path: &[&str]| on_main(|| seen(&menu(path)));
+        let refused = |action| match on_main(|| perform(action)) {
+            Outcome::NotDone(error) => error,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(refused(menu(&["Berkas", "Tidak ada"])), BridgeError::NotFound);
+        assert_eq!(refused(menu(&["Berkas", "Ekspor"])), BridgeError::NotFound, "hanya membuka submenu");
+        assert_eq!((seen(&["Lihat", "BESAR"]).matches, seen(&["Apple", "Tentang Mac Ini"]).matches), (2, 0));
+        assert_eq!(refused(menu(&["Lihat", "BESAR"])), BridgeError::Ambiguous);
+        assert!(!seen(&["Berkas", "Buka Berkas…"]).can_do, "sedang mati");
+        assert_eq!(refused(menu(&["Berkas", "Buka Berkas…"])), BridgeError::Moved);
+        let elsewhere = Action::Menu {
+            window: Some("Toko".into()),
+            path: vec!["Berkas".into(), "Cetak".into()],
+            expect: None,
+        };
+        assert_eq!(refused(elsewhere), BridgeError::NotFound, "jendela itu bukan yang utama");
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(status(), "Cetak", "yang ditolak tidak menekan apa pun");
+    }
+
+    fn carries_out_a_shortcut_as_its_menu_item() {
+        let seen = |chosen| on_main(|| seen(&shortcut(chosen)));
+        let known =
+            [(Shortcut::New, "Dokumen Baru"), (Shortcut::Undo, "Urungkan"), (Shortcut::Redo, "Ulangi")];
+        for (chosen, title) in known {
+            assert_eq!(seen(chosen).label.as_deref(), Some(title));
+            assert!(is_carried_out(shortcut(chosen), title), "{chosen:?}");
+        }
+        assert_eq!(seen(Shortcut::Find).matches, 2, "dua butir memakai pintasan yang sama");
+        assert_eq!(seen(Shortcut::Open).matches, 0, "sedang mati");
+        assert_eq!(seen(Shortcut::SelectAll).matches, 0, "dipasangkan ke butir terlarang");
+        // Gerbangnya menolak lebih dulu. Di sini gerbangnya sengaja tertipu.
+        let save = on_main(|| perform(shortcut(Shortcut::Save)));
+        assert_eq!(save, Outcome::NotDone(BridgeError::Moved), "⌘S dipasangkan ke Balas");
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(status(), "Ulangi");
+    }
+
+    fn browser() -> App {
+        App { id: "com.google.Chrome".into(), ..app() }
+    }
+
+    fn on_site(origin: Option<&str>, id: &str) -> Control {
+        Control { window: None, origin: origin.map(Into::into), ..by_id(ControlKind::TextField, id) }
+    }
+
+    /// Menjalankan langkah browser, dengan gerbang yang melihat elemen sebenarnya bila `is_honest`.
+    fn browse(action: Action, is_honest: bool) -> Result<Outcome, Denied> {
+        let desktop = NativeDesktop::for_own_window(browser(), app().signer);
+        let mut world = World::of(action.clone());
+        world.aim_at(&browser());
+        if is_honest {
+            world.element = desktop.element(&browser(), &action);
+        }
+        world.authorize().map(|step| desktop.perform(step, &|| true))
+    }
+
+    fn writes_only_into_the_named_site() {
+        const SHOP: Option<&str> = Some("https://toko.contoh.id");
+        let write = |origin, id| Action::SetText { control: on_site(origin, id), value: "Ani".into() };
+        let read = |origin, id| Action::Read { control: on_site(origin, id) };
+        // Bingkai iklannya juga punya kolom "penerima".
+        assert_eq!(browse(write(SHOP, "penerima"), true), Ok(Outcome::Verified));
+        assert_eq!(browse(read(SHOP, "penerima"), true), Ok(Outcome::Read("Ani".into())));
+        assert_eq!(
+            browse(read(Some("https://iklan.contoh.com"), "penerima"), true),
+            Ok(Outcome::Read(String::new()))
+        );
+        assert_eq!(
+            browse(write(SHOP, "surel"), true),
+            Err(Denied::ElementMissing),
+            "kolom milik bingkai lain"
+        );
+        assert_eq!(browse(write(SHOP, "tanpa-situs"), true), Err(Denied::ElementMissing));
+        assert_eq!(browse(write(SHOP, "alamat"), true), Err(Denied::ElementMissing), "bilah alamatnya");
+        assert_eq!(browse(write(None, "alamat"), true), Err(Denied::TargetBlocked));
+        // Adapternya menolak lagi walaupun gerbangnya tertipu.
+        for id in ["surel", "tanpa-situs", "alamat"] {
+            assert_eq!(browse(write(SHOP, id), false), Ok(Outcome::NotDone(BridgeError::NotFound)), "{id}");
+        }
+
+        let controls = NativeDesktop::for_own_window(browser(), app().signer).controls(&browser()).unwrap();
+        let sites = |id: &str| {
+            let found = controls.iter().filter(|control| control.identifier.as_deref() == Some(id));
+            found.map(|control| control.origin.as_deref()).collect::<Vec<_>>()
+        };
+        assert_eq!(sites("kota"), [SHOP]);
+        assert_eq!(sites("surel"), [Some("https://iklan.contoh.com")]);
+        assert_eq!((sites("alamat"), sites("tanpa-situs")), (vec![None], vec![None]));
+        let plain = desktop().controls(&app()).unwrap();
+        assert!(plain.iter().all(|control| control.origin.is_none()), "di aplikasi biasa tidak ada situs");
     }
 
     fn lists_controls_without_their_contents() {

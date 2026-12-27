@@ -7,7 +7,7 @@ use cosmus_workflow_engine::{
 };
 
 fn control(kind: ControlKind, label: &str) -> Control {
-    Control { kind, identifier: None, label: Some(label.into()), window: None }
+    Control { kind, identifier: None, label: Some(label.into()), window: None, origin: None }
 }
 
 fn read(target: &str) -> StepDraft {

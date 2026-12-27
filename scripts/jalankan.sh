@@ -17,6 +17,7 @@ fail() {
   exit 1
 }
 
+cargo build --locked -p cosmus-guest-door
 [ "$(uname)" = Darwin ] || exec cargo run --locked -p cosmus-desktop
 
 app=$PWD/target/debug/COSMUS.app
@@ -37,7 +38,8 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 cp crates/desktop/macos/Info.plist "$app/Contents/Info.plist"
 # -c membuat klon, sehingga binary-nya tidak memakan ruang disk dua kali.
-cp -c target/debug/cosmus "$program"
+cp -c target/debug/cosmus target/debug/cosmus-mcp "$app/Contents/MacOS/"
+codesign --force --sign "$identity" --identifier id.cosmus.pengembangan.mcp "$app/Contents/MacOS/cosmus-mcp"
 codesign --force --sign "$identity" "$app"
 # Syarat yang memuat cdhash hanya cocok dengan satu build ini saja.
 if codesign -d -r- "$app" 2>&1 | grep -q cdhash; then

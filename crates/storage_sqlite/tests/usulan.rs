@@ -128,8 +128,13 @@ fn steps_through_the_screen_are_stored_as_such() {
     let version = ws.save_workflow_version(&studio.at(0), &workflow, 1, DEFINITION).unwrap();
     ws.activate_workflow(&studio.at(0), &workflow, 2, &version).unwrap();
     let mark = Mark { text: "Tulis pesan".into(), window: None };
-    let control =
-        Control { kind: ControlKind::TextArea, identifier: None, label: Some("Isi".into()), window: None };
+    let control = Control {
+        kind: ControlKind::TextArea,
+        identifier: None,
+        label: Some("Isi".into()),
+        window: None,
+        origin: None,
+    };
     let target =
         Target { id: target, name: "Editor kerja".into(), app: app("com.contoh.editor"), grant_version: 2 };
     let actions = [

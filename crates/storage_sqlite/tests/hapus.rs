@@ -187,7 +187,7 @@ fn a_deleted_document_leaves_the_results_that_used_it() {
     assert!(matches!(delete(1), Err(StoreError::VersionConflict)), "ada versi baru yang belum dilihat");
     delete(2).unwrap();
     assert!(!everything(&studio.ws).contains(SECRET));
-    assert!(studio.ws.documents(&studio.project).unwrap().is_empty());
+    assert!(studio.ws.documents(&studio.project).unwrap().iter().all(|document| document.id != id));
     assert!(studio.ws.search(&studio.project, "kopi").unwrap().is_empty());
     let run = studio.ws.task_detail(&task).unwrap().runs.remove(0);
     assert_eq!(run.result.as_deref(), Some("Hasil kerja."));
@@ -224,7 +224,8 @@ fn a_project_is_deleted_from_the_archive_by_its_name() {
     let impact = ws.impact(Item::Project(&studio.project)).unwrap();
     assert_eq!(
         (impact.documents, impact.tasks, impact.unfinished, impact.results, impact.workflows),
-        (1, 2, 1, 1, 1)
+        (2, 2, 1, 1, 1),
+        "satu impor dan satu hasil yang disetujui"
     );
     let delete = |version: i64, name: &str| ws.delete_project(&studio.at(9), &studio.project, version, name);
     assert!(matches!(delete(1, "Kampanye"), Err(StoreError::InvalidState)), "belum diarsipkan");
@@ -303,6 +304,7 @@ fn a_deleted_workspace_loses_its_keys_and_files() {
         base: None,
         model_ref: "gpt-5",
         secret_ref: "provider/satu",
+        price: cosmus_domain::cost::Price { input: 0, output: 0 },
     };
     ws.connect_model(&by, &connection, &proof).unwrap();
     ws.keep_copy(dir.path(), T0).unwrap();

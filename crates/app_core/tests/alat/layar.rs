@@ -12,7 +12,7 @@ use cosmus_approval::{
 };
 use cosmus_domain::automation::Platform;
 use cosmus_platform_bridge::{
-    BridgeError, Clarity, Desktop, FoundApp, NativeDesktop, OsSession, Outcome, Permission,
+    BridgeError, Clarity, Desktop, FoundApp, NativeDesktop, OsSession, Outcome, Permission, is_same_file,
 };
 
 pub struct Screen {
@@ -27,6 +27,9 @@ pub struct Screen {
     pub fields: BTreeMap<String, String>,
     pub is_secret: bool,
     pub matches: usize,
+    /// Yang ditandai untuk orangnya, dan apakah tandanya masih ada.
+    pub pointed: Vec<Action>,
+    pub is_pointing: bool,
     pub effects: Vec<Action>,
     /// Akhir yang dilaporkan, bila bukan yang sebenarnya.
     pub end: Option<Outcome>,
@@ -50,6 +53,8 @@ pub struct Screen {
     pub spot: Spot,
     /// Tempat tombolnya dan tulisan di sana.
     pub around: Around,
+    /// Tombol yang ditekan Enter di jendelanya.
+    pub enters: Option<String>,
     /// Pengenal tulisan milik OS sedang tidak bekerja.
     pub is_unreadable: bool,
     /// Hanya pengenal cadangannya yang bekerja.
@@ -60,8 +65,18 @@ pub struct Screen {
     pub looks: usize,
     /// Aplikasinya menyebutkan kontrolnya lewat aksesibilitas.
     pub has_controls: bool,
+    /// Aplikasi pertamanya sebuah browser.
+    pub is_browser: bool,
+    /// Kontrol lain yang disebutkan aplikasinya, misalnya daftar pilihan atau yang berada di sebuah situs.
+    pub extra: Vec<Control>,
     /// Berapa kali aplikasi kedua, [`ledger`], terbuka.
     pub ledgers: usize,
+    /// Isi jendelanya untuk rekaman. Kosong selama kolom rahasianya terlihat.
+    pub picture: Option<Vec<u8>>,
+    /// Berapa kali jendelanya difoto.
+    pub shots: usize,
+    /// Dijalankan selagi jendelanya difoto.
+    pub during_shot: Option<Box<dyn FnOnce() + Send>>,
 }
 
 #[derive(Default)]
@@ -85,7 +100,7 @@ pub fn ledger() -> App {
 }
 
 pub fn control(kind: ControlKind, label: &str) -> Control {
-    Control { kind, identifier: None, label: Some(label.into()), window: None }
+    Control { kind, identifier: None, label: Some(label.into()), window: None, origin: None }
 }
 
 impl Default for Screen {
@@ -102,6 +117,8 @@ impl Default for Screen {
             is_secret: false,
             matches: 1,
             effects: Vec::new(),
+            pointed: Vec::new(),
+            is_pointing: false,
             end: None,
             hangs: false,
             has_let_go: false,
@@ -115,13 +132,26 @@ impl Default for Screen {
             talks: Vec::new(),
             spot: Spot { window: 1, size: (800, 600), at: (120, 80) },
             around: Around { frame: Frame::Window, texts: vec!["Laporan".into()] },
+            enters: Some("Simpan".into()),
             is_unreadable: false,
             is_rough: false,
             searches: 0,
             looks: 0,
             has_controls: true,
+            is_browser: false,
+            extra: Vec::new(),
             ledgers: 0,
+            picture: Some(b"jendela kerja".to_vec()),
+            shots: 0,
+            during_shot: None,
         }
+    }
+}
+
+impl Screen {
+    /// Identitas aplikasi pertama.
+    pub fn first(&self) -> App {
+        if self.is_browser { App { id: "com.google.Chrome".into(), ..editor() } } else { editor() }
     }
 }
 
@@ -186,13 +216,14 @@ impl Desktop for FakeDesktop {
 
     fn running(&self) -> Vec<FoundApp> {
         let screen = self.screen();
+        let first = screen.first();
         let app = |id: &str, name: &str| FoundApp {
             name: name.into(),
             app: App { id: id.into(), ..editor() },
             is_developer_tool: screen.is_developer_tool,
         };
         let mut running = vec![
-            app("com.contoh.editor", &screen.editor_name),
+            app(&first.id, &screen.editor_name),
             app("com.apple.Terminal", "Terminal"),
             app("com.contoh.aneh", "Editor\u{202E}palsu"),
         ];
@@ -204,9 +235,20 @@ impl Desktop for FakeDesktop {
 
     fn app(&self, app: &App) -> Option<SeenApp> {
         let screen = self.screen();
-        let copies = [(editor(), screen.copies), (ledger(), screen.ledgers)];
+        let copies = [(screen.first(), screen.copies), (ledger(), screen.ledgers)];
         let (_, copies) = copies.into_iter().find(|(known, _)| known.id == app.id)?;
         Some(SeenApp { signer: screen.signer.clone(), copies, is_developer_tool: screen.is_developer_tool })
+    }
+
+    fn point(&self, _: &App, action: &Action) -> Result<(), BridgeError> {
+        let mut screen = self.screen();
+        screen.pointed.push(action.clone());
+        screen.is_pointing = true;
+        Ok(())
+    }
+
+    fn unpoint(&self) {
+        self.screen().is_pointing = false;
     }
 
     fn element(&self, app: &App, action: &Action) -> Option<SeenElement> {
@@ -219,12 +261,22 @@ impl Desktop for FakeDesktop {
         if needed == Permission::Missing {
             return None;
         }
-        let label = action.label().map(ToOwned::to_owned);
+        if let Action::OpenFile { file } = action {
+            return Some(SeenElement { matches: 1, can_do: is_same_file(file), ..SeenElement::default() });
+        }
+        // Sebuah pintasan tidak menyebutkan nama butir menunya.
+        let is_shortcut = matches!(action, Action::Shortcut { .. });
+        let label = if is_shortcut { Some("Simpan") } else { action.label() }.map(ToOwned::to_owned);
         let is_there = label.as_ref().is_none_or(|label| {
-            if action.is_on_screen() {
+            if let Action::ScreenDrag { to, .. } = action {
+                screen.marks.contains(label) && screen.marks.contains(&to.text)
+            } else if action.is_on_screen() {
                 screen.marks.contains(label)
+            } else if matches!(action, Action::Menu { .. } | Action::Shortcut { .. }) {
+                true
             } else {
-                screen.fields.contains_key(label)
+                let is_listed = |control: &Control| Some(control) == action.control();
+                screen.fields.contains_key(label) || screen.extra.iter().any(is_listed)
             }
         });
         Some(SeenElement {
@@ -235,6 +287,8 @@ impl Desktop for FakeDesktop {
             window: Some("Laporan".into()),
             around: Some(screen.around.clone()),
             spot: action.mark().map(|_| screen.spot),
+            enters: screen.enters.clone(),
+            origin: action.control().and_then(|control| control.origin.clone()),
         })
     }
 
@@ -251,7 +305,8 @@ impl Desktop for FakeDesktop {
         if !screen.has_controls {
             return Err(BridgeError::TargetUnavailable);
         }
-        Ok(screen.fields.keys().map(|label| control(kind(label), label)).collect())
+        let own = screen.fields.keys().map(|label| control(kind(label), label));
+        Ok(own.chain(screen.extra.iter().cloned()).collect())
     }
 
     fn marks(&self, app: &App) -> Result<Vec<Mark>, BridgeError> {
@@ -276,6 +331,17 @@ impl Desktop for FakeDesktop {
             return Err(BridgeError::Unreadable);
         }
         Ok(screen.talks.iter().map(|text| Mark { text: text.clone(), window: None }).collect())
+    }
+
+    fn picture(&self, _: &App) -> Result<Vec<u8>, BridgeError> {
+        let mut screen = self.screen();
+        screen.shots += 1;
+        let (picture, meanwhile) = (screen.picture.clone(), screen.during_shot.take());
+        drop(screen);
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
+        }
+        picture.ok_or(BridgeError::Forbidden)
     }
 
     fn perform(&self, step: ApprovedStep, may_go_on: &dyn Fn() -> bool) -> Outcome {

@@ -17,24 +17,27 @@ enum Topic {
     Decisions,
     Results,
     Failures,
+    Sightings,
 }
 
 impl Topic {
-    const ALL: [Self; 3] = [Self::Decisions, Self::Results, Self::Failures];
+    const ALL: [Self; 4] = [Self::Decisions, Self::Results, Self::Failures, Self::Sightings];
 
     const fn tag(self) -> &'static str {
         match self {
             Self::Decisions => "keputusan",
             Self::Results => "hasil",
             Self::Failures => "gagal",
+            Self::Sightings => "pantauan",
         }
     }
 
     const fn page(self) -> Page {
         match self {
-            Self::Decisions => Page::Workflows,
+            Self::Decisions => Page::Queue,
             Self::Results => Page::Tasks,
             Self::Failures => Page::History,
+            Self::Sightings => Page::Workflows,
         }
     }
 
@@ -43,12 +46,13 @@ impl Topic {
             Self::Decisions => "Menunggu keputusan Anda",
             Self::Results => "Pekerjaan selesai",
             Self::Failures => "Ada yang berhenti",
+            Self::Sightings => "Pantauan layar",
         }
     }
 
     /// `None` bila tidak ada kabar baru sejak `seen`, atau yang dimaksud sudah tidak menunggu.
     fn body(self, now: &Attention, seen: &News) -> Option<String> {
-        let News { decisions, results, finished, failures } = now.news;
+        let News { decisions, results, finished, failures, sighted, unsighted } = now.news;
         match self {
             Self::Decisions => (decisions > seen.decisions && now.waiting.decisions > 0).then(|| {
                 format!("{} run otomasi menunggu persetujuan atau kepastian Anda.", now.waiting.decisions)
@@ -62,6 +66,13 @@ impl Topic {
             }
             Self::Failures => (failures > seen.failures)
                 .then(|| format!("{} pekerjaan gagal atau terhenti.", failures - seen.failures)),
+            Self::Sightings => {
+                let (met, over) = (sighted - seen.sighted, unsighted - seen.unsighted);
+                let met = (met > 0).then(|| format!("{met} pantauan terpenuhi."));
+                let over = (over > 0).then(|| format!("{over} pantauan berakhir sebelum terpenuhi."));
+                let lines: Vec<_> = met.into_iter().chain(over).collect();
+                (!lines.is_empty()).then(|| lines.join(" "))
+            }
         }
     }
 
@@ -71,6 +82,7 @@ impl Topic {
             Self::Decisions => news.decisions,
             Self::Results => news.results + news.finished,
             Self::Failures => news.failures,
+            Self::Sightings => news.sighted + news.unsighted,
         }
     }
 }

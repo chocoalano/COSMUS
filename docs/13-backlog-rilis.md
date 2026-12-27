@@ -34,7 +34,7 @@ Yang belum selesai pada 26 Desember 2026. Temuan audit dicatat di [11-remediasi-
 | R40 | Pencabutan lisensi dari jauh | Akses satu peserta tidak bisa ditutup sebelum masa aktifnya habis. Pakai masa aktif yang pendek |
 | R41 | Penghapusan baris dan enkripsi untuk catatan penerbit | Catatannya teks biasa di Mac pemilik produk. Pakai FileVault dan hapus dengan penyunting teks |
 | R42 | Pengiriman bukti lewat WhatsApp Business Platform | Peserta melampirkan PDF sendiri |
-| R43 | Pembaruan otomatis | Versi baru dipasang peserta dari paket baru |
+| R43 | Kunci rilis untuk pembaruan dari dalam aplikasi | Tanpa kunci itu, versi baru dipasang peserta dari paket baru. Membuatnya dijelaskan di [panduan pemilik produk](panduan/pemilik-produk.md#memperbarui-peserta). Build yang dirakit sebelum kuncinya ada tetap harus diganti lewat paket baru |
 | R44 | Kebijakan retensi, analisis kepentingan yang sah, dan DPIA sebagai dokumen tersendiri | Diperlukan sebelum uji coba diperluas. Minta pendapat penasihat hukum apakah juga menahan yang ini |
 | R45 | Uji penetrasi oleh orang lain | Risiko yang belum diketahui |
 | R46 | Paket Windows dan Linux | Lint, tes, dan perakitan paketnya lulus di CI. Belum pernah dibuka di perangkat sungguhan, runtime model lokalnya belum ada, dan paketnya tidak ditandatangani |

@@ -173,6 +173,10 @@ pub enum Asked {
         project_id: String,
         task_id: String,
     },
+    /// Memulai tugasnya, atau membuka pratinjau pengirimannya.
+    Start {
+        task_id: String,
+    },
     NewTask {
         agent_id: String,
     },
@@ -180,6 +184,15 @@ pub enum Asked {
     Agent {
         agent_id: String,
     },
+}
+
+/// Yang diminta dari pengguna ini untuk tiap agen, menurut ID agennya.
+#[derive(Debug, Default, PartialEq)]
+pub struct Calls {
+    /// Permintaannya ada di antrean persetujuan, beserta keadaannya.
+    pub waiting: HashMap<String, Notice>,
+    /// Tugasnya bisa dimulai sekarang: ID tugasnya dan label tombolnya.
+    pub ready: HashMap<String, (String, &'static str)>,
 }
 
 pub struct OfficePanel {
@@ -194,8 +207,7 @@ pub struct OfficePanel {
     /// Halaman kantor sedang tampil, dan jendelanya terlihat.
     is_shown: bool,
     is_visible: bool,
-    /// Agen yang permintaannya ada di antrean persetujuan pengguna ini, beserta keadaannya.
-    waiting: HashMap<String, Notice>,
+    calls: Calls,
     last_tick: Instant,
     ticker: Option<Task<()>>,
     _visibility: gpui::Subscription,
@@ -221,7 +233,7 @@ impl OfficePanel {
             is_paused: false,
             is_shown: false,
             is_visible: window.is_visible(),
-            waiting: HashMap::new(),
+            calls: Calls::default(),
             last_tick: cx.background_executor().now(),
             ticker: None,
             _visibility: visibility,
@@ -234,15 +246,15 @@ impl OfficePanel {
         opened: &OpenedWorkspace,
         os_reduces_motion: bool,
         is_shown: bool,
-        waiting: HashMap<String, Notice>,
+        calls: Calls,
         cx: &mut Context<Self>,
     ) {
         let active = opened.office.agents.iter().filter(|agent| agent.is_active);
         if !active.eq(&self.agents) {
             self.replace_crew(&opened.office.agents, cx);
         }
-        if self.waiting != waiting {
-            self.waiting = waiting;
+        if self.calls != calls {
+            self.calls = calls;
             cx.notify();
         }
         if self.board != opened.board {
@@ -367,7 +379,7 @@ impl OfficePanel {
 
     /// Permintaannya di antrean persetujuan.
     fn wants(&self, index: usize) -> Option<&Notice> {
-        self.waiting.get(&self.agents[index].id)
+        self.calls.waiting.get(&self.agents[index].id)
     }
 
     /// Permintaan dan kerja nyata didahulukan dari kegiatan di denah.
@@ -701,6 +713,11 @@ impl OfficePanel {
             )
         });
         let task = work.map_or_else(|| format!("{activity} · {room}"), |work| work.title.clone());
+        let start = self.calls.ready.get(&agent.id).map(|(task_id, label)| {
+            let asked = Asked::Start { task_id: task_id.clone() };
+            let ask = cx.listener(move |_, _, _, cx| cx.emit(asked.clone()));
+            button("jalankan-agen", *label, Button::Primary, true, ask).h(px(36.)).px(px(13.))
+        });
         // Permintaan yang ada di antrean ditinjau dari sana. Tombol keduanya tidak diulang di sini.
         let action = match work {
             _ if wants.is_some() => None,
@@ -717,7 +734,7 @@ impl OfficePanel {
             let ask = cx.listener(move |_, _, _, cx| cx.emit(asked.clone()));
             button(id, label, Button::Secondary, true, ask).h(px(36.)).px(px(13.)).text_color(palette.focus)
         });
-        let buttons: Vec<_> = buttons.collect();
+        let buttons: Vec<_> = start.into_iter().chain(buttons).collect();
         let who = div()
             .flex_none()
             .max_w(px(210.))

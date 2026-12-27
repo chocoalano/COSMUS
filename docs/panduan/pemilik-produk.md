@@ -25,6 +25,25 @@ Untuk orang yang menerima bukti persetujuan, menerbitkan lisensi, dan menjawab p
 3. Kirim kode dari berkas `.sha256` lewat **kanal yang berbeda**. Bila berkasnya lewat email, kirim kodenya lewat WhatsApp. Tanpa notarisasi, itu satu-satunya cara peserta memastikan paketnya asli.
 4. Kirim juga [panduan peserta](peserta.md), yang menjelaskan cara mengizinkan aplikasinya di macOS.
 
+## Memperbarui peserta
+
+Tanpa langkah ini, peserta memasang versi baru dari `.dmg` baru dengan cara yang sama seperti pertama kali. Dengan kunci rilis, mereka cukup memilih satu berkas di **Pengaturan > Pembaruan**, dan COSMUS memastikan sendiri bahwa berkasnya dari Anda.
+
+1. Buat kunci rilis satu kali, di Mac yang sama dengan kunci penerbit:
+
+   ```bash
+   cargo run --release -p cosmus-release-tool -- kunci-baru
+   ```
+
+   Kunci rahasianya masuk ke Keychain Anda dengan nama **COSMUS Penerbit Rilis** dan tidak pernah dicetak. Buat sebelum paket pertama dibagikan. Paket yang dirakit tanpa kunci ini tidak bisa diperbarui dari dalam aplikasinya.
+2. Rakit seperti biasa. `scripts/rilis-macos.sh` membaca kunci publiknya, menanamnya di aplikasi, lalu membuat `.cosmusupdate` di samping `.dmg`. Baris **Pembaruan dari dalam aplikasi: ya** muncul di akhirnya.
+3. Untuk versi berikutnya, kirim berkas `.cosmusupdate` kepada peserta yang sudah memasang COSMUS, dan `.dmg` kepada peserta baru. Berkas pembaruan tidak perlu kode `.sha256`, tetapi tetap jangan diunggah ke tautan publik karena isinya sama dengan paketnya.
+4. Coba sendiri lebih dulu di Mac yang memakai versi sebelumnya.
+
+Bila versi barunya bermasalah, versi sebelumnya masih ada di folder data COSMUS, di `pembaruan/bundel`. Peserta menutup COSMUS, mengganti nama folder itu menjadi `COSMUS Pilot.app`, lalu menyeretnya ke folder Aplikasi. Bila susunan datanya sudah berubah, versi sebelumnya menolak membuka ruang kerjanya dan menawarkan salinan yang dibuat tepat sebelum pembaruan. Pekerjaan sesudah salinan itu tidak ikut kembali, tetapi datanya disimpan 30 hari. Ini tidak berlaku bila yang berubah adalah daftar ruang kerjanya sendiri. Dalam keadaan itu, tunggu perbaikan dari Anda.
+
+Bila kunci rilis bocor, buat kunci baru, rakit `.dmg` baru, dan minta semua peserta memasangnya dari paket itu. COSMUS yang lama masih memercayai kunci yang bocor sampai diganti.
+
 ## Menerima bukti
 
 Peserta mengirim pesan yang memuat ID bukti, misalnya `CSM-7KQ2M9XA`, dengan PDF terlampir. Aplikasi tidak bisa memastikan lampirannya terkirim, jadi peserta tetap melihat **Menunggu konfirmasi** sampai Anda menjawab.

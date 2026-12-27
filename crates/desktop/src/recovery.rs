@@ -170,13 +170,15 @@ pub(crate) enum Replacing {
     WithOlder,
 }
 
-/// Kegagalan yang berasal dari datanya sendiri, sehingga salinan bisa menolong.
+/// Kegagalan yang berasal dari datanya sendiri, sehingga salinan bisa menolong. Data dari versi yang lebih baru
+/// termasuk, karena salinan dari sebelum pembaruannya masih bisa dibuka versi ini.
 const fn is_about_the_data(error: &AppError) -> bool {
     matches!(
         error,
         AppError::Store(
             StoreError::RolledBack
                 | StoreError::DamagedRow
+                | StoreError::SchemaTooNew
                 | StoreError::KeyLost
                 | StoreError::WrongKey
                 | StoreError::NotEncrypted

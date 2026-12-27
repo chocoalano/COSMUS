@@ -9,7 +9,9 @@ fn main() {}
 
 #[cfg(target_os = "macos")]
 fn main() {
-    obrolan::run(macos::check_all);
+    if terbuka::is_open("percakapan_macos") {
+        obrolan::run(macos::check_all);
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -17,11 +19,13 @@ fn main() {
 mod gates;
 #[cfg(target_os = "macos")]
 mod obrolan;
+#[cfg(target_os = "macos")]
+mod terbuka;
 
 #[cfg(target_os = "macos")]
 mod macos {
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         env,
         io::{BufRead, BufReader, Lines, Write},
         panic::{AssertUnwindSafe, catch_unwind},
@@ -35,7 +39,7 @@ mod macos {
 
     use super::{
         gates::{World, app},
-        obrolan::{NEWEST, SHOW_ONLY, answer, chat_of, messages},
+        obrolan::{CHATS, NEWEST, SHOW_ONLY, WIDE, answer, chat_of, messages},
     };
 
     /// Baris yang tampil utuh, juga di layar yang lebih pendek dari jendelanya.
@@ -49,9 +53,9 @@ mod macos {
 
     impl Stage {
         #[expect(clippy::disallowed_types, reason = "proses kedua berperan sebagai aplikasi lain")]
-        fn other() -> Self {
+        fn other(menu: &str) -> Self {
             let mut program = process::Command::new(env::current_exe().unwrap())
-                .arg(SHOW_ONLY)
+                .args([SHOW_ONLY, menu])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
@@ -98,7 +102,7 @@ mod macos {
         thread::sleep(Duration::from_millis(500));
         let mut has_passed = check_on("jendela sendiri", &Stage::Own);
         if env::var("COSMUS_UJI_KLIK").is_ok_and(|value| value == "1") {
-            let other = Stage::other();
+            let other = Stage::other("");
             thread::sleep(Duration::from_secs(1));
             let desktop = other.desktop();
             println!(
@@ -108,14 +112,30 @@ mod macos {
                 desktop.input_permission()
             );
             has_passed &= check_on("program lain", &other);
-            let replies: [Check; 4] = [
+            let replies: [Check; 5] = [
                 ("sends_exactly_what_was_shown", |stage| sends_a_reply(stage, true)),
                 ("sends_to_a_field_the_app_names", |stage| sends_a_reply(stage, false)),
                 ("leaves_what_the_person_was_writing", leaves_what_the_person_was_writing),
                 ("sends_nothing_to_a_name_that_is_not_there", sends_nothing_to_a_name_that_is_not_there),
+                ("a_person_who_types_stops_the_reply", a_person_who_types_stops_the_reply),
             ];
             has_passed &=
                 replies.map(|check| passes(check, "program lain", &other)).into_iter().all(|is_ok| is_ok);
+            drop(other);
+            let wide = Stage::other(WIDE);
+            thread::sleep(Duration::from_secs(1));
+            let below: [Check; 4] = [
+                ("lists_every_conversation_in_view", lists_every_conversation_in_view),
+                ("reads_a_conversation_below_the_window", reads_a_conversation_below_the_window),
+                ("replies_to_a_conversation_below_the_window", |stage| {
+                    replies_below_the_window(stage, BELOW, &CHATS[BELOW].0.to_lowercase());
+                }),
+                ("replies_to_a_name_typed_without_its_emoji", |stage| {
+                    replies_below_the_window(stage, WITH_EMOJI, "sopir malang");
+                }),
+            ];
+            has_passed &=
+                below.map(|check| passes(check, "menu lebar", &wide)).into_iter().all(|is_ok| is_ok);
         }
         // Sesudah ini pembaca cadangannya tetap dipakai.
         Stage::Own.desktop().prefer_quick_reader();
@@ -130,7 +150,7 @@ mod macos {
     type Check = (&'static str, fn(&Stage));
 
     fn check_on(place: &str, stage: &Stage) -> bool {
-        let checks: [Check; 3] = [
+        let checks: [Check; 5] = [
             ("lists_every_conversation_in_view", lists_every_conversation_in_view),
             ("reads_rows_the_app_calls_buttons", |stage| {
                 reads_every_conversation(stage, true, Clarity::Full)
@@ -138,6 +158,11 @@ mod macos {
             ("reads_rows_the_app_says_nothing_about", |stage| {
                 reads_every_conversation(stage, false, Clarity::Full)
             }),
+            ("reads_on_after_a_person_used_the_device", reads_on_after_a_person_used_the_device),
+            (
+                "does_nothing_while_a_person_keeps_using_the_device",
+                does_nothing_while_a_person_keeps_using_it,
+            ),
         ];
         checks.map(|check| passes(check, place, stage)).into_iter().all(|is_ok| is_ok)
     }
@@ -166,6 +191,31 @@ mod macos {
         let found: Vec<_> = names.iter().map(|name| chat_of(name)).collect();
         assert!(found.len() >= IN_VIEW, "yang ditemukan {names:?}");
         assert_eq!(found, (0..found.len()).map(Some).collect::<Vec<_>>(), "{names:?}");
+    }
+
+    /// Tidak tampil sebelum daftarnya digulir.
+    const BELOW: usize = 12;
+    const WITH_EMOJI: usize = 13;
+
+    /// Keluhan 27 Desember 2026: percakapan yang belum tampil tidak pernah ketemu, karena yang digulir menu di sebelah
+    /// kiri daftarnya. Namanya ditulis seperti orang mengetik.
+    fn reads_a_conversation_below_the_window(stage: &Stage) {
+        stage.start(true);
+        let desktop = stage.desktop();
+        assert!(!names(&desktop).iter().any(|name| chat_of(name) == Some(BELOW)), "belum tampil");
+        let names = vec![CHATS[BELOW].0.to_lowercase()];
+        let tour = Action::ScreenTour { window: None, names, way: Way::Up, pages: 3 };
+        let outcome = desktop.perform(World::of(tour).authorize().unwrap(), &|| true);
+        let Outcome::Read(text) = outcome else { panic!("{outcome:?}, klik {:?}", stage.clicked()) };
+        assert_eq!(stage.clicked(), [BELOW]);
+        let newest = messages(BELOW).pop().unwrap();
+        assert!(text.lines().any(|line| looks_same(line, &newest)), "{text}");
+    }
+
+    fn replies_below_the_window(stage: &Stage, index: usize, name: &str) {
+        stage.start(true);
+        let outcome = reply(stage, name);
+        assert_eq!((outcome, stage.ask("terkirim")), (Outcome::Verified, format!("{index}: {REPLY}")));
     }
 
     const REPLY: &str = "Baik, stok kopinya saya cek sore ini.";
@@ -202,6 +252,63 @@ mod macos {
         let outcome = reply(stage, "Tim Gudang Malang");
         assert!(matches!(outcome, Outcome::NotDone(_)), "{outcome:?}");
         assert_eq!((stage.ask("terkirim"), stage.ask("kolom")), (String::new(), String::new()));
+    }
+
+    /// Ketikan orangnya tidak pernah bercampur dengan pesan yang dikirim.
+    fn a_person_who_types_stops_the_reply(stage: &Stage) {
+        stage.start(true);
+        let (desktop, has_typed) = (stage.desktop(), Cell::new(false));
+        let type_once_it_writes = || {
+            if !has_typed.get() && !stage.ask("kolom").is_empty() {
+                has_typed.set(true);
+                desktop.pretend_a_key();
+            }
+            true
+        };
+        let name = "Tim Gudang Surabaya".to_owned();
+        let reply = Action::ScreenReply { window: None, name, value: REPLY.into() };
+        let outcome = desktop.perform(World::of(reply).authorize().unwrap(), &type_once_it_writes);
+        assert!(has_typed.get(), "{outcome:?}");
+        assert_eq!(outcome, Outcome::NotDone(BridgeError::PersonActive));
+        assert_eq!((stage.ask("terkirim"), stage.ask("kolom")), (String::new(), String::new()));
+    }
+
+    fn reads_on_after_a_person_used_the_device(stage: &Stage) {
+        stage.start(true);
+        let desktop = stage.desktop();
+        let names: Vec<_> = names(&desktop).into_iter().take(3).collect();
+        let tour = Action::ScreenTour { window: None, names, way: Way::Up, pages: 3 };
+        let has_typed = Cell::new(false);
+        let type_after_the_first = || {
+            if !has_typed.get() && !stage.clicked().is_empty() {
+                has_typed.set(true);
+                desktop.pretend_a_key();
+            }
+            true
+        };
+        let outcome = desktop.perform(World::of(tour).authorize().unwrap(), &type_after_the_first);
+        let Outcome::Read(text) = outcome else { panic!("{outcome:?}, klik {:?}", stage.clicked()) };
+        assert!(has_typed.get());
+        for (chat, part) in text.split("## ").skip(1).enumerate() {
+            let missing = messages(chat).into_iter().rev().take(NEWEST);
+            let missing: Vec<_> =
+                missing.filter(|text| !part.lines().any(|line| looks_same(line, text))).collect();
+            assert!(missing.is_empty(), "{missing:?} tidak ada di\n{part}");
+        }
+    }
+
+    fn does_nothing_while_a_person_keeps_using_it(stage: &Stage) {
+        stage.start(true);
+        let desktop = stage.desktop();
+        let names = names(&desktop);
+        let tour = Action::ScreenTour { window: None, names, way: Way::Up, pages: 3 };
+        let keep_typing = || {
+            desktop.pretend_a_key();
+            true
+        };
+        let outcome = desktop.perform(World::of(tour).authorize().unwrap(), &keep_typing);
+        assert_eq!(outcome, Outcome::NotDone(BridgeError::PersonActive));
+        assert!(stage.clicked().is_empty());
     }
 
     /// Pembaca cadangan sering salah huruf di layar biasa, termasuk di judul yang membuktikan percakapannya terbuka. Yang

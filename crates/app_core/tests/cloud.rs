@@ -3,14 +3,21 @@
 
 mod alat;
 
-use std::{fs, path::Path, time::Duration};
+use std::{
+    fs,
+    io::{self, ErrorKind},
+    path::Path,
+    time::Duration,
+};
 
 use alat::{
-    Desk, Device, code,
+    Desk, Device, PRICE, code,
     lokal::penyedia::{Provider as Fake, Script},
 };
 use cosmus_app_core::{
-    AppError, AppService, CloudPreview, Confirmation, ModelProfile, NewModel, Source, new_id, whole_workspace,
+    AppError, AppService, CloudPreview, Confirmation, ModelProfile, NewModel, NewPrice, Source,
+    cost::{CostLimits, Price},
+    cost_limits_act, new_id, whole_workspace,
 };
 use cosmus_domain::{
     SessionState,
@@ -49,7 +56,7 @@ fn join(
     model: &str,
     key: &SecretString,
 ) -> Result<String, AppError> {
-    let new = NewModel::new(provider, region, base, model, key)?;
+    let new = NewModel::new(provider, region, base, model, key, PRICE)?;
     app.connect_model(&new, proof(new.act()))
 }
 
@@ -125,18 +132,35 @@ fn connect(desk: &Desk, provider: Provider) -> Result<ModelProfile, AppError> {
     Ok(desk.board().models.iter().find(|model| model.id == id).unwrap().clone())
 }
 
+/// COSMUS masih bekerja selama ini. Berkas sementaranya bisa hilang sebelum sempat dibaca, dan isinya mungkin sudah
+/// pindah ke berkas yang terlewat, jadi seluruh foldernya dibaca ulang.
 fn contains(dir: &Path, needle: &[u8]) -> bool {
-    fs::read_dir(dir).unwrap().any(|entry| {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            return contains(&path, needle);
+    for _ in 0..20 {
+        match has(dir, needle) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            found => return found.unwrap(),
         }
+    }
+    panic!("isi foldernya terus berubah")
+}
+
+fn has(dir: &Path, needle: &[u8]) -> io::Result<bool> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
         // Windows mengunci berkas koordinasi SQLite yang sedang dibuka. Isinya hanya nomor halaman.
         if cfg!(windows) && path.to_string_lossy().ends_with("-shm") {
-            return false;
+            continue;
         }
-        fs::read(path).unwrap().windows(needle.len()).any(|part| part == needle)
-    })
+        let is_here = if path.is_dir() {
+            has(&path, needle)?
+        } else {
+            fs::read(path)?.windows(needle.len()).any(|part| part == needle)
+        };
+        if is_here {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// AC-06, AC-07: satu run yang berhasil untuk tiap provider, dan ledger menyalin angka yang dilaporkannya.
@@ -221,8 +245,12 @@ async fn connecting_and_sending_need_a_proof_for_exactly_this() {
     let app = &lab.desk.device.app;
     let keys = || lab.desk.device.vault.entries.lock().unwrap().len();
     let before = keys();
-    let new = |provider, base, model| NewModel::new(provider, None, base, model, &KEY.into()).unwrap();
+    let new = |provider, base, model| NewModel::new(provider, None, base, model, &KEY.into(), PRICE).unwrap();
     let wanted = new(Provider::Compatible, Some("https://ai.contoh.com/v1"), "model-a");
+    let priced = |price| {
+        let base = Some("https://ai.contoh.com/v1");
+        NewModel::new(Provider::Compatible, None, base, "model-a", &KEY.into(), price).unwrap()
+    };
     let old = |act| Confirmation::Os(Proof::for_test(act, Duration::from_secs(301)));
     for wrong in [
         proof(whole_workspace()),
@@ -230,6 +258,7 @@ async fn connecting_and_sending_need_a_proof_for_exactly_this() {
         proof(new(Provider::Compatible, Some("https://ai.contoh.com/v1"), "model-b").act()),
         proof(new(Provider::Compatible, Some("https://lain.contoh.com/v1"), "model-a").act()),
         proof(new(Provider::OpenAi, None, "model-a").act()),
+        proof(priced(Price { input: 0, output: 0 }).act()),
         old(wanted.act()),
     ] {
         assert_eq!(code(app.connect_model(&wanted, wrong)), "PRESENCE_REQUIRED");
@@ -365,6 +394,35 @@ async fn sending_the_same_preview_twice_is_one_run() {
     assert_eq!((lab.fake.seen().len(), lab.desk.board().ledger.total), (1, 630));
 }
 
+/// Hasil yang disetujui ikut ke pratinjau tugas berikutnya. Yang disetujui sesudah pratinjaunya dibuat tidak mengubah
+/// isi yang sudah dilihat orangnya.
+#[tokio::test]
+async fn approved_work_is_shown_in_the_next_preview_before_it_leaves() {
+    const ABOUT: &str = "Naskah Kopi Susu Pagi, buka 07.00.";
+    let lab = Lab::new(Provider::OpenAi, success(Provider::OpenAi)).await;
+    let (desk, app) = (&lab.desk, &lab.desk.device.app);
+    let run = lab.send();
+    let answer = lab.settled().await.result.unwrap();
+    let next = desk.task(Template::Script, ABOUT, &[]);
+    assert!(!lab.preview_of(&next, &[]).unwrap().prompt.contains(&answer), "belum disetujui");
+    desk.review(&lab.task, &run, Decision::Approved);
+    assert!(desk.board().documents.iter().any(|document| document.is_learned));
+    let preview = lab.preview_of(&next, &[]).unwrap();
+    assert!(preview.prompt.contains(&answer), "{}", preview.prompt);
+
+    app.set_recalls(false).unwrap();
+    assert!(!desk.board().recalls);
+    assert!(!lab.preview_of(&next, &[]).unwrap().prompt.contains(&answer));
+    app.set_recalls(true).unwrap();
+
+    let list = desk.task(Template::Checklist, ABOUT, &[]);
+    let checked = desk.start(&list, &[]).unwrap();
+    desk.until(|_| desk.status(&list) == TaskStatus::Review).await;
+    desk.review(&list, &checked, Decision::Approved);
+    assert_ne!(lab.preview_of(&next, &[]).unwrap().prompt, preview.prompt, "pratinjau baru memuat yang baru");
+    send(app, &preview);
+}
+
 /// Awal jawaban yang tidak pernah selesai.
 const PARTIAL: &str = "data: {\"type\":\"ping\"}\n\n";
 
@@ -450,6 +508,11 @@ async fn the_key_lives_only_in_the_vault() {
     let shown = format!("{:?}{:?}", device.app.opened().unwrap(), lab.preview(&[]));
     assert!(!shown.contains(KEY));
     assert!(!contains(device.dir.path(), KEY.as_bytes()));
+    // Kunci yang tercecer di folder terdalam memang ditemukan.
+    let bait = device.dir.path().join("umpan/dalam");
+    fs::create_dir_all(&bait).unwrap();
+    fs::write(bait.join("sisa"), format!("x{KEY}x")).unwrap();
+    assert!(contains(device.dir.path(), KEY.as_bytes()));
     let mut dump = String::new();
     let storage = lab.desk.storage();
     for sql in [
@@ -631,4 +694,93 @@ async fn content_over_the_limit_cannot_be_approved() {
     let few = lab.preview(&vec![source.clone(); 1]).unwrap();
     assert!(few.input_ceiling > 24_000 && few.input_ceiling <= few.limits.input_tokens);
     assert_eq!(code(lab.preview(&vec![source; 8])), "INPUT_TOO_LONG");
+}
+
+fn limit(app: &AppService, daily: Option<i64>, monthly: Option<i64>) {
+    let limits = CostLimits { daily, monthly };
+    app.set_cost_limits(limits, proof(cost_limits_act(limits))).unwrap();
+}
+
+/// D2: yang disetujui menyebut biaya terbesarnya. Sesudah selesai, yang dihitung adalah laporan providernya.
+#[tokio::test]
+async fn the_most_it_can_cost_is_shown_and_then_replaced_by_the_report() {
+    let lab = Lab::new(Provider::OpenAi, success(Provider::OpenAi)).await;
+    let preview = lab.preview(&[]).unwrap();
+    assert_eq!(preview.cost, preview.input_ceiling + 2 * preview.limits.output_tokens);
+    assert_eq!(lab.desk.board().costs.today, 0, "pratinjau tidak memakai apa pun");
+    send(&lab.desk.device.app, &preview);
+    lab.settled().await;
+    let board = lab.desk.board();
+    assert_eq!((board.costs.today, board.costs.month, board.ledger.cost), (840, 840, 840));
+}
+
+/// D2: batasnya berlaku saat ditinjau, saat dikirim, dan sekali lagi tepat sebelum isinya keluar.
+#[tokio::test]
+async fn a_limit_holds_a_request_at_every_step() {
+    let lab = Lab::new(Provider::OpenAi, success(Provider::OpenAi)).await;
+    let app = &lab.desk.device.app;
+    let preview = lab.preview(&[]).unwrap();
+    limit(app, Some(preview.cost - 1), None);
+    assert_eq!(code(lab.preview(&[])), "COST_DAILY_LIMIT");
+    assert_eq!(code(app.send_to_cloud(&preview, proof(preview.act()))), "COST_DAILY_LIMIT");
+    limit(app, None, Some(preview.cost - 1));
+    assert_eq!(code(app.send_to_cloud(&preview, proof(preview.act()))), "COST_MONTHLY_LIMIT");
+    assert_eq!(lab.desk.status(&lab.task), TaskStatus::Ready);
+
+    // Batasnya diturunkan sesudah disetujui, sebelum pekerjanya sempat berjalan.
+    limit(app, Some(preview.cost), None);
+    app.send_to_cloud(&preview, proof(preview.act())).unwrap();
+    limit(app, Some(preview.cost - 1), None);
+    let run = lab.settled().await;
+    assert_eq!((run.status, run.error_code.as_deref()), (RunStatus::Failed, Some("COST_DAILY_LIMIT")));
+    assert!(run.calls.is_empty());
+    lab.nothing_arrives().await;
+}
+
+/// Bukti untuk satu angka tidak berlaku untuk angka lain, karena menaikkannya membuat lebih banyak yang bisa keluar.
+#[tokio::test]
+async fn prices_and_limits_need_a_proof_for_exactly_these_numbers() {
+    let lab = Lab::new(Provider::OpenAi, success(Provider::OpenAi)).await;
+    let app = &lab.desk.device.app;
+    let limits = CostLimits { daily: Some(5_000_000), monthly: None };
+    let more = CostLimits { daily: Some(50_000_000), monthly: None };
+    for wrong in [
+        proof(whole_workspace()),
+        proof(cost_limits_act(more)),
+        proof(cost_limits_act(CostLimits::default())),
+    ] {
+        assert_eq!(code(app.set_cost_limits(limits, wrong)), "PRESENCE_REQUIRED");
+    }
+    let model = (lab.model.id.clone(), lab.model.version);
+    let price = NewPrice { model, price: Price { input: 3_000_000, output: 15_000_000 } };
+    let free = NewPrice { price: Price { input: 0, output: 0 }, ..price.clone() };
+    for wrong in [proof(whole_workspace()), proof(free.act()), proof(cost_limits_act(limits))] {
+        assert_eq!(code(app.set_price(&price, wrong)), "PRESENCE_REQUIRED");
+    }
+    assert_eq!(
+        (lab.desk.board().costs.limits, lab.desk.board().models[0].price),
+        (CostLimits::default(), Some(PRICE))
+    );
+    app.set_price(&price, proof(price.act())).unwrap();
+    app.set_cost_limits(limits, proof(cost_limits_act(limits))).unwrap();
+    assert_eq!(
+        (lab.desk.board().costs.limits, lab.desk.board().models[0].price),
+        (limits, Some(price.price))
+    );
+}
+
+/// Koneksi dari versi sebelum ada harga ditahan sampai harganya diisi, dan koneksinya sendiri tidak berubah.
+#[tokio::test]
+async fn a_connection_without_a_price_waits_for_one() {
+    let lab = Lab::new(Provider::OpenAi, success(Provider::OpenAi)).await;
+    let app = &lab.desk.device.app;
+    let ready = lab.preview(&[]).unwrap();
+    lab.desk.storage().connection().execute_batch("DELETE FROM model_prices").unwrap();
+    assert_eq!(code(lab.preview(&[])), "COST_UNKNOWN");
+    assert_eq!(code(app.send_to_cloud(&ready, proof(ready.act()))), "COST_UNKNOWN");
+    lab.nothing_arrives().await;
+    let price = NewPrice { model: (lab.model.id.clone(), lab.model.version), price: PRICE };
+    app.set_price(&price, proof(price.act())).unwrap();
+    lab.send();
+    assert_eq!(lab.settled().await.status, RunStatus::Succeeded);
 }

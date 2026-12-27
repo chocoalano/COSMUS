@@ -158,6 +158,9 @@ pub(super) const fn part(part: Part) -> &'static str {
         Part::Agenda => "Kalender dan Pengingat",
         Part::Telegram => "bot Telegram",
         Part::Cloud => "model AI cloud",
+        Part::Connectors => "connectors ke layanan lain",
+        Part::Guests => "agen coding yang meminta sesi",
+        Part::Voice => "bicara dan pembacaan hasil",
     }
 }
 

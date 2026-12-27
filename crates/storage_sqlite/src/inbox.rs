@@ -58,11 +58,12 @@ pub struct Received {
     pub over_limit: usize,
 }
 
-/// Tugas atau run di ruang kerja ini yang masih bisa dibuka.
+/// Tugas, run, atau pantauan di ruang kerja ini yang masih bisa dibuka.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Place {
     Task { project_id: String, id: String },
     Flow { id: String },
+    Vigil { id: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,7 +277,7 @@ impl Workspace {
 /// Yang menunggu orang di ruang kerja ini. Hanya jumlah, sehingga boleh terlihat juga selama terkunci.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Waiting {
-    /// Run yang menunggu persetujuan, atau yang akibatnya harus dipastikan.
+    /// Run yang menunggu persetujuan atau yang akibatnya harus dipastikan, dan langkah Kendali AI yang ditanyakan.
     pub decisions: usize,
     /// Hasil tugas yang belum ditinjau.
     pub results: usize,
@@ -290,6 +291,9 @@ pub struct News {
     /// Run yang selesai seluruhnya.
     pub finished: u64,
     pub failures: u64,
+    /// Pantauan yang syaratnya terpenuhi, dan yang berakhir tanpa itu.
+    pub sighted: u64,
+    pub unsighted: u64,
 }
 
 impl std::ops::AddAssign for News {
@@ -298,6 +302,8 @@ impl std::ops::AddAssign for News {
         self.results += more.results;
         self.finished += more.finished;
         self.failures += more.failures;
+        self.sighted += more.sighted;
+        self.unsighted += more.unsighted;
     }
 }
 
@@ -308,7 +314,11 @@ impl Workspace {
         let sql = "SELECT (SELECT count(*) FROM workflow_runs r JOIN workflow_versions v ON v.id = r.workflow_version_id \
                      JOIN automation_workflows w ON w.id = v.workflow_id \
                      JOIN projects p ON p.id = w.project_id AND p.status = 'active' \
-                     WHERE r.status IN ('pending_approval','needs_confirmation')), \
+                     WHERE r.status IN ('pending_approval','needs_confirmation')) \
+                     + (SELECT count(*) FROM control_steps s JOIN task_runs r ON r.id = s.run_id \
+                     AND r.status = 'running' WHERE s.status = 'waiting') \
+                     + (SELECT count(*) FROM connector_calls s JOIN task_runs r ON r.id = s.run_id \
+                     AND r.status = 'running' WHERE s.status = 'waiting'), \
                    (SELECT count(*) FROM tasks t JOIN projects p ON p.id = t.project_id AND p.status = 'active' \
                      WHERE t.status = 'review')";
         Ok(self
@@ -326,7 +336,8 @@ impl Workspace {
     pub fn news(&self, after: i64) -> Result<(News, i64), StoreError> {
         let end = self.journal_end()?;
         let mut statement = self.conn.prepare_cached(&format!(
-            "SELECT {} AS category, count(*) FROM event_journal e \
+            "SELECT CASE WHEN e.event_type IN ('control.choose','connector.choose') AND e.payload_json ->> 'status' = 'waiting' \
+             THEN 'flow.approval_waiting' ELSE {} END AS category, count(*) FROM event_journal e \
              LEFT JOIN workflow_runs r ON e.subject_type = 'flow' AND r.id = e.subject_id \
              WHERE e.sequence > ?1 AND e.sequence <= ?2 GROUP BY category HAVING category IS NOT NULL",
             category_of_event()
@@ -340,6 +351,8 @@ impl Workspace {
                 Category::ReviewReady => news.results += count,
                 Category::FlowDone => news.finished += count,
                 Category::TaskFailed | Category::FlowStopped => news.failures += count,
+                Category::VigilMet => news.sighted += count,
+                Category::VigilEnded => news.unsighted += count,
                 Category::EventSoon | Category::ReminderDue => {}
             }
         }
@@ -770,21 +783,24 @@ impl Workspace {
     }
 }
 
-/// Kolom untuk [`place`]: ID-nya, proyek tugasnya, dan apakah itu run. Yang diarsipkan tidak bisa dibuka.
+/// Kolom untuk [`place`]: ID-nya, proyek tugasnya, dan jenis yang bukan tugas. Yang diarsipkan tidak bisa dibuka.
 fn place_of(id: &str) -> String {
     format!(
         "{id}, (SELECT t.project_id FROM tasks t JOIN projects p ON p.id = t.project_id \
          WHERE t.id = {id} AND t.status <> 'archived' AND p.status = 'active'), \
-         EXISTS (SELECT 1 FROM workflow_runs r WHERE r.id = {id})"
+         CASE WHEN EXISTS (SELECT 1 FROM workflow_runs r WHERE r.id = {id}) THEN 'flow' \
+         WHEN EXISTS (SELECT 1 FROM vigils g WHERE g.id = {id}) THEN 'vigil' END"
     )
 }
 
 fn place(row: &Row<'_>, from: usize) -> rusqlite::Result<Option<Place>> {
-    let (id, project_id, is_flow): (Option<String>, Option<String>, bool) =
+    let (id, project_id, kind): (Option<String>, Option<String>, Option<String>) =
         (row.get(from)?, row.get(from + 1)?, row.get(from + 2)?);
-    Ok(id.and_then(|id| match project_id {
-        Some(project_id) => Some(Place::Task { project_id, id }),
-        None => is_flow.then_some(Place::Flow { id }),
+    Ok(id.and_then(|id| match (project_id, kind.as_deref()) {
+        (Some(project_id), _) => Some(Place::Task { project_id, id }),
+        (None, Some("flow")) => Some(Place::Flow { id }),
+        (None, Some(_)) => Some(Place::Vigil { id }),
+        (None, None) => None,
     }))
 }
 
@@ -836,7 +852,10 @@ fn category_of_event() -> String {
            WHEN e.event_type = 'flow.end' AND e.payload_json ->> 'status' = 'succeeded' AND NOT {HAS_LATER} \
              THEN 'flow.succeeded' \
            WHEN e.event_type = 'flow.stage' AND e.payload_json ->> 'status' = 'succeeded' THEN 'flow.succeeded' \
-           WHEN e.event_type = 'flow.stage' THEN 'flow.stopped' END"
+           WHEN e.event_type = 'flow.stage' THEN 'flow.stopped' \
+           WHEN e.event_type = 'vigil.end' AND e.payload_json ->> 'status' = 'met' THEN 'vigil.met' \
+           WHEN e.event_type = 'vigil.end' AND coalesce(e.payload_json ->> 'code', '') <> 'cancelled' \
+             THEN 'vigil.ended' END"
     )
 }
 
@@ -844,11 +863,13 @@ fn category_of_event() -> String {
 fn own_events(tx: &Connection, cursor: i64) -> Result<(Vec<Captured>, i64), StoreError> {
     let mut statement = tx.prepare_cached(&format!(
         "SELECT * FROM (SELECT e.sequence, e.subject_id, e.created_at_ms, {} AS category, \
-         coalesce(t.title, w.title, '') FROM event_journal e \
+         coalesce(t.title, w.title, a.display_name, '') FROM event_journal e \
          LEFT JOIN tasks t ON e.subject_type = 'task' AND t.id = e.subject_id \
          LEFT JOIN workflow_runs r ON e.subject_type = 'flow' AND r.id = e.subject_id \
          LEFT JOIN workflow_versions v ON v.id = r.workflow_version_id \
-         LEFT JOIN automation_workflows w ON w.id = v.workflow_id WHERE e.sequence > ?1) \
+         LEFT JOIN automation_workflows w ON w.id = v.workflow_id \
+         LEFT JOIN vigils g ON e.subject_type = 'vigil' AND g.id = e.subject_id \
+         LEFT JOIN automation_targets a ON a.id = g.target_id WHERE e.sequence > ?1) \
          WHERE category IS NOT NULL ORDER BY sequence LIMIT ?2",
         category_of_event()
     ))?;

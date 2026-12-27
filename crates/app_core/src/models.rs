@@ -34,7 +34,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use crate::Settings;
+use crate::{LocalModel, Settings};
 
 /// Awalan `model_ref` model lokal. Sesudahnya hash filenya.
 const SCHEME: &str = "gguf:";
@@ -159,6 +159,21 @@ impl LocalModels {
         self.parts.launcher.is_supported()
             && model.check.as_ref().is_some_and(passed)
             && self.is_present(model)
+    }
+
+    /// Apakah AI di perangkat ini bisa dipakai, tanpa memuat modelnya.
+    pub fn condition(&self) -> Result<LocalModel, StoreError> {
+        if !self.parts.launcher.is_supported() {
+            return Ok(LocalModel::Unsupported);
+        }
+        let models = self.registry().models()?;
+        Ok(if models.is_empty() {
+            LocalModel::NotInstalled
+        } else if self.parts.runtime.is_dir() && models.iter().any(|model| self.is_usable(model)) {
+            LocalModel::Ready
+        } else {
+            LocalModel::Broken
+        })
     }
 
     /// Konteks untuk uji load: yang terbesar yang muat di perangkat ini.

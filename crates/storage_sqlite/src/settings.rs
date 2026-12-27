@@ -20,6 +20,10 @@ pub struct DeviceSettings {
     pub notifies: bool,
     /// Suara peringatan OS bersama pemberitahuannya.
     pub notify_sound: bool,
+    /// Hasil tugas yang instruksinya didikte dibacakan begitu siap.
+    pub reads_dictated: bool,
+    /// Tempat tiap langkah Kendali AI ditandai sebentar di layar sebelum dikerjakan.
+    pub is_calm: bool,
 }
 
 impl Default for DeviceSettings {
@@ -32,6 +36,8 @@ impl Default for DeviceSettings {
             keep_running: false,
             notifies: true,
             notify_sound: false,
+            reads_dictated: false,
+            is_calm: false,
         }
     }
 }
@@ -48,7 +54,7 @@ pub struct OfficePreferences {
 impl Registry {
     pub fn device_settings(&self) -> Result<DeviceSettings, StoreError> {
         let sql = "SELECT lock_after_minutes, theme, unload_model_after_minutes, keep_running, notifies, \
-                   notify_sound FROM device_settings";
+                   notify_sound, reads_dictated, is_calm FROM device_settings";
         let stored = self.conn.query_row(sql, [], |row| {
             Ok(DeviceSettings {
                 lock_after_minutes: row.get(0)?,
@@ -57,6 +63,8 @@ impl Registry {
                 keep_running: row.get(3)?,
                 notifies: row.get(4)?,
                 notify_sound: row.get(5)?,
+                reads_dictated: row.get(6)?,
+                is_calm: row.get(7)?,
             })
         });
         Ok(stored.optional()?.unwrap_or_default())
@@ -76,6 +84,8 @@ impl Registry {
             keep_running,
             notifies,
             notify_sound,
+            reads_dictated,
+            is_calm,
         } = *settings;
         if [lock_after_minutes, unload_model_after_minutes].iter().any(|minutes| !(1..=60).contains(minutes))
         {
@@ -84,8 +94,8 @@ impl Registry {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
             "INSERT OR REPLACE INTO device_settings (slot, lock_after_minutes, theme, changed_by, updated_at_ms, \
-             unload_model_after_minutes, keep_running, notifies, notify_sound) \
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             unload_model_after_minutes, keep_running, notifies, notify_sound, reads_dictated, is_calm) \
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 lock_after_minutes,
                 theme.as_str(),
@@ -94,7 +104,9 @@ impl Registry {
                 unload_model_after_minutes,
                 keep_running,
                 notifies,
-                notify_sound
+                notify_sound,
+                reads_dictated,
+                is_calm
             ],
         )?;
         let details = json!({
@@ -104,6 +116,8 @@ impl Registry {
             "keep_running": keep_running,
             "notifies": notifies,
             "notify_sound": notify_sound,
+            "reads_dictated": reads_dictated,
+            "is_calm": is_calm,
         });
         self.record(
             &tx,

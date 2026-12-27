@@ -14,12 +14,18 @@ use secrecy::SecretString;
 use unicode_segmentation::UnicodeSegmentation;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::{theme, widgets};
+use crate::{
+    text::{self, Notice, Tone},
+    theme,
+    widgets::{self, Look},
+};
 
 const DOT: &str = "•";
 const LINE: f32 = 22.;
 /// Jarak atas dan bawah teks di kolom banyak baris.
 const INSET: f32 = 8.;
+/// Yang boleh melewati batas di kolom yang [`TextField::roomy`], supaya tempelan yang kepanjangan masih bisa diperbaiki.
+const SPARE: usize = 20_000;
 
 actions!(
     kolom,
@@ -155,6 +161,11 @@ pub struct TextField {
     label: SharedString,
     placeholder: SharedString,
     max_chars: usize,
+    is_roomy: bool,
+    /// Namanya tampil di atas kolomnya, juga sesudah kolomnya terisi.
+    is_titled: bool,
+    /// Berapa karakter yang tidak muat pada tempelan atau ketikan terakhir.
+    lost: usize,
     focus: FocusHandle,
     content: Zeroizing<String>,
     selected: Range<usize>,
@@ -168,6 +179,10 @@ pub struct TextField {
     scroll: ScrollHandle,
     /// Kursornya baru berpindah, jadi harus terlihat.
     follows_cursor: bool,
+    /// Kolomnya berisi perintah, jadi boleh diisi dengan bicara.
+    takes_speech: bool,
+    /// Tempat hasil dikte. Hilang begitu isinya diubah dengan cara lain.
+    spoken: Option<Range<usize>>,
 }
 
 impl EventEmitter<Submitted> for TextField {}
@@ -193,6 +208,9 @@ impl TextField {
             label: label.into(),
             placeholder: placeholder.into(),
             max_chars,
+            is_roomy: false,
+            is_titled: false,
+            lost: 0,
             focus: cx.focus_handle().tab_stop(true),
             // Cukup besar agar isi rahasia tidak pernah berpindah tempat di memori dan meninggalkan salinan.
             content: Zeroizing::new(String::with_capacity(match kind {
@@ -208,12 +226,35 @@ impl TextField {
             rows: 1,
             scroll: ScrollHandle::new(),
             follows_cursor: false,
+            takes_speech: false,
+            spoken: None,
         }
+    }
+
+    /// Boleh diisi dengan bicara. Tanpa ini kolomnya menolak hasil dikte, dan kolom rahasia selalu menolaknya.
+    pub fn takes_speech(self) -> Self {
+        Self { takes_speech: matches!(self.kind, Kind::Text | Kind::Lines), ..self }
     }
 
     /// Tinggi kolom banyak baris.
     pub fn rows(self, rows: usize) -> Self {
         Self { rows, ..self }
+    }
+
+    /// Menerima teks yang lewat dari batasnya dan menyebut kelebihannya, bukan memotongnya. Pemakainya wajib memeriksa
+    /// [`Self::excess`].
+    pub fn roomy(self) -> Self {
+        Self { is_roomy: true, ..self }
+    }
+
+    /// Menampilkan namanya di atas kolom, sebagai ganti contoh di dalamnya.
+    pub fn titled(self) -> Self {
+        Self { is_titled: true, placeholder: SharedString::default(), ..self }
+    }
+
+    /// Jumlah karakter yang lewat dari batasnya.
+    pub fn excess(&self) -> usize {
+        self.content.chars().count().saturating_sub(self.max_chars)
     }
 
     /// Isi awal, sebelum kolomnya pernah tampil.
@@ -244,8 +285,38 @@ impl TextField {
         secret
     }
 
+    /// Menyediakan tempat hasil dikte, di kursornya atau menggantikan yang sedang dipilih. `false` bila kolomnya menolak.
+    pub fn begin_speech(&mut self, cx: &mut Context<Self>) -> bool {
+        self.spoken = self.takes_speech.then(|| self.selected.clone());
+        cx.notify();
+        self.is_hearing()
+    }
+
+    pub fn is_hearing(&self) -> bool {
+        self.spoken.is_some()
+    }
+
+    /// Seluruh yang terdengar sejauh ini, menggantikan yang ditulis sebelumnya. `false` bila tempatnya sudah tidak ada.
+    pub fn hears(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(place) = self.spoken.take() else { return false };
+        let touches = self.content[..place.start].chars().next_back().is_some_and(|c| !c.is_whitespace());
+        let written = self.replace(place, &format!("{}{text}", if touches { " " } else { "" }));
+        self.selected = written.end..written.end;
+        (self.is_reversed, self.marked, self.spoken) = (false, None, Some(written));
+        window.notify_text_input_changed(&self.focus);
+        cx.notify();
+        true
+    }
+
+    pub fn end_speech(&mut self, cx: &mut Context<Self>) {
+        self.spoken = None;
+        cx.notify();
+    }
+
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.content.zeroize();
+        self.spoken = None;
+        self.lost = 0;
         self.selected = 0..0;
         self.is_reversed = false;
         self.marked = None;
@@ -285,8 +356,14 @@ impl TextField {
         self.content.char_indices().nth(chars).map_or(self.content.len(), |(index, _)| index)
     }
 
-    /// Membuang yang tidak boleh masuk ke kolom ini, termasuk baris baru dari tempelan.
-    fn accepted(&self, text: &str, room: usize) -> Zeroizing<String> {
+    /// Membuang yang tidak boleh masuk ke kolom ini. Di kolom satu baris, baris baru dan tab menjadi spasi, supaya
+    /// katanya tidak menyatu.
+    fn accepted(&self, text: &str) -> Zeroizing<String> {
+        let is_break = |c: char| matches!(c, '\n' | '\r' | '\t');
+        if self.kind == Kind::Text && text.contains(is_break) {
+            let parts: Vec<_> = text.split(is_break).filter(|part| !part.is_empty()).collect();
+            return self.accepted(&parts.join(" "));
+        }
         let allowed = |c: &char| match self.kind {
             Kind::Pin => c.is_ascii_digit(),
             Kind::Text | Kind::Passphrase => !c.is_control(),
@@ -294,7 +371,7 @@ impl TextField {
             Kind::Reader => false,
         };
         let mut accepted = Zeroizing::new(String::with_capacity(text.len()));
-        accepted.extend(text.chars().filter(allowed).take(room));
+        accepted.extend(text.chars().filter(allowed));
         accepted
     }
 
@@ -304,9 +381,13 @@ impl TextField {
         }
         self.follows_cursor = true;
         let kept = self.content.chars().count() - self.content[range.clone()].chars().count();
-        let text = self.accepted(text, self.max_chars.saturating_sub(kept));
-        self.content.replace_range(range.clone(), &text);
-        range.start..range.start + text.len()
+        let text = self.accepted(text);
+        let room = self.max_chars + if self.is_roomy { SPARE } else { 0 };
+        let room = room.saturating_sub(kept);
+        self.lost = text.chars().count().saturating_sub(room);
+        let end = text.char_indices().nth(room).map_or(text.len(), |(index, _)| index);
+        self.content.replace_range(range.clone(), &text[..end]);
+        range.start..range.start + end
     }
 
     // Gerak dan pilihan
@@ -464,6 +545,50 @@ impl TextField {
         }
     }
 
+    fn cut_to_limit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((end, _)) = self.content.char_indices().nth(self.max_chars) {
+            self.content.truncate(end);
+            (self.lost, self.marked) = (0, None);
+            self.move_to(end, window, cx);
+            window.notify_text_input_changed(&self.focus);
+        }
+    }
+
+    /// Yang perlu diketahui tentang panjangnya. Kolom rahasia tidak pernah menyebutnya.
+    fn length_note(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let (used, most) = (self.content.chars().count(), text::count(self.max_chars));
+        let row = div().w_full().flex().flex_wrap().items_center().gap_2();
+        if self.is_secret() || self.kind == Kind::Reader {
+            return None;
+        }
+        if self.excess() > 0 {
+            let note = format!(
+                "{} dari {most} karakter. Kurangi {} lagi.",
+                text::count(used),
+                text::count(self.excess())
+            );
+            let cut = widgets::button(
+                format!("{}-potong", self.id),
+                "Potong sampai batasnya",
+                Look::Secondary,
+                true,
+                cx.listener(|field, _, window, cx| field.cut_to_limit(window, cx)),
+            );
+            return Some(row.child(widgets::chip("panjang", &Notice::new(Tone::Danger, note))).child(cut));
+        }
+        if self.lost > 0 {
+            let note = format!(
+                "Batasnya {most} karakter, jadi {} karakter terakhir tidak ikut.",
+                text::count(self.lost)
+            );
+            return Some(row.child(widgets::chip("panjang", &Notice::new(Tone::Attention, note))));
+        }
+        let is_near = self.is_roomy && used * 5 >= self.max_chars * 4;
+        is_near.then(|| {
+            row.child(widgets::muted("panjang", format!("{} dari {most} karakter", text::count(used))))
+        })
+    }
+
     fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
         match self.kind {
             Kind::Lines => self.replace_text_in_range(None, "\n", window, cx),
@@ -591,6 +716,7 @@ impl EntityInputHandler for TextField {
         cx: &mut Context<Self>,
     ) {
         let written = self.replace(self.target(range.as_ref()), text);
+        self.spoken = None;
         self.selected = written.end..written.end;
         self.is_reversed = false;
         self.marked = None;
@@ -607,6 +733,7 @@ impl EntityInputHandler for TextField {
         cx: &mut Context<Self>,
     ) {
         let written = self.replace(self.target(range.as_ref()), text);
+        self.spoken = None;
         self.marked = (!written.is_empty()).then(|| written.clone());
         let start = self.to_utf16(written.start);
         self.selected = selected.map_or(written.end..written.end, |selected| {
@@ -702,13 +829,16 @@ impl Render for TextField {
             .line_height(px(LINE))
             .focus(widgets::ring);
         let lines = Lines { field: cx.entity() };
-        if self.is_tall() {
+        let field = if self.is_tall() {
             let height = LINE * self.rows as f32 + 2. * INSET + 2.;
             field.h(px(height)).py(px(INSET)).overflow_y_scroll().track_scroll(&self.scroll).child(lines)
         } else {
             let beacon = widgets::beacon(self.focus.clone());
             field.h(px(40.)).flex().items_center().overflow_hidden().child(lines).child(beacon)
-        }
+        };
+        let title = self.is_titled.then(|| widgets::muted("nama-kolom", self.label.clone()).mb_1());
+        let column = div().id(SharedString::from(format!("{}-kolom", self.id)));
+        column.w_full().flex().flex_col().gap_1().children(title).child(field).children(self.length_note(cx))
     }
 }
 
@@ -974,6 +1104,46 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_pasted_text_never_loses_its_end_or_joins_its_words_silently(cx: &mut TestAppContext) {
+        let paste = |text: &str, cx: &mut gpui::VisualTestContext| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+            cx.simulate_keystrokes(shortcut!("a"));
+            cx.simulate_keystrokes(shortcut!("v"));
+            cx.run_until_parked();
+        };
+        let note = |field: &Entity<TextField>, cx: &mut gpui::VisualTestContext| {
+            field.read_with(cx, |field, _| (field.excess(), field.lost))
+        };
+        // Satu baris: barisnya menjadi spasi, dan yang tidak muat disebut.
+        let (field, cx) = open(Kind::Text, cx);
+        paste("Laporan\r\nmingguan\n", cx);
+        assert_eq!(text(&field, cx), "Laporan mingguan");
+        paste(&"é".repeat(130), cx);
+        assert_eq!((text(&field, cx).chars().count(), note(&field, cx)), (100, (0, 30)));
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(note(&field, cx), (0, 0), "pesannya hilang begitu muat lagi");
+    }
+
+    /// Kolom yang isinya dikirim ke aplikasi lain tidak memotong apa pun sendiri.
+    #[gpui::test]
+    fn a_roomy_field_keeps_what_is_too_long_until_the_person_cuts_it(cx: &mut TestAppContext) {
+        cx.update(bind_keys);
+        let (field, cx) = cx
+            .add_window_view(|_, cx| TextField::new("uji", Kind::Lines, "Uji", "", 100, cx).rows(3).roomy());
+        field.update_in(cx, |field, window, cx| field.focus.focus(window, cx));
+        let long = format!("{}\n👩‍👩‍👧 akhir", "x".repeat(110));
+        cx.write_to_clipboard(ClipboardItem::new_string(long.clone()));
+        cx.simulate_keystrokes(shortcut!("v"));
+        cx.run_until_parked();
+        assert_eq!(text(&field, cx), long);
+        assert_eq!(field.read_with(cx, |field, _| field.excess()), long.chars().count() - 100);
+        let place = cx.debug_bounds("uji-potong").expect("tombol potong").center();
+        cx.simulate_click(place, gpui::Modifiers::default());
+        assert_eq!(text(&field, cx), "x".repeat(100));
+        assert!(cx.debug_bounds("uji-potong").is_none());
+    }
+
+    #[gpui::test]
     fn a_reader_can_be_selected_but_never_changed(cx: &mut TestAppContext) {
         let (field, cx) = open(Kind::Reader, cx);
         field.update_in(cx, |field, window, cx| field.set_text("é satu\ndua", window, cx));
@@ -996,5 +1166,105 @@ mod tests {
         );
         cx.simulate_keystrokes(shortcut!("c"));
         assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("sa"));
+    }
+
+    /// T162: hanya kolom perintah yang bisa diisi dengan bicara. Kolom rahasia menolaknya, juga bila ditandai keliru.
+    #[gpui::test]
+    fn only_a_field_for_commands_is_filled_by_speech(cx: &mut TestAppContext) {
+        let kinds = [Kind::Text, Kind::Lines, Kind::Pin, Kind::Passphrase, Kind::Reader];
+        for (kind, is_flagged) in kinds.into_iter().flat_map(|kind| [(kind, true), (kind, false)]) {
+            let window = cx.add_window(|_, cx| {
+                let field = TextField::new("uji", kind, "", "", 64, cx);
+                if is_flagged { field.takes_speech() } else { field }
+            });
+            let heard = window.update(cx, |field, window, cx| {
+                let begins = field.begin_speech(cx);
+                assert_eq!((field.hears("9182", window, cx), field.is_hearing()), (begins, begins));
+                (begins, field.text().to_owned())
+            });
+            let takes = is_flagged && matches!(kind, Kind::Text | Kind::Lines);
+            assert_eq!(heard.unwrap(), (takes, if takes { "9182" } else { "" }.to_owned()), "{kind:?}");
+        }
+    }
+
+    /// Yang terdengar menggantikan yang terdengar sebelumnya, dan tulisan di sekitarnya tidak tersentuh.
+    #[gpui::test]
+    fn what_is_heard_goes_where_the_cursor_was(cx: &mut TestAppContext) {
+        cx.update(bind_keys);
+        let (field, cx) =
+            cx.add_window_view(|_, cx| TextField::new("uji", Kind::Lines, "Uji", "", 40, cx).takes_speech());
+        field.update_in(cx, |field, window, cx| field.focus.focus(window, cx));
+        cx.run_until_parked();
+        let begin = |cx: &mut gpui::VisualTestContext| {
+            assert!(field.update_in(cx, |field, _, cx| field.begin_speech(cx)));
+        };
+        let hears = |said: &str, cx: &mut gpui::VisualTestContext| {
+            field.update_in(cx, |field, window, cx| field.hears(said, window, cx))
+        };
+        cx.simulate_input("awal akhir");
+        for _ in 0..6 {
+            cx.simulate_keystrokes("left");
+        }
+        begin(cx);
+        for (said, whole) in [
+            ("rapat", "awal rapat akhir"),
+            ("rapat besok", "awal rapat besok akhir"),
+            ("lapor", "awal lapor akhir"),
+        ] {
+            assert!(hears(said, cx));
+            assert_eq!(text(&field, cx), whole);
+        }
+
+        // Yang diketik orangnya menang, dan yang terdengar sesudahnya tidak masuk lagi.
+        cx.simulate_input("!");
+        assert!(!field.read_with(cx, |field, _| field.is_hearing()));
+        assert!(!hears("kata terlambat", cx));
+        assert_eq!(text(&field, cx), "awal lapor! akhir");
+
+        // Yang sedang dipilih digantikan, dan batas panjangnya tetap berlaku.
+        cx.simulate_keystrokes(shortcut!("a"));
+        begin(cx);
+        assert!(hears(&"kata ".repeat(20), cx));
+        assert_eq!(text(&field, cx).chars().count(), 40);
+        field.update(cx, TextField::end_speech);
+        assert!(!hears("lagi", cx));
+    }
+
+    /// Mengosongkan, mengganti isi, dan menghapus satu huruf semuanya mengakhiri dikte.
+    #[gpui::test]
+    fn any_other_change_ends_the_dictation(cx: &mut TestAppContext) {
+        cx.update(bind_keys);
+        let (field, cx) =
+            cx.add_window_view(|_, cx| TextField::new("uji", Kind::Lines, "Uji", "", 40, cx).takes_speech());
+        field.update_in(cx, |field, window, cx| field.focus.focus(window, cx));
+        cx.run_until_parked();
+        type Change = fn(&mut gpui::VisualTestContext, &Entity<TextField>);
+        let changes: [(&str, Change); 6] = [
+            ("dikosongkan", |cx, field| {
+                field.update_in(cx, |field, window, cx| field.clear(window, cx));
+            }),
+            ("diganti", |cx, field| {
+                field.update_in(cx, |field, window, cx| field.set_text("lain", window, cx));
+            }),
+            ("satu huruf dihapus", |cx, _| cx.simulate_keystrokes("backspace")),
+            ("dipotong", |cx, _| {
+                cx.simulate_keystrokes(shortcut!("a"));
+                cx.simulate_keystrokes(shortcut!("x"));
+            }),
+            ("ditempel", |cx, _| {
+                cx.write_to_clipboard(ClipboardItem::new_string("tempel".into()));
+                cx.simulate_keystrokes(shortcut!("v"));
+            }),
+            ("baris baru", |cx, _| cx.simulate_keystrokes("enter")),
+        ];
+        for (name, change) in changes {
+            field.update_in(cx, |field, window, cx| {
+                field.set_text("", window, cx);
+                assert!(field.begin_speech(cx));
+                assert!(field.hears("satu dua", window, cx));
+            });
+            change(cx, &field);
+            assert!(!field.read_with(cx, |field, _| field.is_hearing()), "{name}");
+        }
     }
 }

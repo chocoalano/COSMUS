@@ -4,13 +4,14 @@
 use std::fmt::Write;
 
 use cosmus_approval::{
-    Action, Control, ControlKind, Expect, Mark, Place, PlanError, canonical, is_prohibited, looks_same,
+    Action, Control, ControlKind, Expect, Mark, Place, PlanError, Standing, canonical, is_prohibited,
+    looks_same,
 };
 use cosmus_domain::{
     automation::{ActionKey, LABEL_CHARS, STEPS_PER_RUN},
     is_readable,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use thiserror::Error;
 
@@ -22,7 +23,7 @@ const MATERIAL_CHARS: usize = 8_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Item {
+pub(crate) enum Item {
     Control(Control),
     Mark(Mark),
 }
@@ -107,29 +108,22 @@ struct Suggested {
 
 impl Offer {
     /// Yang kembar, terlarang, tidak terbaca, atau tidak bisa dipakai dengan izin sekarang tidak ikut.
-    pub fn new(target_id: &str, allowed: &[ActionKey], controls: &[Control], marks: &[Mark]) -> Self {
+    pub fn new(
+        target_id: &str,
+        standing: Standing,
+        allowed: &[ActionKey],
+        controls: &[Control],
+        marks: &[Mark],
+    ) -> Self {
         let may = |key| allowed.contains(&key);
-        let is_usable = |control: &&Control| match control.kind {
-            ControlKind::Button | ControlKind::CheckBox => may(ActionKey::Invoke),
-            ControlKind::TextField | ControlKind::TextArea => may(ActionKey::Read) || may(ActionKey::SetText),
-            ControlKind::Text => may(ActionKey::Read),
-        };
-        let is_single = |mark: &&Mark| {
-            let twins = marks
-                .iter()
-                .filter(|other| other.window == mark.window && looks_same(&other.text, &mark.text));
-            twins.count() == 1
-        };
-        let is_offered = |mark: &&Mark| {
-            // Tulisan yang hanya berisi tanda baca terbaca sama dengan teks kosong.
-            is_readable(&mark.text, LABEL_CHARS)
-                && !looks_same(&mark.text, "")
-                && !is_prohibited(&mark.text)
-                && is_single(mark)
-        };
         let can_click = may(ActionKey::ScreenType) || may(ActionKey::ScreenPress);
-        let marks = marks.iter().filter(|_| can_click).filter(is_offered).cloned().map(Item::Mark);
-        let items = controls.iter().filter(is_usable).cloned().map(Item::Control).chain(marks);
+        let marks = marks.iter().filter(|mark| can_click && is_offered(mark, marks)).cloned().map(Item::Mark);
+        let items = controls
+            .iter()
+            .filter(|control| is_usable(control, standing, allowed))
+            .cloned()
+            .map(Item::Control)
+            .chain(marks);
         let mut room = MATERIAL_CHARS;
         let items = items.take(ITEMS).take_while(|item| {
             let size = item.describe().chars().count();
@@ -163,20 +157,18 @@ impl Offer {
         lines.collect::<Vec<_>>().join("\n")
     }
 
-    /// Membaca jawaban model. `allowed` adalah izin aplikasinya sekarang.
-    pub fn definition(&self, allowed: &[ActionKey], answer: &str) -> Result<Definition, SuggestError> {
-        // Model sering membungkus JSON-nya dengan kalimat atau pagar kode. Lebih dari satu objek berarti tidak jelas
-        // mana usulannya.
-        let from = answer.find('{').ok_or(SuggestError::Unreadable)?;
-        let mut objects = serde_json::Deserializer::from_str(&answer[from..]).into_iter::<Answer>();
-        let answer_read = objects.next().and_then(Result::ok).ok_or(SuggestError::Unreadable)?;
-        if answer[from + objects.byte_offset()..].contains('{') {
-            return Err(SuggestError::Unreadable);
-        }
-        let answer = answer_read;
+    /// Membaca jawaban model. `standing` dan `allowed` adalah izin aplikasinya sekarang.
+    pub fn definition(
+        &self,
+        standing: Standing,
+        allowed: &[ActionKey],
+        answer: &str,
+    ) -> Result<Definition, SuggestError> {
+        let answer: Answer = one_object(answer)?;
         let steps = answer.langkah.into_iter().map(|step| {
             let step = self.step(step)?;
-            if allowed.contains(&step.action.key()) { Ok(step) } else { Err(SuggestError::NotAllowed) }
+            let is_allowed = allowed.contains(&step.action.key()) && standing.lets(&step.action);
+            if is_allowed { Ok(step) } else { Err(SuggestError::NotAllowed) }
         });
         let definition = Definition::new(steps.collect::<Result<_, _>>()?);
         definition.check()?;
@@ -237,9 +229,46 @@ impl Offer {
     }
 }
 
+/// Bisa dipakai dengan izin aplikasinya sekarang.
+pub(crate) fn is_usable(control: &Control, standing: Standing, allowed: &[ActionKey]) -> bool {
+    let may = |key| allowed.contains(&key);
+    // Di browser, yang di luar sebuah situs hanya untuk dibaca.
+    let may_change = |key| may(key) && (standing == Standing::Allowed || control.origin.is_some());
+    match control.kind {
+        ControlKind::Button | ControlKind::CheckBox => may_change(ActionKey::Invoke),
+        ControlKind::TextField | ControlKind::TextArea => {
+            may(ActionKey::Read) || may_change(ActionKey::SetText)
+        }
+        ControlKind::Text | ControlKind::PopUp => may(ActionKey::Read),
+    }
+}
+
+/// Terbaca, tidak terlarang, dan hanya ada satu di jendelanya.
+pub(crate) fn is_offered(mark: &Mark, marks: &[Mark]) -> bool {
+    let is_twin = |other: &&Mark| other.window == mark.window && looks_same(&other.text, &mark.text);
+    // Tulisan yang hanya berisi tanda baca terbaca sama dengan teks kosong.
+    is_readable(&mark.text, LABEL_CHARS)
+        && !looks_same(&mark.text, "")
+        && !is_prohibited(&mark.text)
+        && marks.iter().filter(is_twin).count() == 1
+}
+
+/// Model sering membungkus JSON-nya dengan kalimat atau pagar kode. Lebih dari satu objek berarti tidak jelas mana
+/// jawabannya.
+pub(crate) fn one_object<T: DeserializeOwned>(answer: &str) -> Result<T, SuggestError> {
+    let from = answer.find('{').ok_or(SuggestError::Unreadable)?;
+    let mut objects = serde_json::Deserializer::from_str(&answer[from..]).into_iter::<T>();
+    let read = objects.next().and_then(Result::ok).ok_or(SuggestError::Unreadable)?;
+    if answer[from + objects.byte_offset()..].contains('{') {
+        Err(SuggestError::Unreadable)
+    } else {
+        Ok(read)
+    }
+}
+
 impl Item {
-    fn describe(&self) -> String {
-        let (kind, name, window) = match self {
+    pub(crate) fn describe(&self) -> String {
+        let (kind, name, window, origin) = match self {
             Self::Control(control) => {
                 let kind = match control.kind {
                     ControlKind::TextField => "kolom",
@@ -247,21 +276,26 @@ impl Item {
                     ControlKind::Text => "teks",
                     ControlKind::Button => "tombol",
                     ControlKind::CheckBox => "kotak centang",
+                    ControlKind::PopUp => "pilihan",
                 };
-                (kind, control.label.as_ref().or(control.identifier.as_ref()), &control.window)
+                let name = control.label.as_ref().or(control.identifier.as_ref());
+                (kind, name, &control.window, &control.origin)
             }
-            Self::Mark(mark) => ("tulisan", Some(&mark.text), &mark.window),
+            Self::Mark(mark) => ("tulisan", Some(&mark.text), &mark.window, &None),
         };
         let mut line = format!("{kind} {}", quoted(name.map_or("", String::as_str)));
         if let Some(window) = window {
             let _ = write!(line, " di jendela {}", quoted(window));
+        }
+        if let Some(origin) = origin {
+            let _ = write!(line, " di situs {}", quoted(origin));
         }
         line
     }
 }
 
 /// Tanda kutip di dalamnya dilolosi, sehingga isinya tidak bisa menyerupai baris lain.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     serde_json::Value::from(text).to_string()
 }
 

@@ -50,6 +50,9 @@ mod macos {
     const NAME: &str = "\u{200E}WhatsApp";
     const REPORT: &str = "Laporan dari";
     const ANSWER: &str = "/task Raka coba balas pesan whatsapp untuk Tim Gudang Surabaya";
+    /// Perintah pengguna sesudahnya, dengan nama yang diketik seadanya. Percakapannya belum tampil di daftarnya, dan menu
+    /// di sebelah kiri daftar itu lebar.
+    const BELOW: &str = "/task Raka balas pesan whatsapp untuk sopir malang.";
     const WORDS: &str = "Baik, stok kopinya saya cek sore ini.";
     const SHOWN: &str = "Balasan untuk Tim Gudang Surabaya di WhatsApp";
     /// Pesan terbaru di percakapan pertama dan ketujuh. Nomornya ditentukan jendela tiruannya.
@@ -75,6 +78,14 @@ mod macos {
                 );
                 has_passed &= is_ok;
             }
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let chain = || runtime.block_on(a_reply_reaches_a_chat_below_the_window(&program));
+            let is_ok = catch_unwind(AssertUnwindSafe(chain)).is_ok();
+            println!(
+                "test a_reply_reaches_a_chat_below_the_window ... {}",
+                if is_ok { "ok" } else { "GAGAL" }
+            );
+            has_passed &= is_ok;
             println!("rantai_macos: {}", if has_passed { "ok" } else { "GAGAL" });
             process::exit(i32::from(!has_passed));
         });
@@ -90,9 +101,9 @@ mod macos {
 
     impl Talks {
         #[expect(clippy::disallowed_types, reason = "proses kedua berperan sebagai aplikasi obrolannya")]
-        fn open(program: &OsString, rows: &str) -> Self {
+        fn open(program: &OsString, menu: &str, rows: &str) -> Self {
             let mut program = process::Command::new(program)
-                .arg("jendela")
+                .args(["jendela", menu])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
@@ -162,8 +173,8 @@ mod macos {
         panic!("“{text}” tidak pernah dikirim: {:#?}", telegram.texts(OWNER));
     }
 
-    async fn an_order_becomes_a_report(program: &OsString, rows: &str) {
-        let mut talks = Talks::open(program, rows);
+    /// Aplikasinya sudah boleh dibaca dan dibalas dari chat, dan orangnya pergi: COSMUS terkunci, Mac-nya tidak.
+    async fn ready(talks: &Talks) -> (Desk, FakeTelegram, Arc<Writer>) {
         let telegram = FakeTelegram::start();
         let writer = Arc::new(Writer { inner: Simulator::new(Duration::ZERO), heard: Mutex::default() });
         let device = Device::with_team(writer.clone(), telegram.base(), None).await;
@@ -172,7 +183,7 @@ mod macos {
         let desk = Desk::on(device).await;
         // Jam aplikasinya berjalan seperti jam sungguhan.
         let clock = desk.device.clock.clone();
-        let time = tokio::spawn(async move {
+        tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 clock.step(200);
@@ -198,9 +209,14 @@ mod macos {
         let id = app.register_named("WhatsApp").await.unwrap().expect("sedang terbuka");
         let allowance = Allowance { actions: ActionKey::PLANNABLE, reads_on_request: true };
         app.enable_target(&id, 1, allowance, proof(Act::on(Purpose::GrantTarget, &id))).await.unwrap();
-        // Orangnya pergi: COSMUS terkunci, Mac-nya tidak.
         app.lock();
+        (desk, telegram, writer)
+    }
 
+    async fn an_order_becomes_a_report(program: &OsString, rows: &str) {
+        let mut talks = Talks::open(program, "", rows);
+        let (desk, telegram, writer) = ready(&talks).await;
+        let app = &desk.device.app;
         telegram.say(OWNER, ORDER, app.now_ms());
         let report = told(&telegram, REPORT, 420).await;
         println!("{report}\nklik: {}", talks.ask("klik"));
@@ -212,16 +228,26 @@ mod macos {
         // Percakapan lain yang terbuka lebih dulu, jadi yang dikirimi harus dibuka COSMUS sendiri.
         assert_eq!(talks.ask(rows), "siap");
         telegram.say(OWNER, ANSWER, app.now_ms());
-        let shown = told(&telegram, SHOWN, 240).await;
-        assert!(shown.contains(WORDS), "{shown}");
-        assert_eq!(talks.ask("terkirim"), "", "belum ada yang dikirim sebelum tombolnya ditekan");
-        let keys = telegram.keys(SHOWN);
-        assert_eq!(keys[0].0, "Kirim");
-        telegram.press(OWNER, &keys[0].1);
-        let end = told(&telegram, "Balasan ", 1).await;
-        println!("{end}");
+        one_press_sends(&mut talks, &telegram, SHOWN).await;
         told(&telegram, "Balasan terkirim ke Tim Gudang Surabaya", 120).await;
         assert_eq!(talks.ask("terkirim"), format!("1: {WORDS}"));
-        time.abort();
+    }
+
+    async fn a_reply_reaches_a_chat_below_the_window(program: &OsString) {
+        let mut talks = Talks::open(program, "lebar", "tombol");
+        let (desk, telegram, _) = ready(&talks).await;
+        telegram.say(OWNER, BELOW, desk.device.app.now_ms());
+        one_press_sends(&mut talks, &telegram, "Balasan untuk sopir malang di WhatsApp").await;
+        told(&telegram, "Balasan terkirim ke sopir malang", 120).await;
+        assert_eq!(talks.ask("terkirim"), format!("13: {WORDS}"));
+    }
+
+    async fn one_press_sends(talks: &mut Talks, telegram: &FakeTelegram, title: &str) {
+        let shown = told(telegram, title, 240).await;
+        assert!(shown.contains(WORDS), "{shown}");
+        assert_eq!(talks.ask("terkirim"), "", "belum ada yang dikirim sebelum tombolnya ditekan");
+        let keys = telegram.keys(title);
+        assert_eq!(keys[0].0, "Kirim");
+        telegram.press(OWNER, &keys[0].1);
     }
 }

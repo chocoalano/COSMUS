@@ -170,7 +170,7 @@ fn behind_the_lock_a_notice_opens_nothing_by_itself(cx: &mut TestAppContext) {
 
     window.back.os.refuses.store(false, SeqCst);
     window.click("buka-kunci");
-    window.wait(Screen::Workflows);
+    window.wait(Screen::Queue);
     let flows = window.back.app.opened().unwrap().unwrap().board.flows.clone();
     assert_eq!(flows[0].status, FlowStatus::PendingApproval, "menekannya bukan persetujuan");
 }
@@ -178,14 +178,13 @@ fn behind_the_lock_a_notice_opens_nothing_by_itself(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_notice_leads_to_the_page_it_is_about(cx: &mut TestAppContext) {
     let mut window = studio(cx);
-    for (tag, screen) in
-        [("hasil", Screen::Tasks), ("gagal", Screen::History), ("keputusan", Screen::Workflows)]
+    for (tag, screen) in [("hasil", Screen::Tasks), ("gagal", Screen::History), ("keputusan", Screen::Queue)]
     {
         press(&mut window, tag);
         window.wait(screen);
     }
     press(&mut window, "tag-lain");
-    assert_eq!(window.screen(), Screen::Workflows);
+    assert_eq!(window.screen(), Screen::Queue);
 }
 
 /// Yang dijawab di tempat lain tidak lagi diminta.

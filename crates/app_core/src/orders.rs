@@ -5,7 +5,7 @@ use cosmus_approval::Denied;
 use cosmus_domain::work::{Ability, Role};
 use cosmus_platform_bridge::OsSession;
 use cosmus_sso_client::Need;
-use cosmus_storage_sqlite::{Draft, Order, StoreError, Workspace};
+use cosmus_storage_sqlite::{Draft, Order, StoreError, Unfound, Workspace};
 use cosmus_telegram_bridge::Why;
 
 use crate::{
@@ -171,6 +171,13 @@ impl AppService {
             let is_blind = self.has_unregistered_source(&order.text).await;
             return if is_blind { Err(Why::AppNotReady) } else { Ok(Prepared::NoApp) };
         };
+        // Dijawab orangnya dulu, lalu perintahnya dimulai lagi dengan kata-katanya.
+        if let Some(unfound) = order.unfound {
+            return Err(match unfound {
+                Unfound::Missing => Why::ChatMissing,
+                Unfound::Several => Why::ManyChats,
+            });
+        }
         let target_id = match &lack.target_id {
             Some(id) => id.clone(),
             None => self.renamed_app(&lack.app).await.ok_or(Why::AppNotReady)?,

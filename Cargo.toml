@@ -14,8 +14,11 @@ publish = false
 cosmus-ai-gateway = { path = "crates/ai_gateway" }
 cosmus-app-core = { path = "crates/app_core" }
 cosmus-approval = { path = "crates/approval" }
+cosmus-connectors = { path = "crates/connectors" }
+cosmus-documents = { path = "crates/documents" }
 cosmus-domain = { path = "crates/domain" }
 cosmus-egress = { path = "crates/egress" }
+cosmus-guest-door = { path = "crates/guest_door" }
 cosmus-local-runtime = { path = "crates/local_runtime" }
 cosmus-notifications = { path = "crates/notifications" }
 cosmus-office-sim = { path = "crates/office_sim" }
@@ -26,6 +29,8 @@ cosmus-secure-store = { path = "crates/secure_store" }
 cosmus-sso-client = { path = "crates/sso_client" }
 cosmus-storage-sqlite = { path = "crates/storage_sqlite" }
 cosmus-telegram-bridge = { path = "crates/telegram_bridge" }
+cosmus-updater = { path = "crates/updater" }
+cosmus-voice = { path = "crates/voice" }
 cosmus-workflow-engine = { path = "crates/workflow_engine" }
 
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
@@ -45,19 +50,22 @@ http = "1"
 jiff = { version = "0.2.46", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 keyring = { version = "=4.2.0", default-features = false, features = ["v1"] }
 libc = "0.2.192"
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"] }
-objc2-application-services = { version = "0.3.2", default-features = false, features = ["std", "AXError", "AXUIElement", "HIServices", "libc"] }
+objc2-application-services = { version = "0.3.2", default-features = false, features = ["std", "AXError", "AXUIElement", "AXValue", "HIServices", "libc"] }
 objc2-core-foundation = "0.3.2"
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColorSpace", "CGDataProvider", "CGDirectDisplay", "CGEvent", "CGEventSource", "CGEventTypes", "CGImage", "CGRemoteOperation", "CGSession", "CGWindow", "libc"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGDataProvider", "CGDirectDisplay", "CGEvent", "CGEventSource", "CGEventTypes", "CGImage", "CGRemoteOperation", "CGSession", "CGWindow", "libc"] }
 objc2-event-kit = { version = "0.3.2", default-features = false, features = ["std", "EKCalendar", "EKCalendarItem", "EKEvent", "EKEventStore", "EKObject", "EKReminder", "EKTypes", "block2"] }
 objc2-foundation = "0.3.2"
 objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "LAContext", "LAError", "block2"] }
+objc2-pdf-kit = { version = "0.3.2", default-features = false, features = ["std", "PDFDocument", "PDFPage", "objc2-core-graphics"] }
 objc2-screen-capture-kit = { version = "0.3.2", default-features = false, features = ["std", "SCScreenshotManager", "SCShareableContent", "SCStream", "block2", "libc", "objc2-core-foundation", "objc2-core-graphics"] }
 objc2-security = { version = "0.3.2", default-features = false, features = ["std", "CSCommon", "SecCode", "SecRequirement", "SecStaticCode"] }
 objc2-vision = { version = "0.3.2", default-features = false, features = ["std", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes", "objc2-core-foundation", "objc2-core-graphics"] }
 openidconnect = { version = "=4.1.0", default-features = false }
 reqwest = { version = "=0.13.5", default-features = false, features = ["http2", "rustls"] }
+roxmltree = { version = "0.21.3", default-features = false, features = ["std"] }
 rusqlite = { version = "=0.44.0", features = ["backup", "bundled-sqlcipher-vendored-openssl", "fallible_uint"] }
 rustix = { version = "=1.1.7", default-features = false, features = ["fs", "process", "std"] }
 secrecy = "=0.10.3"

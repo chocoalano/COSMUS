@@ -30,6 +30,10 @@
 	<string>COSMUS membaca judul dan waktu acara yang segera dimulai untuk mengisi Inbox di Mac ini. Kalender tidak diubah dan isinya tidak dikirim.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>COSMUS membaca judul dan waktu pengingat yang jatuh tempo untuk mengisi Inbox di Mac ini. Pengingat tidak diubah dan isinya tidak dikirim.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>COSMUS mendengarkan hanya sesudah Anda menekan Bicara, untuk mengisi kolom yang Anda pilih. Suaranya dikenali di Mac ini, tidak disimpan, dan tidak dikirim.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>macOS mengubah ucapan Anda menjadi tulisan di Mac ini. COSMUS tidak mengirim suara Anda ke mana pun.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>
