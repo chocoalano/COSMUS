@@ -227,6 +227,8 @@ pub struct Shell {
     pub(crate) height: f32,
     /// Monitoring dan antrean di Kantor disembunyikan, sehingga area agennya memenuhi halaman.
     pub(crate) hides_watch: bool,
+    /// Kartu persiapan disembunyikan sampai COSMUS dibuka lagi.
+    pub(crate) hides_setup: bool,
     is_window_visible: bool,
     pub(crate) phrase: Entity<TextField>,
     pub(crate) phrase_again: Entity<TextField>,
@@ -366,6 +368,7 @@ impl Shell {
             width: 0.,
             height: 0.,
             hides_watch: false,
+            hides_setup: false,
             is_window_visible: window.is_visible(),
             phrase,
             phrase_again,

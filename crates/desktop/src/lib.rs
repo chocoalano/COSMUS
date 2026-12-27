@@ -37,6 +37,7 @@ mod safekeeping;
 mod schedules;
 mod screens;
 mod sending;
+mod setup;
 mod shell;
 mod sprites;
 mod tasks;

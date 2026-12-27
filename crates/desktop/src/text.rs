@@ -4,14 +4,14 @@ use std::time::Duration;
 
 use chrono::{DateTime, Datelike, Local, Timelike};
 use cosmus_app_core::{
-    Action, Activity as Entry, ActivityKind, AddressError, AgendaAccess, Agent, AppError, BaseUrl,
-    BlockReason, BotError, BotLink, Call, ConnectionState, Control, ControlKind, CrewError, Delivery,
-    Discarded, EgressRefusal, Event, Fire, FireOutcome, Fit, Flow, Installed, Level, LockReason, LoginError,
-    Made, ModelProfile, Moving, Outcome, Pane, PinError, Planned, RUNTIME_BUILD, Reach, Reader, Readiness,
-    Reason, Refusal, RejectedPlan, Repeat, Report, RuleError, RuleFilter, RuleMatch, Run, SIMULATION, Scene,
-    Schedule, ScheduleState, SessionError, SessionState, SettingsError, Side, Signer, Skill, SourceKey,
-    SourceState, Status, StepDenied, StoreError, Stuck, SuggestError, Team, Timing, TransferSource,
-    TransferState, Waiting, Way, WorkflowError,
+    Action, Activity as Entry, ActivityKind, AddressError, AgendaAccess, Agent, AppError, Assignment,
+    BaseUrl, BlockReason, BotError, BotLink, Call, ConnectionState, Control, ControlKind, CrewError,
+    Delivery, Discarded, EgressRefusal, Event, Fire, FireOutcome, Fit, Flow, Installed, Level, LockReason,
+    LoginError, Made, ModelProfile, Moving, Outcome, Pane, PinError, Planned, RUNTIME_BUILD, Reach, Reader,
+    Readiness, Reason, Refusal, RejectedPlan, Repeat, Report, RuleError, RuleFilter, RuleMatch, Run,
+    SIMULATION, Scene, Schedule, ScheduleState, SessionError, SessionState, SettingsError, Side, Signer,
+    Skill, SourceKey, SourceState, Status, StepDenied, StoreError, Stuck, SuggestError, Task, Team, Timing,
+    TransferSource, TransferState, Waiting, Way, WorkflowError,
     automation::{ActionKey, Author, FlowStatus, Origin, Risk, StepStatus},
     notices::{Category, EFFECTS_PER_DAY, Hours, MatchEnd, NoticeState, Priority, RECEIVED_PER_DAY},
     rules::{self, Provider, Region, Route, RunStatus, TaskStatus, Template, UsageState},
@@ -687,7 +687,9 @@ pub const fn denied(denied: StepDenied) -> &'static str {
         StepDenied::ApprovalExpired => "Persetujuannya sudah lewat lima menit. Tinjau lagi.",
         StepDenied::PresenceRequired => "Kehadiran Anda belum dibuktikan untuk langkah ini.",
         StepDenied::TargetDisabled => "Aplikasi atau aksi ini belum diizinkan di ruang kerja ini.",
-        StepDenied::TargetMissing => "Aplikasinya tidak berjalan, atau tidak ada di perangkat ini.",
+        StepDenied::TargetMissing => {
+            "Aplikasinya tidak terbuka, atau tidak ada di perangkat ini. Buka aplikasinya, lalu coba lagi."
+        }
         StepDenied::TargetAmbiguous => {
             "Aplikasinya berjalan lebih dari satu kali, jadi COSMUS tidak menebak. Tutup salah satunya."
         }
@@ -900,6 +902,11 @@ pub fn task_status(status: TaskStatus) -> Notice {
     Notice::new(tone, text)
 }
 
+/// Seperti [`task_status`], kecuali agennya menunggu keterangan, bukan persetujuan.
+pub fn standing_of(task: &Task) -> Notice {
+    if task.is_stuck { Notice::new(Tone::Attention, "Butuh bantuan Anda") } else { task_status(task.status) }
+}
+
 pub fn run_status(status: RunStatus) -> Notice {
     let (tone, text) = match status {
         RunStatus::Queued => (Tone::Info, "Antre"),
@@ -922,15 +929,16 @@ pub const fn template(template: Template) -> &'static str {
 }
 
 /// Kerja nyata seorang agen, sebagai ganti kegiatannya di denah.
-pub const fn work(status: TaskStatus, kind: Template) -> Option<&'static str> {
-    match status {
-        TaskStatus::Running => Some(match kind {
+pub const fn work(work: &Assignment) -> Option<&'static str> {
+    match work.status {
+        TaskStatus::Running => Some(match work.template {
             Template::General => "Mengerjakan tugas",
             Template::Brief => "Menyusun brief",
             Template::Script => "Menulis naskah",
             Template::Checklist => "Memeriksa checklist",
         }),
         TaskStatus::Queued => Some("Bersiap mengerjakan"),
+        TaskStatus::Review if work.is_stuck => Some("Butuh bantuan Anda"),
         TaskStatus::Review => Some("Menunggu tinjauan"),
         _ => None,
     }
@@ -1796,6 +1804,7 @@ pub const fn report(report: &Report) -> &'static str {
             Team::Cloud(_) => "Pertanyaan kirim ke cloud",
             Team::Consent { .. } => "Pertanyaan persetujuan",
             Team::AtDesk { .. } | Team::Flow { .. } => "Kabar run",
+            Team::Office { .. } => "Kabar kantor",
         },
     }
 }

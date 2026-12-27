@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 
-use cosmus_domain::work::TaskStatus;
+use cosmus_domain::{crew::stuck, work::TaskStatus};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -17,7 +17,12 @@ const TITLE_CHARS: usize = 120;
 /// Sesudah sepanjang ini, sisa daftarnya hanya disebut jumlahnya.
 const LIST_CHARS: usize = 3_500;
 
-words!(task_event: super::TaskEvent, flow_event: super::FlowEvent, why: super::Why);
+words!(
+    task_event: super::TaskEvent,
+    flow_event: super::FlowEvent,
+    office_event: super::OfficeEvent,
+    why: super::Why
+);
 
 cosmus_domain::keyed! {
     TaskEvent {
@@ -27,6 +32,8 @@ cosmus_domain::keyed! {
         Stopped = "stopped",
         Accepted = "accepted",
         Revising = "revising",
+        Edited = "edited",
+        Archived = "archived",
         /// Tidak ada model di perangkat ini, dan cloud belum diizinkan.
         NoModel = "no_model",
         /// Butuh model cloud, tetapi aplikasinya terkunci.
@@ -49,6 +56,22 @@ cosmus_domain::keyed! {
         Ended = "ended",
         Cancelled = "cancelled",
         Unsure = "unsure",
+    }
+    /// Yang terjadi di kantor, di luar satu tugas atau run.
+    OfficeEvent {
+        /// COSMUS di komputer terkunci, dan otomasinya ikut berhenti.
+        Locked = "locked",
+        /// Orangnya menghentikan otomasi.
+        Stopped = "stopped",
+        Released = "released",
+        AgentJoined = "agent_joined",
+        AgentPaused = "agent_paused",
+        AgentResumed = "agent_resumed",
+        AgentLeft = "agent_left",
+        /// Jadwal yang tidak berjalan pada waktunya. Kodenya alasannya.
+        ScheduleHeld = "schedule_held",
+        /// Tugas dari jadwal sudah dibuat, tetapi harus dimulai orangnya.
+        ScheduleDrafted = "schedule_drafted",
     }
     /// Yang dilakukan sebuah tombol di pesan kerja.
     Act {
@@ -108,6 +131,13 @@ pub enum Team {
         /// Nomor langkahnya, atau alasan berhentinya.
         code: Option<String>,
     },
+    Office {
+        #[serde(with = "office_event")]
+        event: OfficeEvent,
+        /// Agen atau jadwalnya. Namanya dibaca tepat sebelum dikirim.
+        subject_id: Option<String>,
+        code: Option<String>,
+    },
 }
 
 /// Semua yang dibutuhkan untuk menyusun ulang pengiriman yang sama saat tombolnya ditekan.
@@ -157,6 +187,8 @@ pub struct AgentLine {
 pub struct TaskRow {
     pub facts: TaskFacts,
     pub status: TaskStatus,
+    /// Jawaban terakhirnya bukan hasil, dan agennya menunggu keterangan.
+    pub is_stuck: bool,
 }
 
 /// Yang bisa dilakukan dengan hasil yang menunggu tinjauan.
@@ -167,6 +199,8 @@ pub struct Choices {
     /// Isinya bisa dikerjakan sebagai tugas baru.
     pub can_go_on: bool,
     pub missing: Option<Missing>,
+    /// Agennya tidak bisa menyelesaikannya, jadi tidak ada hasil untuk disetujui.
+    pub is_stuck: bool,
 }
 
 /// Aplikasi yang diminta tugasnya, tetapi belum pernah dibaca.
@@ -180,13 +214,16 @@ pub struct Missing {
 impl Choices {
     /// Tombolnya. Yang menjadi buntu tanpa izin aplikasinya tidak ditawarkan.
     pub fn acts(&self) -> Vec<Act> {
-        let is_stuck = self.missing.as_ref().is_some_and(|missing| !missing.is_allowed);
+        let is_closed = self.missing.as_ref().is_some_and(|missing| !missing.is_allowed);
         let mut acts = Vec::new();
-        if self.missing.is_some() && !is_stuck {
+        if self.missing.is_some() && !is_closed {
             acts.push(Act::ReadAndGoOn);
         }
+        if self.is_stuck {
+            return acts;
+        }
         acts.push(Act::AcceptResult);
-        if self.can_go_on && !is_stuck {
+        if self.can_go_on && !is_closed {
             acts.push(Act::AcceptAndGoOn);
         }
         if self.orders > 0 {
@@ -227,6 +264,7 @@ impl Team {
             }
             Self::Consent { run_id, .. } => format!("Pertanyaan persetujuan run {}", code(run_id)),
             Self::AtDesk { run_id } | Self::Flow { run_id, .. } => format!("Kabar run {}", code(run_id)),
+            Self::Office { .. } => "Kabar kantor".into(),
         }
     }
 }
@@ -332,7 +370,7 @@ pub fn tasks(rows: &[TaskRow], more: usize) -> String {
         return "Tidak ada tugas yang belum selesai.".into();
     }
     let (mut text, mut more) = ("Tugas yang belum selesai:".to_owned(), more);
-    for (index, TaskRow { facts, status }) in rows.iter().enumerate() {
+    for (index, TaskRow { facts, status, is_stuck }) in rows.iter().enumerate() {
         if text.encode_utf16().count() > LIST_CHARS {
             more += rows.len() - index;
             break;
@@ -340,7 +378,8 @@ pub fn tasks(rows: &[TaskRow], more: usize) -> String {
         let agent = facts.sign.as_deref().unwrap_or("belum ada agen");
         let title =
             facts.title.as_deref().map_or("laporan dari aplikasi lain".into(), |title| short(title, 80));
-        let _ = write!(text, "\n\n{} · {title}\n{agent} · {}", facts.reference, status_name(*status));
+        let status = if *is_stuck { "butuh bantuan Anda" } else { status_name(*status) };
+        let _ = write!(text, "\n\n{} · {title}\n{agent} · {status}", facts.reference);
     }
     if more > 0 {
         let _ = write!(text, "\n\nDan {more} lainnya di komputer.");
@@ -363,6 +402,8 @@ pub fn task(facts: &TaskFacts, event: TaskEvent, code: Option<&str>) -> String {
         TaskEvent::Stopped => format!("Berhenti mengerjakan {name}, karena dibatalkan."),
         TaskEvent::Accepted => format!("Hasil {name} sudah disetujui."),
         TaskEvent::Revising => format!("Menerima catatan revisi untuk {name}."),
+        TaskEvent::Edited => format!("Isi {name} diubah di komputer."),
+        TaskEvent::Archived => format!("{} diarsipkan.", capitalized(&name)),
         TaskEvent::NoModel => format!(
             "Belum bisa mengerjakan {name}, karena belum ada model AI yang bisa dipakai. Pasang model di Model AI, atau \
              izinkan dan hubungkan model cloud di Pengaturan. Sesudah itu kirim /work {reference}."
@@ -376,7 +417,13 @@ pub fn task(facts: &TaskFacts, event: TaskEvent, code: Option<&str>) -> String {
         ),
         TaskEvent::Planned => format!("Usulan langkah untuk {name} sudah jadi. Tinjau di komputer."),
         TaskEvent::Unread => {
-            let why = refusal(code.and_then(Why::parse).unwrap_or(Why::Failed));
+            let Some(code) = code else {
+                return facts.signed(&format!(
+                    "Bahan untuk {name} belum ada, karena aplikasinya belum dibaca.\n\nKirim /work {reference} untuk \
+                     membacanya. Persetujuannya ditanyakan di sini."
+                ));
+            };
+            let why = refusal(Why::parse(code).unwrap_or(Why::Failed));
             format!("Bahan untuk {name} belum ada. {why}\n\nSesudah itu kirim /work {reference}.")
         }
     })
@@ -461,7 +508,10 @@ pub fn parts(text: &str) -> Vec<&str> {
 pub fn result(facts: &TaskFacts, text: &str, part: usize, choices: Option<&Choices>) -> Option<String> {
     let parts = parts(text);
     let body = parts.get(part.checked_sub(1)?)?;
-    let mut message = if parts.len() == 1 {
+    let mut message = if let Some(why) = stuck(text).filter(|_| parts.len() == 1) {
+        let why = if why.is_empty() { "Sebabnya tidak disebutkan." } else { why };
+        facts.signed(&format!("Belum bisa mengerjakan {}.\n\n{why}", facts.name()))
+    } else if parts.len() == 1 {
         facts.signed(&format!("Hasil {}:\n\n{body}", facts.name()))
     } else {
         facts.signed(&format!("Hasil {}, bagian {part} dari {}:\n\n{body}", facts.name(), parts.len()))
@@ -469,7 +519,7 @@ pub fn result(facts: &TaskFacts, text: &str, part: usize, choices: Option<&Choic
     if let Some(choices) = choices.filter(|_| part == parts.len()) {
         message.push_str("\n\n—");
         if let Some(Missing { app, is_allowed }) = &choices.missing {
-            let _ = write!(message, "\nBahan belum ada: hasil ini ditulis tanpa membaca {app}. ");
+            let _ = write!(message, "\nBahan belum ada: {app} belum dibaca untuk tugas ini. ");
             if *is_allowed {
                 message.push_str(
                     "Baca aplikasinya dan lanjutkan akan menanyakan izin membacanya, lalu mengerjakan tugas ini lagi \
@@ -482,6 +532,14 @@ pub fn result(facts: &TaskFacts, text: &str, part: usize, choices: Option<&Choic
                     facts.reference
                 );
             }
+        }
+        if choices.is_stuck {
+            let _ = write!(
+                message,
+                "\nBeri yang dibutuhkannya, dan tugasnya langsung dikerjakan lagi:\n/revise {} keterangan Anda",
+                facts.reference
+            );
+            return Some(message);
         }
         let acts = choices.acts();
         if acts.contains(&Act::AcceptAndGoOn) {
@@ -504,12 +562,72 @@ pub fn result(facts: &TaskFacts, text: &str, part: usize, choices: Option<&Choic
 }
 
 /// Tanpa judul, supaya nama aplikasi atau percakapannya tidak ikut.
-pub fn held(facts: &TaskFacts) -> String {
+pub fn held(facts: &TaskFacts, is_stuck: bool) -> String {
+    let what = if is_stuck {
+        format!("Tugas {} belum bisa diselesaikan, dan penjelasannya sudah ditulis.", facts.reference)
+    } else {
+        format!("Laporan untuk tugas {} sudah jadi.", facts.reference)
+    };
     facts.signed(&format!(
-        "Laporan untuk tugas {} sudah jadi. Bahannya berasal dari aplikasi lain di komputer Anda, jadi isinya baru \
-         dikirim ke Telegram bila Anda menekan tombol di bawah. Tombolnya berlaku 24 jam.",
-        facts.reference
+        "{what} Bahannya berasal dari aplikasi lain di komputer Anda, jadi isinya baru dikirim ke Telegram bila Anda \
+         menekan tombol di bawah. Tombolnya berlaku 24 jam."
     ))
+}
+
+/// Kabar kantor. `name` adalah nama agen dengan perannya, atau judul jadwalnya.
+pub fn office(event: OfficeEvent, name: Option<&str>, code: Option<&str>) -> String {
+    let titled = || name.map_or("Jadwal".into(), |name| format!("Jadwal “{}”", short(name, TITLE_CHARS)));
+    match event {
+        OfficeEvent::Locked => signed(
+            None,
+            "COSMUS di komputer terkunci. Tugas dengan model di komputer tetap dikerjakan. Membaca aplikasi, mengirim \
+             ke cloud, dan semua persetujuan menunggu sampai kuncinya dibuka.",
+        ),
+        OfficeEvent::Stopped => signed(
+            None,
+            "Otomasi dihentikan. Aplikasi lain tidak dibaca atau disentuh sampai Anda menekan Izinkan berjalan di \
+             komputer.",
+        ),
+        OfficeEvent::Released => {
+            signed(None, "Otomasi diizinkan berjalan lagi. Agen bisa membaca aplikasi yang Anda setujui.")
+        }
+        OfficeEvent::AgentJoined => {
+            signed(name, "Bergabung dengan tim. Beri tugas dengan /task lalu nama saya.")
+        }
+        OfficeEvent::AgentPaused => signed(
+            name,
+            "Dinonaktifkan. Tugas yang sedang berjalan diselesaikan, tetapi tugas baru tidak diterima.",
+        ),
+        OfficeEvent::AgentResumed => signed(name, "Aktif lagi dan siap menerima tugas."),
+        OfficeEvent::AgentLeft => signed(name, "Keluar dari tim. Riwayat pekerjaannya tetap tersimpan."),
+        OfficeEvent::ScheduleHeld => {
+            signed(None, &format!("{} tidak berjalan. {}", titled(), unfired(code.unwrap_or_default())))
+        }
+        OfficeEvent::ScheduleDrafted => signed(
+            None,
+            &format!(
+                "{} sudah membuat tugasnya, tetapi belum ada model AI di komputer untuk mengerjakannya. Lihat kodenya \
+                 dengan /tasks.",
+                titled()
+            ),
+        ),
+    }
+}
+
+/// Mengapa sebuah jadwal tidak berjalan.
+fn unfired(code: &str) -> &'static str {
+    match code {
+        "late" => "COSMUS tertutup, komputernya tidur, atau sesinya tidak berlaku saat itu.",
+        "still_waiting" => "Yang sebelumnya masih menunggu jawaban Anda.",
+        "stopped" => "Otomasi sedang dihentikan.",
+        "FORBIDDEN" => "Akses pembuatnya tidak lagi mengizinkannya.",
+        _ => "Alasannya ada di halaman Workflow di komputer.",
+    }
+}
+
+fn capitalized(text: &str) -> String {
+    let mut rest = text.chars();
+    rest.next().map_or_else(String::new, |first| first.to_uppercase().chain(rest).collect())
 }
 
 pub fn cloud(facts: &TaskFacts, question: &CloudQuestion) -> String {

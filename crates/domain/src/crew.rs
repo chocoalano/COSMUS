@@ -8,6 +8,8 @@ pub const HAND_OUT: &str = "TUGASKAN";
 /// Usulan yang dibaca dari satu hasil.
 pub const HAND_OUTS: usize = 3;
 pub const ORDER_CHARS: usize = 2_000;
+/// Awal jawaban agen yang tidak bisa menyelesaikan tugasnya. Sesudahnya titik dua, sebabnya, dan yang dibutuhkan.
+pub const STUCK: &str = "BELUM BISA";
 
 /// Tugas yang diusulkan sebuah hasil. Belum menjadi tugas sampai orang menyetujuinya.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,10 +35,21 @@ pub fn addressed<'a>(text: &'a str, names: &[impl AsRef<str>]) -> Option<(usize,
     Some((index, text[end..].trim_start_matches([':', ',']).trim()))
 }
 
+/// Yang menghalangi agennya, bila jawaban ini bukan hasil. Hanya yang diawali [`STUCK`] dan titik dua, jadi laporan yang
+/// menyebut "belum bisa" di tengahnya tetap sebuah hasil.
+pub fn stuck(text: &str) -> Option<&str> {
+    let text = text.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '#' | '-' | '>'));
+    let rest = text[prefix(text, STUCK)?..].trim_start_matches(['*', ' ']);
+    Some(rest.strip_prefix(':')?.trim_start_matches(['*', ' ']).trim())
+}
+
 /// Usulan yang ditulis sebagai `TUGASKAN @Nama: isinya`, satu baris masing-masing. Baris dengan nama yang tidak dikenal
-/// dibiarkan sebagai tulisan biasa.
+/// dibiarkan sebagai tulisan biasa. Jawaban yang bukan hasil tidak melahirkan tugas baru.
 pub fn orders(text: &str, names: &[impl AsRef<str>]) -> Vec<Order> {
     let mut found: Vec<Order> = Vec::new();
+    if stuck(text).is_some() {
+        return found;
+    }
     for line in text.lines() {
         let line = line.trim().trim_start_matches(['-', '*', '•', ' ']);
         let Some(end) = prefix(line, HAND_OUT) else { continue };
@@ -85,6 +98,19 @@ mod tests {
             assert_eq!(addressed(unknown, &NAMES), None, "{unknown}");
         }
         assert_eq!(addressed("Mira x", &[""]), None, "nama kosong tidak cocok dengan apa pun");
+    }
+
+    #[test]
+    fn only_an_answer_that_opens_with_the_mark_is_stuck() {
+        assert_eq!(stuck("BELUM BISA: WhatsApp belum dibaca."), Some("WhatsApp belum dibaca."));
+        assert_eq!(stuck("\n**Belum bisa:** angkanya tidak ada."), Some("angkanya tidak ada."));
+        assert_eq!(stuck("BELUM BISA:"), Some(""));
+        for result in
+            ["Ringkasan\nBELUM BISA: grup kedua", "Belum bisa dipastikan siapa yang datang.", "BELUM", ""]
+        {
+            assert_eq!(stuck(result), None, "{result}");
+        }
+        assert_eq!(orders("BELUM BISA: tidak ada bahan.\nTUGASKAN @Mira: cari bahannya", &NAMES), []);
     }
 
     #[test]

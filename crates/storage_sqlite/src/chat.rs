@@ -7,8 +7,9 @@
 use cosmus_approval::{Denied, Plan};
 use cosmus_domain::{
     automation::{FlowStatus, Purpose, Risk},
-    crew::{Order, orders},
+    crew::{Order, orders, stuck},
     new_id,
+    schedule::FireOutcome,
     work::{
         Decision, ExecutionKind, INSTRUCTION_CHARS, NOTE_CHARS, Priority, RunStatus, TITLE_CHARS, TaskStatus,
         Template,
@@ -16,7 +17,10 @@ use cosmus_domain::{
 };
 use cosmus_telegram_bridge::{
     Report, Team, reference, steps,
-    team::{self, Act, AgentLine, Choices, ConsentFacts, FlowEvent, Missing, TaskEvent, TaskFacts, TaskRow},
+    team::{
+        self, Act, AgentLine, Choices, ConsentFacts, FlowEvent, Missing, OfficeEvent, TaskEvent, TaskFacts,
+        TaskRow,
+    },
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
@@ -26,10 +30,10 @@ use crate::{
     Workspace,
     automation::{asking, write_proof},
     hex_digest,
-    reports::{has_material, lack_of, unread_app},
+    reports::{lack_of, unread_source},
     telegram::{Button, connection_of, live_chat, own_chat, queue},
     word,
-    work::{approve_egress, insert_task, stored_task},
+    work::{LAST_WORDS, approve_egress, insert_task, is_stuck, stored_task},
 };
 
 const MINUTE_MS: i64 = 60 * 1000;
@@ -171,7 +175,8 @@ impl Workspace {
         let news = tx
             .prepare_cached(
                 "SELECT sequence, event_type, subject_id, payload_json, created_at_ms FROM event_journal \
-                 WHERE sequence > ?1 AND event_type IN ('task.status_changed','step.dispatch','flow.end') \
+                 WHERE sequence > ?1 AND event_type IN ('task.status_changed','step.dispatch','flow.end', \
+                 'agent.create','agent.pause','agent.resume','agent.dismiss','schedule.fire') \
                  ORDER BY sequence LIMIT ?2",
             )?
             .query_map(params![told, NEWS_READ], News::at)?
@@ -297,6 +302,8 @@ fn tell(tx: &Connection, chat: &str, news: &News, now_ms: i64) -> Result<bool, S
                 "run.cancelled" if is_fresh => (TaskEvent::Stopped, None),
                 "review.approved" if is_fresh => (TaskEvent::Accepted, None),
                 "review.revision_requested" if is_fresh => (TaskEvent::Revising, None),
+                "task.edited" if is_fresh => (TaskEvent::Edited, None),
+                "task.archived" if is_fresh => (TaskEvent::Archived, None),
                 _ => return Ok(false),
             };
             Team::Task { task_id: id, event, code }
@@ -315,6 +322,28 @@ fn tell(tx: &Connection, chat: &str, news: &News, now_ms: i64) -> Result<bool, S
                 _ => FlowEvent::Ended,
             };
             Team::Flow { run_id: id, event, code: news.payload["code"].as_str().map(str::to_owned) }
+        }
+        "schedule.fire" if age_ms < DAY_MS => {
+            let event = match FireOutcome::parse(news.word("outcome")) {
+                Some(FireOutcome::Missed | FireOutcome::Skipped | FireOutcome::Failed) => {
+                    OfficeEvent::ScheduleHeld
+                }
+                Some(FireOutcome::Drafted) => OfficeEvent::ScheduleDrafted,
+                // Yang berjalan sudah diceritakan tugas atau pertanyaannya.
+                _ => return Ok(false),
+            };
+            let code = news.payload["code"].as_str().map(str::to_owned);
+            Team::Office { event, subject_id: Some(id), code }
+        }
+        agent if is_fresh => {
+            let event = match agent {
+                "agent.create" => OfficeEvent::AgentJoined,
+                "agent.pause" => OfficeEvent::AgentPaused,
+                "agent.resume" => OfficeEvent::AgentResumed,
+                "agent.dismiss" => OfficeEvent::AgentLeft,
+                _ => return Ok(false),
+            };
+            Team::Office { event, subject_id: Some(id), code: None }
         }
         _ => return Ok(false),
     };
@@ -469,7 +498,7 @@ pub(crate) fn composed(
             let Some(result) = result_of(tx, run_id)? else { return Ok(None) };
             let Some(facts) = facts(tx, &result.task_id)? else { return Ok(None) };
             Ok(Some(Composed {
-                text: team::held(&facts),
+                text: team::held(&facts, stuck(&result.text).is_some()),
                 keys: vec![Does::Act(Act::ShowResult)],
                 subject: Some((run_id.clone(), result.checksum)),
             }))
@@ -512,17 +541,40 @@ pub(crate) fn composed(
             let steps = Plan::read(&plan).map(|plan| plan.total()).unwrap_or_default();
             plain(team::flow(reference(run_id), &title, *event, code.as_deref(), steps))
         }
+        Team::Office { event, subject_id, code } => {
+            let name = match subject_id {
+                None => None,
+                Some(id) => {
+                    let Some(name) = named(tx, *event, id)? else { return Ok(None) };
+                    Some(name)
+                }
+            };
+            plain(team::office(*event, name.as_deref(), code.as_deref()))
+        }
     }
+}
+
+/// Nama agen dengan perannya, atau judul jadwalnya. Kosong bila sudah tidak ada.
+fn named(tx: &Connection, event: OfficeEvent, id: &str) -> Result<Option<String>, StoreError> {
+    let query = match event {
+        OfficeEvent::ScheduleHeld | OfficeEvent::ScheduleDrafted => {
+            "SELECT title FROM schedules WHERE id = ?1"
+        }
+        _ => {
+            "SELECT a.display_name || coalesce(' · ' || r.display_name, '') FROM agents a \
+             LEFT JOIN agent_roles r ON r.role_key = a.role_key WHERE a.id = ?1"
+        }
+    };
+    Ok(tx.query_row(query, [id], |row| row.get(0)).optional()?)
 }
 
 fn choices_of(tx: &Connection, result: &Finished) -> Result<Choices, StoreError> {
     let missing = lack_of(tx, &result.task_id)?
         .map(|lack| Missing { app: lack.app, is_allowed: lack.target_id.is_some() });
-    Ok(Choices {
-        orders: orders_in(tx, &result.text)?.len(),
-        can_go_on: is_plain(tx, &result.task_id)?,
-        missing,
-    })
+    // Usulan yang ditulis tanpa isi aplikasinya hanya melahirkan tugas lain yang juga tanpa bahan.
+    let orders = if missing.is_some() { 0 } else { orders_in(tx, &result.text)?.len() };
+    let can_go_on = is_plain(tx, &result.task_id)?;
+    Ok(Choices { orders, can_go_on, missing, is_stuck: stuck(&result.text).is_some() })
 }
 
 /// Semua yang diikat sebuah pertanyaan yang masih terbuka.
@@ -591,19 +643,19 @@ fn crew(tx: &Connection) -> Result<Vec<AgentLine>, StoreError> {
 }
 
 fn open_tasks(tx: &Connection) -> Result<(Vec<TaskRow>, usize), StoreError> {
-    let found: Vec<(String, TaskStatus)> = tx
-        .prepare(
-            "SELECT t.id, t.status FROM tasks t JOIN projects p ON p.id = t.project_id AND p.status = 'active' \
+    let found: Vec<(String, TaskStatus, bool)> = tx
+        .prepare(&format!(
+            "SELECT t.id, t.status, {LAST_WORDS} FROM tasks t JOIN projects p ON p.id = t.project_id AND p.status = 'active' \
              WHERE t.status NOT IN ('approved','archived') AND t.deleted_at_ms IS NULL ORDER BY CASE t.status \
-             WHEN 'review' THEN 0 WHEN 'running' THEN 1 WHEN 'queued' THEN 2 ELSE 3 END, t.updated_at_ms DESC, t.id",
-        )?
-        .query_map([], |row| Ok((row.get(0)?, word(row, 1, TaskStatus::parse)?)))?
+             WHEN 'review' THEN 0 WHEN 'running' THEN 1 WHEN 'queued' THEN 2 ELSE 3 END, t.updated_at_ms DESC, t.id"
+        ))?
+        .query_map([], |row| Ok((row.get(0)?, word(row, 1, TaskStatus::parse)?, is_stuck(row, 2)?)))?
         .collect::<Result<_, _>>()?;
     let more = found.len().saturating_sub(TASKS_SHOWN);
     let mut rows = Vec::new();
-    for (id, status) in found.into_iter().take(TASKS_SHOWN) {
+    for (id, status, is_stuck) in found.into_iter().take(TASKS_SHOWN) {
         if let Some(facts) = facts(tx, &id)? {
-            rows.push(TaskRow { facts, status });
+            rows.push(TaskRow { facts, status, is_stuck });
         }
     }
     Ok((rows, more))
@@ -702,15 +754,15 @@ impl Workspace {
 
     /// Menekan tombol kerja selain pengiriman ke cloud. Keputusannya dan pemakaian tombolnya ditulis bersama-sama.
     /// Hasilnya tugas yang sekarang dilanjutkan, bila ada.
-    pub fn press(&self, by: &Actor<'_>, data: &str) -> Result<Option<String>, StoreError> {
+    pub fn press(&self, by: &Actor<'_>, data: &str) -> Result<Vec<String>, StoreError> {
         let tx = self.conn.unchecked_transaction()?;
         let chat = managing(&tx, by)?;
         let used = use_button(&tx, &chat, data, by.now_ms)?;
         if used.act == Act::DeclineCloud {
             tx.commit()?;
-            return Ok(None);
+            return Ok(Vec::new());
         }
-        let mut next = None;
+        let mut made = Vec::new();
         let result = result_of(&tx, &used.subject)?.filter(|result| result.checksum == used.digest);
         let result = result.ok_or(StoreError::Missing)?;
         match used.act {
@@ -722,20 +774,20 @@ impl Workspace {
             Act::AcceptResult => self.accept(&tx, by, &used.subject, &result)?,
             Act::AcceptAndDelegate => {
                 self.accept(&tx, by, &used.subject, &result)?;
-                self.hand_out(&tx, by, &used.subject, &result)?;
+                made = self.hand_out(&tx, by, &used.subject, &result)?;
             }
             Act::AcceptAndGoOn => {
                 self.accept(&tx, by, &used.subject, &result)?;
-                next = Some(self.continue_from(&tx, by, &used.subject, &result)?);
+                made.push(self.continue_from(&tx, by, &used.subject, &result)?);
             }
             Act::ReadAndGoOn => {
                 self.reopen(&tx, by, &result.task_id, "")?;
-                next = Some(result.task_id);
+                made.push(result.task_id);
             }
             Act::SendCloud | Act::DeclineCloud => return Err(StoreError::InvalidState),
         }
         tx.commit()?;
-        Ok(next)
+        Ok(made)
     }
 
     fn accept(
@@ -797,8 +849,12 @@ impl Workspace {
         Ok(orders_in(&self.conn, text)?.len())
     }
 
-    /// Menyetujui sebuah hasil dan membuat tugas yang diusulkannya. Hasilnya jumlah tugas yang dibuat.
-    pub fn accept_and_delegate(&self, by: &Actor<'_>, review: &NewReview<'_>) -> Result<usize, StoreError> {
+    /// Menyetujui sebuah hasil dan membuat tugas yang diusulkannya. Hasilnya ID tugas-tugas itu.
+    pub fn accept_and_delegate(
+        &self,
+        by: &Actor<'_>,
+        review: &NewReview<'_>,
+    ) -> Result<Vec<String>, StoreError> {
         if review.decision != Decision::Approved {
             return Err(StoreError::InvalidState);
         }
@@ -810,27 +866,29 @@ impl Workspace {
         Ok(made)
     }
 
-    /// Tiap tugasnya menunggu hasil yang mengusulkannya, dan mulai sendiri hanya di perangkat ini.
+    /// Tiap tugasnya menunggu hasil yang mengusulkannya, dan mulai sendiri hanya di perangkat ini dan bila bahannya ada.
     fn hand_out(
         &self,
         tx: &Connection,
         by: &Actor<'_>,
         run_id: &str,
         result: &Finished,
-    ) -> Result<usize, StoreError> {
+    ) -> Result<Vec<String>, StoreError> {
         let project: String =
             tx.query_row("SELECT project_id FROM tasks WHERE id = ?1", [&result.task_id], |row| row.get(0))?;
         let orders = orders_in(tx, &result.text)?;
         let waits_for = [result.task_id.clone()];
+        let mut made = Vec::with_capacity(orders.len());
         for (agent_id, order) in &orders {
             let title: String = order.text.chars().take(HANDED_TITLE_CHARS.min(TITLE_CHARS)).collect();
+            let is_lacking = unread_source(tx, &order.text, Some(run_id))?.is_some();
             let draft = TaskDraft {
                 title: &title,
                 instructions: &order.text,
                 agent_id: Some(agent_id),
                 template: Template::General,
                 waits_for: &waits_for,
-                terms: Terms { starts_itself: true, due_on: None, priority: Priority::Normal },
+                terms: Terms { starts_itself: !is_lacking, due_on: None, priority: Priority::Normal },
             };
             let id = insert_task(tx, &project, &draft, "task.created", by)?;
             tx.execute(
@@ -838,8 +896,9 @@ impl Workspace {
                 params![id, run_id, by.now_ms],
             )?;
             self.allowed(tx, by, "task.delegate", ("task", &id), json!({ "run_id": run_id }))?;
+            made.push(id);
         }
-        Ok(orders.len())
+        Ok(made)
     }
 }
 
@@ -901,8 +960,7 @@ impl Workspace {
         let title: String = format!("{GOING_ON}{subject}").chars().take(TITLE_CHARS).collect();
         let wanted = task.instructions.strip_prefix(GO_ON).unwrap_or(&task.instructions).trim();
         let instructions: String = format!("{GO_ON}\n\n{wanted}").chars().take(INSTRUCTION_CHARS).collect();
-        let is_lacking =
-            unread_app(tx, &format!("{title}\n{instructions}"))?.is_some() && !has_material(tx, run_id)?;
+        let is_lacking = unread_source(tx, &format!("{title}\n{instructions}"), Some(run_id))?.is_some();
         let draft = TaskDraft {
             title: &title,
             instructions: instructions.trim_end(),

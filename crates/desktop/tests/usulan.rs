@@ -58,10 +58,9 @@ fn registered(model: Arc<Planner>, cx: &mut TestAppContext) -> Window<'_> {
     window
 }
 
-/// Hanya lewat layar.
+/// Hanya lewat layar. Yang membaca sudah dipilihkan, jadi dua di antaranya dilepas.
 fn permit(window: &mut Window) {
-    window.click("aksi-ui.read");
-    for id in ["aksi-screen.read", "aksi-screen.type", "aksi-screen.press"] {
+    for id in ["aksi-ui.read", "aksi-screen.scroll", "aksi-screen.type", "aksi-screen.press"] {
         window.click(id);
     }
     window.click("izinkan-aplikasi");
@@ -215,6 +214,24 @@ fn the_screen_permission_is_explained_and_requested_only_on_demand(cx: &mut Test
     window.assert_hidden("izin Perekaman Layar");
 }
 
+/// Aplikasi chat yang baru didaftarkan langsung bisa dibaca seluruhnya sesudah satu izin, dan tidak lebih dari itu. T120.
+#[gpui::test]
+fn only_reading_is_chosen_for_a_new_chat_app(cx: &mut TestAppContext) {
+    let mut window = registered(Planner::new(), cx);
+    behind(&mut window, "UPDATE automation_targets SET display_name = 'WhatsApp'");
+    window.click("menu-tugas");
+    window.click("ke-workflow");
+    window.click("aplikasi-0");
+    window.wait_for("bisa ditandai sudah dibaca");
+    assert!(board(&window).targets[0].allowed.is_empty(), "belum ada yang berlaku sebelum diizinkan");
+    window.click("izinkan-aplikasi");
+    window.wait_for("WhatsApp diizinkan");
+    assert_eq!(
+        board(&window).targets[0].allowed,
+        [ActionKey::Read, ActionKey::ScreenRead, ActionKey::ScreenScroll, ActionKey::ScreenTour]
+    );
+}
+
 /// Browser bisa dibaca dari layarnya, tetapi tidak bisa diketik atau diklik.
 #[gpui::test]
 fn a_browser_offers_only_reading(cx: &mut TestAppContext) {
@@ -234,8 +251,9 @@ fn a_browser_offers_only_reading(cx: &mut TestAppContext) {
 #[gpui::test]
 fn only_an_app_that_may_be_read_can_be_planned_for(cx: &mut TestAppContext) {
     let mut window = registered(Planner::new(), cx);
-    window.click("aksi-ui.read");
-    window.click("aksi-app.launch");
+    for id in ["aksi-ui.read", "aksi-screen.read", "aksi-screen.scroll", "aksi-app.launch"] {
+        window.click(id);
+    }
     window.click("izinkan-aplikasi");
     window.wait_for("Editor kerja diizinkan");
     window.settle();

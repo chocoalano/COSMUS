@@ -55,7 +55,11 @@ impl Shell {
             let open = cx.listener(move |shell, _, window, cx| {
                 shell.open_task(project.clone(), task.clone(), window, cx);
             });
-            let detail = format!("Hasil dari {}", agent.name);
+            let detail = if work.is_stuck {
+                format!("{} butuh bantuan Anda", agent.name)
+            } else {
+                format!("Hasil dari {}", agent.name)
+            };
             waiting_row(format!("antrean-hasil-{index}"), work.title.clone(), detail, is_ready, open)
         });
         let rows: Vec<_> = flows.into_iter().chain(results).take(WAITING_SHOWN).collect();

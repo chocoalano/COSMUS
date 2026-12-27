@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use cosmus_app_core::{LockReason, OpenedWorkspace, Part, Status, WorkspaceEntry};
+use cosmus_app_core::{LockReason, OpenedWorkspace, Part, Status, WorkspaceEntry, rules::Ability};
 use cosmus_presence::PresenceError;
 use gpui::{
     Animation, AnimationExt, AnyElement, BoxShadow, Context, Div, FontWeight, KeyBinding, MouseButton,
@@ -26,7 +26,7 @@ const HINT_AFTER: Duration = Duration::from_secs(60);
 pub(crate) const RAIL: f32 = 80.;
 pub(crate) const HEADER: f32 = 56.;
 /// Di bawah lebar jendela ini header memakai label pendek, supaya semua tombolnya tetap terlihat.
-const TIGHT: f32 = 1120.;
+pub(crate) const TIGHT: f32 = 1120.;
 /// Di bawah tinggi jendela ini menu di rail dirapatkan.
 const SHORT: f32 = 680.;
 /// Ruang untuk tiga tombol jendela macOS, yang berada di dalam header.
@@ -579,8 +579,21 @@ impl Shell {
         let is_tight = self.width < TIGHT;
         let is_stopped = snapshot.automation.is_stopped;
         let has_automation = self.offers(Part::Apps);
-        // Di jendela sempit, tombol berhenti yang hidup sudah mengatakan bahwa otomasinya tidak dihentikan.
-        let automation = (has_automation && (is_stopped || !is_tight))
+        // Di samping tombol berhenti, bukan menggantikannya, supaya menekan berhenti dua kali tidak meminta izin berjalan.
+        let can_release = has_automation && is_stopped && self.may(Ability::ReleaseStop);
+        let release = can_release.then(|| {
+            button(
+                "izinkan-berjalan",
+                if is_tight { "Izinkan" } else { "Izinkan berjalan" },
+                Look::Secondary,
+                self.busy.is_none(),
+                cx.listener(|shell, _, window, cx| shell.release_automation(window, cx)),
+            )
+            .aria_label("Otomasi berhenti. Izinkan berjalan")
+            .h(px(36.))
+        });
+        // Di jendela sempit, tombol yang hidup sudah mengatakan apakah otomasinya berhenti.
+        let automation = (has_automation && (!is_tight || is_stopped && !can_release))
             .then(|| text::automation(is_stopped, snapshot.automation.readiness));
         let stop = if is_tight { "Hentikan" } else { "Hentikan otomasi" };
         let full = format!("{name} · {}", status.text);
@@ -635,6 +648,7 @@ impl Shell {
                     .text_color(theme::now().muted_foreground)
                     .child(widgets::text("otomasi", automation))
             }))
+            .children(release)
             .when(has_automation, |header| header.child(self.stop_button(stop, !is_stopped, cx)))
             .child(
                 button(
@@ -924,6 +938,7 @@ impl Shell {
             )
             .children(Self::audit_warning(&opened.board))
             .children(self.bot_warning(&opened.board, cx))
+            .children(self.setup_card(opened, cx))
             .children(self.backup_offer(&opened.board, cx))
             .child(self.office_grid(opened, cx))
             .child(self.recent_card(&opened.board, cx))

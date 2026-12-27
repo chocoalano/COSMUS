@@ -64,7 +64,7 @@ pub struct Wanted<'a> {
 pub struct Lack {
     pub project_id: String,
     pub agent_id: String,
-    /// Judul dan instruksi tugasnya.
+    /// Judul dan instruksi tugasnya, didahului tugas yang melahirkannya.
     pub text: String,
     pub app: String,
     /// Kosong bila aplikasinya belum didaftarkan.
@@ -187,8 +187,12 @@ pub(crate) fn lack_of(conn: &Connection, task_id: &str) -> Result<Option<Lack>, 
     let (true, Template::General, Some(agent_id)) = (is_open, task.template, task.agent_id) else {
         return Ok(None);
     };
+    let born_of: Option<String> = conn
+        .prepare_cached("SELECT run_id FROM delegations WHERE task_id = ?1")?
+        .query_row([task_id], |row| row.get(0))
+        .optional()?;
     let text = format!("{}\n{}", task.title, task.instructions);
-    let Some((app, target_id)) = unread_app(conn, &text)? else { return Ok(None) };
+    let Some(unread) = unread_source(conn, &text, born_of.as_deref())? else { return Ok(None) };
     let has_other = "SELECT 1 FROM flow_reports WHERE task_id = ?1 \
                      UNION ALL SELECT 1 FROM task_dependencies d WHERE d.task_id = ?1 AND NOT EXISTS ( \
                        SELECT 1 FROM task_reviews v WHERE v.task_id = d.prerequisite_task_id \
@@ -200,8 +204,7 @@ pub(crate) fn lack_of(conn: &Connection, task_id: &str) -> Result<Option<Lack>, 
         .prepare_cached(
             "SELECT id FROM (SELECT id FROM task_runs WHERE task_id = ?1 ORDER BY queued_at_ms DESC, id DESC LIMIT 1) \
              UNION SELECT v.run_id FROM task_dependencies d JOIN task_reviews v \
-               ON v.task_id = d.prerequisite_task_id AND v.decision = 'approved' WHERE d.task_id = ?1 \
-             UNION SELECT run_id FROM delegations WHERE task_id = ?1",
+               ON v.task_id = d.prerequisite_task_id AND v.decision = 'approved' WHERE d.task_id = ?1",
         )?
         .query_map([task_id], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
@@ -218,14 +221,60 @@ pub(crate) fn lack_of(conn: &Connection, task_id: &str) -> Result<Option<Lack>, 
         )?
         .query_row([task_id], |row| row.get(0))
         .optional()?;
+    let Unread { text, app, target_id } = unread;
     Ok(Some(Lack { project_id: task.project_id, agent_id, text, app, target_id, run_id }))
 }
 
-/// Aplikasi yang diminta dibaca oleh teks ini, dan ID-nya bila sudah didaftarkan.
-pub(crate) fn unread_app(
+/// Aplikasi yang harus dibaca lebih dulu untuk sebuah pekerjaan.
+pub(crate) struct Unread {
+    text: String,
+    app: String,
+    target_id: Option<String>,
+}
+
+/// Aplikasi yang diminta teks ini, atau oleh tugas yang melahirkannya lewat hasil run `born_of`. Tugas turunan sering
+/// hanya menyebut "langkah 5". Kosong bila di sepanjang jalurnya bahannya sudah pernah ada.
+pub(crate) fn unread_source(
     conn: &Connection,
     text: &str,
-) -> Result<Option<(String, Option<String>)>, StoreError> {
+    born_of: Option<&str>,
+) -> Result<Option<Unread>, StoreError> {
+    let origins = born_of.map_or(Ok(Vec::new()), |run| origins(conn, run))?;
+    let mut found = unread_app(conn, text)?;
+    for (_, asked) in &origins {
+        if found.is_none() {
+            found = unread_app(conn, asked)?;
+        }
+    }
+    let Some((app, target_id)) = found else { return Ok(None) };
+    for (run, _) in &origins {
+        if has_material(conn, run)? {
+            return Ok(None);
+        }
+    }
+    // Nama percakapannya biasanya hanya ada di kata-kata orangnya sendiri.
+    let mut whole: Vec<&str> = origins.iter().map(|(_, asked)| asked.as_str()).collect();
+    whole.push(text);
+    Ok(Some(Unread { text: whole.join("\n"), app, target_id }))
+}
+
+/// Run ini dan semua run yang melahirkan tugasnya, dengan judul dan instruksi tugas masing-masing. Yang paling awal lebih
+/// dulu.
+fn origins(conn: &Connection, run_id: &str) -> Result<Vec<(String, String)>, StoreError> {
+    let mut statement = conn.prepare_cached(
+        "WITH RECURSIVE up(run) AS ( \
+           SELECT ?1 \
+           UNION SELECT g.run_id FROM up JOIN task_runs r ON r.id = up.run \
+             JOIN delegations g ON g.task_id = r.task_id) \
+         SELECT r.id, t.title || char(10) || t.instructions FROM up JOIN task_runs r ON r.id = up.run \
+         JOIN tasks t ON t.id = r.task_id ORDER BY t.created_at_ms, t.id",
+    )?;
+    let rows = statement.query_map([run_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Aplikasi yang diminta dibaca oleh teks ini, dan ID-nya bila sudah didaftarkan.
+fn unread_app(conn: &Connection, text: &str) -> Result<Option<(String, Option<String>)>, StoreError> {
     if !wants_reading(text) {
         return Ok(None);
     }
@@ -237,7 +286,7 @@ pub(crate) fn unread_app(
 }
 
 /// Run ini bekerja dengan bacaan dari aplikasi lain, atau dengan dokumen yang dipilih orangnya.
-pub(crate) fn has_material(conn: &Connection, run_id: &str) -> Result<bool, StoreError> {
+fn has_material(conn: &Connection, run_id: &str) -> Result<bool, StoreError> {
     let picked = "SELECT 1 FROM run_context WHERE run_id = ?1";
     Ok(conn.prepare_cached(picked)?.exists([run_id])? || is_from_an_app(conn, run_id)?)
 }

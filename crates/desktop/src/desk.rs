@@ -4,7 +4,7 @@
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use cosmus_app_core::{
-    AppError, AppGrant, AppService, Board, Continued, Errand, Hit, Model, ModelProfile, NewReview,
+    AppError, AppGrant, AppService, Board, Continued, Errand, HandedOut, Hit, Model, ModelProfile, NewReview,
     OpenedWorkspace, PAGE_CHARS, Part, Source, SuggestError, Task, TaskDraft, Terms, UsedSource, View,
     app_to_read, is_date, new_id,
     rules::{
@@ -127,7 +127,7 @@ impl Desk {
             "catatan",
             Kind::Lines,
             "Catatan untuk hasil ini",
-            "Catatan. Wajib diisi bila meminta revisi.",
+            "Catatan untuk agennya. Wajib diisi bila minta dikerjakan lagi.",
             NOTE_CHARS,
             3,
         );
@@ -699,10 +699,17 @@ impl Shell {
             let decision = Decision::Approved;
             app.accept_and_delegate(&NewReview { run_id: &run_id, expected_version, decision, note: &note })
         };
-        let then = |shell: &mut Self, made: usize, window: &mut Window, cx: &mut Context<Self>| {
+        let then = |shell: &mut Self, made: HandedOut, window: &mut Window, cx: &mut Context<Self>| {
             shell.forget_choices(window, cx);
-            let text = format!("Disetujui. {made} tugas baru diberikan kepada agen lain.");
+            let text = format!("Disetujui. {} tugas baru diberikan kepada agen lain.", made.count);
             shell.notice = Some(Notice::new(Tone::Good, text));
+            if let Some(id) = made.reads_first
+                && shell.may(Ability::Automate)
+                && shell.offers(Part::Apps)
+            {
+                shell.choose_task(id.clone(), window, cx);
+                shell.read_into(id, window, cx);
+            }
         };
         self.act("Menyimpan keputusan…", work, then, window, cx);
     }

@@ -6,6 +6,7 @@ use cosmus_approval::Denied;
 use cosmus_domain::{
     address::BaseUrl,
     automation::Purpose,
+    crew::stuck,
     is_readable, new_id,
     schedule::is_date,
     work::{
@@ -101,6 +102,16 @@ pub struct Task {
     pub starts_itself: bool,
     pub due_on: Option<String>,
     pub priority: Priority,
+    /// Menunggu tinjauan, tetapi jawaban terakhirnya bukan hasil.
+    pub is_stuck: bool,
+}
+
+/// Awal jawaban terakhir tugas `t` yang menunggu tinjauan, cukup untuk mengenali tandanya.
+pub(crate) const LAST_WORDS: &str = "CASE WHEN t.status = 'review' THEN (SELECT substr(s.result_text, 1, 64) FROM task_runs r \
+     JOIN task_results s ON s.run_id = r.id WHERE r.task_id = t.id ORDER BY r.queued_at_ms DESC, r.id DESC LIMIT 1) END";
+
+pub(crate) fn is_stuck(row: &Row<'_>, at: usize) -> rusqlite::Result<bool> {
+    Ok(row.get::<_, Option<String>>(at)?.is_some_and(|words| stuck(&words).is_some()))
 }
 
 impl Task {
@@ -117,6 +128,8 @@ pub struct Assignment {
     pub title: String,
     pub template: Template,
     pub status: TaskStatus,
+    /// Menunggu keterangan, bukan persetujuan.
+    pub is_stuck: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -512,10 +525,11 @@ impl Workspace {
             let needed = Prerequisite { task_id: row.get(1)?, title: row.get(2)?, is_approved: row.get(3)? };
             waits_for.entry(row.get(0)?).or_default().push(needed);
         }
-        let mut statement = self.conn.prepare(
-            "SELECT id, agent_id, title, instructions, template_key, status, reward_xp, version, \
-             starts_for IS NOT NULL, due_on, priority FROM tasks WHERE project_id = ?1 AND status <> 'archived' ORDER BY created_at_ms, id",
-        )?;
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT t.id, t.agent_id, t.title, t.instructions, t.template_key, t.status, t.reward_xp, t.version, \
+             t.starts_for IS NOT NULL, t.due_on, t.priority, {LAST_WORDS} FROM tasks t \
+             WHERE t.project_id = ?1 AND t.status <> 'archived' ORDER BY t.created_at_ms, t.id"
+        ))?;
         let rows = statement.query_map([project_id], |row| {
             let id: String = row.get(0)?;
             Ok(Task {
@@ -531,6 +545,7 @@ impl Workspace {
                 starts_itself: row.get(8)?,
                 due_on: row.get(9)?,
                 priority: word(row, 10, Priority::parse)?,
+                is_stuck: is_stuck(row, 11)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -540,11 +555,11 @@ impl Workspace {
     /// menunggu tinjauan.
     pub fn assignments(&self) -> Result<HashMap<String, Assignment>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT t.agent_id, t.id, t.project_id, t.title, t.template_key, t.status FROM tasks t \
+            &format!("SELECT t.agent_id, t.id, t.project_id, t.title, t.template_key, t.status, {LAST_WORDS} FROM tasks t \
              JOIN projects p ON p.id = t.project_id AND p.status = 'active' \
              WHERE t.agent_id IS NOT NULL AND t.status NOT IN ('approved', 'archived') \
              ORDER BY CASE t.status WHEN 'running' THEN 0 WHEN 'review' THEN 1 WHEN 'queued' THEN 2 \
-             WHEN 'revision_requested' THEN 3 WHEN 'ready' THEN 4 ELSE 5 END, t.created_at_ms, t.id",
+             WHEN 'revision_requested' THEN 3 WHEN 'ready' THEN 4 ELSE 5 END, t.created_at_ms, t.id"),
         )?;
         let rows = statement.query_map([], |row| {
             let work = Assignment {
@@ -553,6 +568,7 @@ impl Workspace {
                 title: row.get(3)?,
                 template: word(row, 4, Template::parse)?,
                 status: word(row, 5, TaskStatus::parse)?,
+                is_stuck: is_stuck(row, 6)?,
             };
             Ok((row.get(0)?, work))
         })?;

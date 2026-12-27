@@ -212,7 +212,8 @@ impl AppService {
     pub(crate) async fn verified_app(&self, app: &App) -> Result<(), AppError> {
         let wanted = app.clone();
         let seen = self.on_desktop(move |desktop| desktop.app(&wanted)).await?;
-        let seen = seen.ok_or(Denied::TargetMissing)?;
+        // Yang tertutup juga terlihat, dari berkasnya. Tanpa ini ia disangka berganti.
+        let seen = seen.filter(|seen| seen.copies > 0).ok_or(Denied::TargetMissing)?;
         if standing(app, seen.is_developer_tool) == Standing::Blocked {
             return Err(Denied::TargetBlocked.into());
         }

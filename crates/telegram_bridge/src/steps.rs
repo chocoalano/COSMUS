@@ -102,7 +102,8 @@ pub fn step(number: usize, step: &Step) -> String {
             let _ = write!(
                 text,
                 "\nPaling banyak {pages} layar tiap percakapan, {}. Pesan yang tampil bisa tercatat sudah dibaca, dan \
-                 pengirimnya bisa melihatnya",
+                 pengirimnya bisa melihatnya.\nPercakapan lain tidak dibuka. Bila ada yang kurang, tampilkan di daftar \
+                 aplikasinya, lalu beri tugasnya lagi",
                 toward(*way)
             );
             window.as_ref()

@@ -104,6 +104,7 @@ pub fn beacon(focus: FocusHandle) -> impl IntoElement {
 pub struct Scroll {
     handle: ScrollHandle,
     is_following: Rc<Cell<bool>>,
+    wanted: Rc<Cell<Option<&'static str>>>,
 }
 
 impl Scroll {
@@ -118,7 +119,26 @@ impl Scroll {
     }
 
     pub fn to_top(&self) {
+        self.wanted.set(None);
         self.handle.set_offset(Point::default());
+    }
+
+    /// Pada gambar berikutnya, halaman digulir ke bagian yang ditandai [`Self::mark`] dengan nama ini.
+    pub fn go_to(&self, part: &'static str) {
+        self.wanted.set(Some(part));
+    }
+
+    /// Dipasang di dalam bagiannya, yang harus `relative`.
+    pub fn mark(&self, part: &'static str) -> impl IntoElement + use<> {
+        let scroll = self.clone();
+        let tell = move |bounds, window: &mut Window, _: &mut App| {
+            if scroll.wanted.get() == Some(part) {
+                scroll.wanted.set(None);
+                scroll.follow_focus();
+                window.request_autoscroll(bounds);
+            }
+        };
+        canvas(tell, |_, (), _, _| {}).absolute().top_0().left_0().size_full()
     }
 
     pub fn body(&self) -> Stateful<Div> {

@@ -240,6 +240,55 @@ fn a_task_about_an_app_that_is_not_allowed_says_so(cx: &mut TestAppContext) {
     window.wait(Screen::Workflows);
 }
 
+/// Jawaban yang bukan hasil tidak bisa disetujui. Catatannya langsung mengerjakan tugas yang sama.
+#[gpui::test]
+fn an_agent_that_is_stuck_asks_instead_of_offering_approval(cx: &mut TestAppContext) {
+    let model = Planner::new();
+    model.says(Some("BELUM BISA: harga bulan ini tidak ada."));
+    let mut window = tasks(Backstage::with_model(model.clone()), cx);
+    project(&mut window);
+    task(&mut window, "Daftar harga", "jenis-general", "Susun daftar harga.");
+    window.click("jalankan");
+    task_is(&mut window, "Daftar harga", TaskStatus::Review);
+    window.wait_for("Agennya belum bisa menyelesaikan tugas ini.");
+    window.wait_for("Butuh bantuan Anda");
+    assert!(!window.has("setujui") && !window.has("setujui-kerjakan"));
+    // Kantor mengatakan hal yang sama, dan barisnya membuka tugasnya.
+    window.click("menu-kantor");
+    window.wait_for(" butuh bantuan Anda");
+    window.wait_for("Butuh bantuan Anda");
+    window.click("antrean-hasil-0");
+    model.says(Some("Kopi 18.000 per cangkir."));
+    window.fill("catatan", "Harganya 18.000.");
+    window.click("minta-revisi");
+    window.wait_for("Kopi 18.000 per cangkir.");
+    assert!(window.has("setujui"));
+}
+
+/// Yang belum siap punya satu tombol masing-masing, dan yang sudah beres tidak ditanyakan lagi.
+#[gpui::test]
+fn the_office_says_what_is_still_missing(cx: &mut TestAppContext) {
+    let mut window = tasks(Backstage::new(), cx);
+    window.click("menu-kantor");
+    window.wait_for("Siapkan tim Anda");
+    assert!(!window.has("siap-model"), "modelnya sudah ada");
+    for id in ["siap-aplikasi", "siap-telegram", "siap-berjalan"] {
+        assert!(window.has(id), "{id}");
+    }
+    window.click("siap-berjalan");
+    window.wait_for("Otomasi boleh berjalan.");
+    assert!(!window.has("siap-berjalan") && !window.has("izinkan-berjalan"));
+    // Bagian Telegram ada di bawah model cloud. Tombolnya membawa orang langsung ke sana.
+    window.click("siap-telegram");
+    window.settle();
+    let token = window.cx.debug_bounds("token-bot").unwrap();
+    let page = window.cx.debug_bounds("halaman").unwrap();
+    assert!(page.contains(&token.origin) && token.bottom() <= page.bottom(), "{token:?} di luar {page:?}");
+    window.click("menu-kantor");
+    window.click("persiapan-nanti");
+    window.assert_hidden("Siapkan tim Anda");
+}
+
 /// Keluhan 27 Desember 2026: rencana yang disetujui tidak ditindaklanjuti.
 #[gpui::test]
 fn an_approved_plan_is_carried_out_from_the_screen(cx: &mut TestAppContext) {

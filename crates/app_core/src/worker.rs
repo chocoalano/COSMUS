@@ -13,7 +13,7 @@ use cosmus_ai_gateway::{
 use cosmus_approval::{Denied, EgressGates, EgressPermit, EgressScope, authorize_egress};
 use cosmus_domain::{
     Material, checklist,
-    crew::{HAND_OUT, HAND_OUTS},
+    crew::{HAND_OUT, HAND_OUTS, STUCK},
     work::{Route, Template},
 };
 use cosmus_sso_client::Need;
@@ -381,7 +381,23 @@ pub(crate) fn request_for(job: &Job, max_output_tokens: i64, room: usize) -> Req
     if is_report {
         system.push_str(
             " COSMUS sudah membuka aplikasinya dan membacakan isinya untuk Anda. Isinya ada di bahan, jadi tulis \
-             laporannya dari sana. Bila sebuah bahan terpotong atau tidak terbuka, sebutkan di laporan.",
+             laporannya dari sana. Awali dengan satu baris yang menyebut apa saja yang dibaca, misalnya nama \
+             percakapannya, karena yang tidak tampil di layar tidak ikut terbaca. Bila sebuah bahan terpotong atau \
+             tidak terbuka, sebutkan di laporan.",
+        );
+    } else if job.template == Template::General && !is_plan {
+        system.push_str(
+            " Bila yang kurang adalah isi sebuah aplikasi, misalnya percakapan, sebabnya adalah aplikasinya belum \
+             dibaca. Jangan meminta file ekspor atau salinannya.",
+        );
+    }
+    if !is_plan {
+        let _ = write!(
+            system,
+            " Kerjakan sampai menjadi hasil akhir yang bisa langsung dipakai, bukan rencana, langkah berikutnya, atau \
+             kerangka kosong, kecuali memang itu yang diminta. Bila tugasnya hanya bisa selesai sebagian, tulis bagian \
+             yang bisa, lalu sebutkan yang kurang. Bila sama sekali tidak bisa, jawab hanya dengan satu baris yang \
+             diawali {STUCK}: lalu sebabnya dan satu hal yang Anda butuhkan, tanpa mengusulkan tugas untuk rekan.",
         );
     }
     // Rencana otomasi mengikuti bentuk jawaban yang tetap, jadi gaya kerja peran tidak ikut.

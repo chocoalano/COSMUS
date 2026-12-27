@@ -343,7 +343,7 @@ impl OfficePanel {
     /// Kerja nyata didahulukan dari kegiatan di denah.
     fn doing(&self, index: usize, view: &AgentView) -> (String, &str) {
         let (activity, room) = self.activity_of(view);
-        let work = self.work_of(index).and_then(|work| text::work(work.status, work.template));
+        let work = self.work_of(index).and_then(text::work);
         (work.map_or(activity, str::to_owned), room)
     }
 
@@ -400,8 +400,7 @@ impl OfficePanel {
             order.iter().map(|(index, view)| self.pin(*index, view, scale, unit, cx)).collect::<Vec<_>>();
         let tags = order.iter().map(|(index, view)| self.tag(*index, view, scale, unit, width));
         let tags: Vec<_> = tags.collect();
-        let is_working =
-            |index| self.work_of(index).is_some_and(|work| text::work(work.status, work.template).is_some());
+        let is_working = |index| self.work_of(index).is_some_and(|work| text::work(work).is_some());
         let mut talking: Vec<&(usize, AgentView)> = order
             .iter()
             .filter(|(index, view)| {

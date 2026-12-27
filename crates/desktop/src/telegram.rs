@@ -22,6 +22,8 @@ use crate::{
 };
 
 const TOKEN_CHARS: usize = 128;
+/// Penanda bagian ini di halaman Pengaturan.
+const TELEGRAM: &str = "telegram";
 /// Pilihan jam ringkasan harian menurut jam perangkat.
 const HOURS: [Option<u8>; 5] = [None, Some(8), Some(12), Some(17), Some(20)];
 
@@ -178,7 +180,7 @@ impl Shell {
     /// Tampil di Kantor selama botnya berhenti sendiri.
     pub(crate) fn bot_warning(&self, board: &Board, cx: &mut Context<Self>) -> Option<Div> {
         let bot = board.telegram.bot.as_ref().filter(|bot| bot.blocked.is_some())?;
-        let open = cx.listener(|shell, _: &ClickEvent, window, cx| shell.turn_to(Page::Settings, window, cx));
+        let open = cx.listener(|shell, _: &ClickEvent, window, cx| shell.open_telegram(window, cx));
         let warning = notice("bot-berhenti", &text::bot_state(bot, board.telegram.reach));
         Some(
             div()
@@ -193,15 +195,21 @@ impl Shell {
         )
     }
 
+    /// Bagian ini di bawah model cloud, jadi halamannya digulir ke sini.
+    pub(crate) fn open_telegram(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn_to(Page::Settings, window, cx);
+        self.scroll.go_to(TELEGRAM);
+    }
+
     pub(crate) fn telegram_section(&self, opened: &OpenedWorkspace, cx: &mut Context<Self>) -> Option<Div> {
         let desk = &self.desk.as_ref()?.bot;
         let telegram = &opened.board.telegram;
         let may_change = self.may(Ability::Connect);
-        let section = section("telegram-judul", "Telegram").child(muted(
+        let section = section("telegram-judul", "Telegram").relative().child(self.scroll.mark(TELEGRAM)).child(muted(
             "telegram-bantuan",
-            "Bot Telegram milik Anda sendiri untuk memantau pekerjaan dan mengajukan workflow. Yang menulis atau \
-             mengirim selalu diputuskan di komputer ini. Chat dengan bot tidak terenkripsi ujung ke ujung, jadi \
-             Telegram bisa membaca pesannya.",
+            "Bot Telegram milik Anda sendiri, tempat tim melapor dan menerima tugas seperti di grup kerja. Yang boleh \
+             dilakukan dari chat ditentukan oleh sakelar di bawah. Chat dengan bot tidak terenkripsi ujung ke ujung, \
+             jadi Telegram bisa membaca pesannya.",
         ));
         let section = match &telegram.bot {
             None => section.child(line("tanpa-bot", "Belum ada bot yang terhubung.")),
@@ -422,6 +430,18 @@ impl Shell {
             .flex_col()
             .gap_4()
             .child(switch(
+                "kelola-tim",
+                "Kelola tim dari chat ini",
+                "Semua kabar tim muncul di chat: siapa menerima tugas, mulai, selesai, dan butuh bantuan. Anda memberi \
+                 tugas, menerima hasil lengkap, meminta revisi, dan menjawab semua persetujuan dari sana, termasuk \
+                 mengetik, menekan tombol, dan mengirim pesan di aplikasi lain, serta mengirim bahan ke model \
+                 cloud. Isi dari aplikasi lain baru dikirim setelah Anda memintanya di chat. Siapa pun yang memegang \
+                 akun Telegram ini bisa melakukannya selama COSMUS menyala dan tidak terkunci.",
+                chat.manages_team,
+                is_ready,
+                cx.listener(move |shell, _, window, cx| shell.turn_team(&managed, window, cx)),
+            ))
+            .child(switch(
                 "laporan-otomatis",
                 "Laporan otomatis",
                 "Mengirim ringkasan harian dan kabar dari aturan Inbox tanpa diminta. Isinya hanya jumlah, sumber, \
@@ -446,26 +466,18 @@ impl Shell {
                     shell.change_reports(ReportPolicy { titles: !policy.titles, ..policy }, window, cx);
                 }),
             ))
-            .child(switch(
-                "jawab-dari-chat",
-                "Jawab run baca-saja dari chat",
-                "Tombol Setujui dan Tolak muncul di chat hanya untuk run yang seluruhnya membaca. Pertanyaannya selalu \
-                 menyebut nama workflow dan aplikasinya. Hasil bacaannya tetap di komputer.",
-                chat.can_approve,
-                is_ready,
-                cx.listener(move |shell, _, window, cx| shell.turn_answers(&trusted, window, cx)),
-            ))
-            .child(switch(
-                "kelola-tim",
-                "Kelola tim dari chat ini",
-                "Memberi tugas, menerima hasil lengkap, meminta revisi, dan menjawab semua persetujuan dari Telegram, \
-                 termasuk mengetik, menekan tombol, dan mengirim pesan di aplikasi lain, serta mengirim bahan ke model \
-                 cloud. Isi dari aplikasi lain baru dikirim setelah Anda memintanya di chat. Siapa pun yang memegang \
-                 akun Telegram ini bisa melakukannya selama COSMUS menyala dan tidak terkunci.",
-                chat.manages_team,
-                is_ready,
-                cx.listener(move |shell, _, window, cx| shell.turn_team(&managed, window, cx)),
-            ))
+            // Mengelola tim sudah mencakup semua persetujuan.
+            .when(!chat.manages_team, |list| {
+                list.child(switch(
+                    "jawab-dari-chat",
+                    "Jawab run baca-saja dari chat",
+                    "Tombol Setujui dan Tolak muncul di chat hanya untuk run yang seluruhnya membaca. Pertanyaannya selalu \
+                     menyebut nama workflow dan aplikasinya. Hasil bacaannya tetap di komputer.",
+                    chat.can_approve,
+                    is_ready,
+                    cx.listener(move |shell, _, window, cx| shell.turn_answers(&trusted, window, cx)),
+                ))
+            })
     }
 
     fn deliveries(&self, messages: &[ChatMessage], cx: &mut Context<Self>) -> Div {

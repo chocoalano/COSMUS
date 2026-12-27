@@ -17,12 +17,12 @@ use alat::{
 };
 use cosmus_ai_gateway::{Counted, InferenceGateway, Model, Reply, Request, Simulator};
 use cosmus_app_core::{
-    AppService, Confirmation, Flow, NewModel, Planned, Repeat, Task, TaskDraft, Terms, Timing,
+    AppService, Confirmation, Flow, NewModel, NewReview, Planned, Repeat, Task, TaskDraft, Terms, Timing,
     automation::{ActionKey, FlowStatus},
     managing_team, new_id, whole_workspace,
 };
 use cosmus_approval::{Action, ControlKind, Way};
-use cosmus_domain::work::{Provider, TaskStatus, Template};
+use cosmus_domain::work::{Decision, Provider, TaskStatus, Template};
 use cosmus_platform_bridge::{Outcome, Permission};
 use cosmus_presence::{Act, Proof, Purpose};
 use cosmus_workflow_engine::{Definition, Report, StepDraft};
@@ -418,6 +418,7 @@ async fn a_report_from_an_app_waits_for_its_button() {
 
     // Selagi terkunci isinya tidak keluar, dan tombolnya belum terpakai.
     room.app().lock();
+    room.told("COSMUS di komputer terkunci.").await;
     room.press("Bahannya berasal dari aplikasi lain", "Kirim isi").await;
     room.told("COSMUS sedang terkunci").await;
     room.nothing_new().await;
@@ -481,12 +482,18 @@ async fn an_app_that_cannot_be_read_is_explained_and_nothing_runs() {
 
     let id = room.target().await;
     again(order, "Daftar percakapannya tidak terbaca").await;
-    room.desk.device.screen.screen().screen_permission = Permission::Missing;
-    again(order, not_ready).await;
-    room.desk.device.screen.screen().screen_permission = Permission::Granted;
     room.desk.device.screen.screen().talks = vec!["Tim Toko".into()];
+    room.desk.device.screen.screen().screen_permission = Permission::Missing;
+    again(order, "belum mendapat izin Perekaman Layar").await;
+    room.desk.device.screen.screen().screen_permission = Permission::Granted;
+    room.desk.device.screen.screen().input_permission = Permission::Missing;
+    again(order, "belum mendapat izin Aksesibilitas").await;
+    room.desk.device.screen.screen().input_permission = Permission::Granted;
+    room.desk.device.screen.screen().copies = 0;
+    again(order, "tidak terbuka atau jendelanya tidak terlihat").await;
+    room.desk.device.screen.screen().copies = 1;
     room.app().disable_target(&id, 2).unwrap();
-    again(order, not_ready).await;
+    again(order, "karena belum diizinkan").await;
 
     room.app().lock();
     let looks = room.desk.device.screen.screen().looks;
@@ -530,7 +537,7 @@ async fn a_result_without_material_is_read_then_written_again() {
     room.target().await;
     let (task, code) = room.written_blind("Laporannya belum ada.").await;
     let told = room.told("Bahan belum ada").await;
-    assert!(told.contains("tanpa membaca Editor kerja"), "{told}");
+    assert!(told.contains("Editor kerja belum dibaca"), "{told}");
     let read = "Baca aplikasinya dan lanjutkan";
 
     // Terkunci, atau otomasinya masih berhenti: tidak ada yang dilihat, dan tombolnya belum terpakai.
@@ -596,6 +603,77 @@ async fn approving_a_plan_without_material_asks_to_read_for_the_next_task() {
     let prompt = &room.prompts()[1];
     assert!(prompt.contains("Budi: kopi 40 kg") && prompt.contains("Rencananya: baca dulu."), "{prompt}");
     assert_eq!(room.count("tasks"), "2");
+}
+
+/// Keluhan 27 Desember 2026: "setiap tugas tidak pernah berakhir dengan hasil yang nyata". Rencana dibagikan ke rekan,
+/// dan tugas rekannya tidak menyebut aplikasinya lagi. Ujungnya tetap laporan dari isi percakapan, bukan permintaan file
+/// ekspor.
+#[tokio::test]
+async fn a_plan_handed_to_a_colleague_still_ends_with_the_real_report() {
+    let plan = "Rencananya dua bagian.\nTUGASKAN @Nara: Ringkasan per grup & laporan gabungan";
+    let room = Room::new(&[plan, "Gudang: kopi tinggal 40 kg. Toko: kasir rusak."]).await;
+    room.target().await;
+    room.desk.device.screen.screen().talks = vec!["Tim Gudang".into(), "Tim Toko".into()];
+    let seen = "## Tim Gudang\nBudi: kopi 40 kg\n## Tim Toko\nAni: kasir rusak";
+    room.desk.device.screen.screen().end = Some(Outcome::Read(seen.into()));
+    // Hasil lama yang sudah disetujui dan ditugaskan sebelum aplikasinya pernah dibaca.
+    let (first, _) = room.written_blind("Rencananya dua bagian.").await;
+    let run = room.text("SELECT id FROM task_runs");
+    let expected_version = room.desk.version(&first);
+    let review = NewReview { run_id: &run, expected_version, decision: Decision::Approved, note: "" };
+    let made = room.app().accept_and_delegate(&review).unwrap();
+    let task = made.reads_first.expect("tugasnya tahu bahwa aplikasinya belum dibaca");
+    assert_eq!((made.count, room.desk.status(&first)), (1, TaskStatus::Approved));
+    let given = room.told("Menerima “Ringkasan per grup").await;
+    assert!(given.starts_with("Nara · ") && given.contains("dari Mira"), "{given}");
+    room.nothing_new().await;
+    assert_eq!(room.prompts().len(), 1, "Nara tidak mulai tanpa bahan");
+
+    room.say(&format!("/work {}", reference(&task)));
+    let asked = room.told("Setujui rencana run").await;
+    assert!(asked.contains("Tim Gudang") && asked.contains("Nara"), "{asked}");
+    room.press("Setujui rencana run", "Setujui").await;
+    room.press("Setujui langkah 1", "Setujui").await;
+    let held = room.told("Bahannya berasal dari aplikasi lain").await;
+    assert!(held.starts_with("Nara · ") && held.contains(reference(&task)), "{held}");
+    room.press("Bahannya berasal dari aplikasi lain", "Kirim isi").await;
+    let report = room.told("kopi tinggal 40 kg").await;
+    assert!(report.contains("kasir rusak") && !report.contains("Bahan belum ada"), "{report}");
+    let heard = &room.prompts()[1];
+    assert!(heard.contains("Budi: kopi 40 kg") && heard.contains("Ani: kasir rusak"), "{heard}");
+}
+
+/// Yang tidak bisa diselesaikan meminta bantuan. Jawabannya langsung mengerjakan tugas yang sama.
+#[tokio::test]
+async fn an_agent_that_is_stuck_is_helped_from_the_chat() {
+    let room = Room::new(&["BELUM BISA: harga kopinya belum disebutkan.", "Kopi 18.000 per cangkir."]).await;
+    room.say("@Raka tulis daftar harga");
+    let stuck = room.told("harga kopinya belum disebutkan").await;
+    assert!(stuck.starts_with("Raka · ") && stuck.contains("Belum bisa mengerjakan"), "{stuck}");
+    assert!(room.telegram.keys("harga kopinya belum disebutkan").is_empty(), "tidak ada yang disetujui");
+    let task = room.task("tulis daftar harga", TaskStatus::Review).await;
+    room.say(&format!("/revise {} harganya 18.000", reference(&task.id)));
+    let done = room.told("Kopi 18.000 per cangkir.").await;
+    assert!(done.contains("Hasil “tulis daftar harga”"), "{done}");
+    let asked = room.writer.heard.lock().unwrap()[0].system.clone();
+    assert!(asked.contains("BELUM BISA:") && asked.contains("hasil akhir"), "{asked}");
+}
+
+/// Keadaan komputernya terlihat dari chat, satu kali untuk tiap perubahan.
+#[tokio::test]
+async fn the_chat_hears_when_the_computer_locks_stops_and_runs_again() {
+    let room = Room::new(&[]).await;
+    room.told("Otomasi diizinkan berjalan lagi.").await;
+    room.app().lock();
+    room.told("COSMUS di komputer terkunci.").await;
+    room.nothing_new().await;
+    room.desk.device.unlock();
+    room.nothing_new().await;
+    room.app().release_automation(proof(Purpose::ReleaseStop)).unwrap();
+    room.told_times("Otomasi diizinkan berjalan lagi.", 2).await;
+    room.app().stop_automation().unwrap();
+    room.told("Otomasi dihentikan.").await;
+    room.nothing_new().await;
 }
 
 /// Rencana yang tidak membutuhkan aplikasi langsung dikerjakan di perangkat ini.
@@ -706,6 +784,7 @@ async fn a_locked_app_asks_for_the_cloud_once_it_is_open() {
     room.desk.device.unlock();
     room.told("Minta izin mengirim").await;
     room.app().lock();
+    room.told_times("COSMUS di komputer terkunci.", 2).await;
     let before = room.telegram.texts(OWNER).len();
     room.press("Minta izin mengirim", "Kirim ke cloud").await;
     room.told_times("", before + 1).await;

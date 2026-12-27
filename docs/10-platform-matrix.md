@@ -335,7 +335,11 @@ Chat yang diizinkan mengelola tim diuji terpisah, di `storage_sqlite/tests/tim.r
 | Laporan dari aplikasi lain | Diumumkan tanpa isi. Isinya baru dikirim setelah **Kirim isi**, dan ditolak selagi terkunci tanpa menghabiskan tombolnya |
 | Pemulihan dari cadangan | Izin mengelola tim dan tombolnya terhapus |
 | Tugas yang menyebut aplikasi | Percakapannya ditanyakan dulu. Agen baru bekerja setelah isinya dibaca |
-| Aplikasi yang belum diizinkan, tidak terbaca, atau COSMUS terkunci | Dijelaskan, tanpa tugas, run, atau panggilan model |
+| Aplikasi yang belum diizinkan, tidak terbuka, tidak terbaca, izin Aksesibilitas atau Perekaman Layar yang kurang, atau COSMUS terkunci | Sebabnya disebut satu per satu, tanpa tugas, run, atau panggilan model |
+| Tugas yang lahir dari rencana, padahal aplikasinya belum dibaca | Tidak mulai sendiri. Aplikasi yang diminta di awal tetap dikenali, dan tugasnya berakhir dengan laporan dari isinya |
+| Jawaban yang diawali **BELUM BISA:** | Tampil sebagai **Butuh bantuan Anda** di Tugas, Kantor, dan `/tasks`, tanpa tombol persetujuan. Balasannya langsung dikerjakan |
+| Agen bergabung, dinonaktifkan, atau keluar, tugas diubah, jadwal tertahan, COSMUS terkunci, dihentikan, atau diizinkan lagi | Masing-masing dikabarkan satu kali |
+| Aplikasi chat yang baru didaftarkan | Izin untuk membaca percakapannya sudah dipilihkan. Izin yang mengubah sesuatu tidak |
 | **Setujui dan kerjakan**, di aplikasi dan di chat | Hasilnya disetujui dan satu tugas lanjutan dikerjakan agen yang sama. Isi aplikasi lain tetap tertahan. **Setujui** saja tidak memulai apa pun |
 | Hasil yang ditulis tanpa isi aplikasinya | Ditandai **Bahan belum ada**. Sesudah aplikasinya dibaca, tugas yang sama dikerjakan lagi, dan tidak lahir tugas kedua |
 | Tugas yang dihapus, disetujui, dipindah, atau dikerjakan selagi aplikasinya dibaca | Bacaannya menjadi laporan tersendiri, dan tugas itu tidak berubah |
@@ -343,6 +347,10 @@ Chat yang diizinkan mengelola tim diuji terpisah, di `storage_sqlite/tests/tim.r
 Dua puluh dua kontrolnya dimatikan satu per satu pada 27 Desember 2026. Lima lolos pada percobaan pertama. Empat adalah celah tes: jejak lewat penugasan, bahan yang sudah dihapus, menugaskan tanpa persetujuan, dan laporan dari run yang tidak selesai. Tesnya dilengkapi, lalu keempatnya tertangkap. Yang kelima, isi cloud yang berubah, dijaga lapis kedua di penyimpanan, dan tertangkap ketika kedua lapisnya dimatikan.
 
 Delapan belas kontrol untuk **Setujui dan kerjakan** dan **Bahan belum ada** juga dimatikan satu per satu pada hari yang sama. Tujuh belas tertangkap. Yang lolos, tugas yang sudah dihapus, dijaga lapis kedua karena tugas selalu diarsipkan sebelum dihapus, dan tertangkap ketika kedua lapisnya dimatikan.
+
+Tiga belas kontrol lagi dimatikan satu per satu pada hari yang sama: asal aplikasi yang diwariskan, mulai tanpa bahan, **BELUM BISA:**, kabar kantor, sebab aplikasi tidak terbaca, pilihan izin awal, dan kartu persiapan. Dua belas tertangkap. Yang lolos, kabar yang dibaca dua kali dari jurnal, dijaga kunci anti-ganda di antrean Telegram, dan tertangkap ketika kedua lapisnya dimatikan.
+
+Layar yang berubah dilihat pada gambar yang dirender dari aplikasinya, di 1280 dan 720 piksel: Kantor dengan kartu persiapan, tugas yang kurang izin, tugas yang butuh bantuan, izin aplikasi, dan Telegram, yang terakhir juga dengan tema gelap.
 
 Mengenali daftar percakapan diuji pada letak tulisan buatan tes. WhatsApp yang asli belum pernah dibaca, karena izin Perekaman Layar dan Aksesibilitasnya diberikan orang.
 

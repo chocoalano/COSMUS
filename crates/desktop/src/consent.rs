@@ -386,7 +386,8 @@ pub(crate) fn told(action: &Action) -> Vec<Div> {
                     "COSMUS mengklik tiap nama di daftar sebelah kiri, lalu membaca isinya di perangkat ini. Pesan \
                      yang tampil bisa tercatat sudah dibaca, dan pengirimnya bisa melihatnya. Bila sebuah klik tidak \
                      membuka percakapannya, langkah ini berhenti sebagai Perlu verifikasi. Tidak ada yang diketik \
-                     atau dikirim.",
+                     atau dikirim. Bila ada percakapan yang kurang, tampilkan di daftar aplikasinya, lalu beri \
+                     tugasnya lagi.",
                 ),
             ]
         }

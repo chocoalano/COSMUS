@@ -4,13 +4,13 @@ use cosmus_app_core::{
     Agent, AppError, AppSight, Board, EgressRefusal, Lack, OpenedWorkspace, Part, Run, SIMULATION,
     StoreError, Task, UsedSource, app_to_read, local_zone, proposed_orders,
     rules::{Ability, Decision, ExecutionKind, Priority, Route, RunStatus, TaskStatus, Template},
-    shown, spelled, talk_app, today, wants_reading,
+    shown, spelled, stuck, talk_app, today, wants_reading,
 };
 use gpui::{AnyElement, Context, Div, Role, Stateful, div, prelude::*, px};
 
 use crate::{
     desk::{Choice, Desk, Form, is_reviewable},
-    flows::outside,
+    flows::{is_short_of_reading, outside},
     removal::Target,
     schedules::is_schedulable,
     shell::{Page, Shell},
@@ -23,6 +23,15 @@ use crate::{
 };
 
 const ORDER_ROWS: [&str; 3] = ["usulan-tugas-1", "usulan-tugas-2", "usulan-tugas-3"];
+/// Yang menghalangi sebuah aplikasi dibaca, dan bisa dibereskan dari tugasnya.
+enum Obstacle {
+    /// ID aplikasinya. Izinnya di COSMUS belum cukup untuk membaca isinya.
+    Grant(String),
+    Controls,
+    Screen,
+    Stopped,
+}
+
 const STARTS_ITSELF: &str = "Mulai sendiri setelah prasyaratnya disetujui";
 
 impl Shell {
@@ -431,7 +440,7 @@ impl Shell {
                     .items_center()
                     .gap_3()
                     .child(heading("tugas-judul", task.title.clone()).flex_1())
-                    .child(chip("tugas-status", &text::task_status(task.status))),
+                    .child(chip("tugas-status", &text::standing_of(task))),
             )
             .children(terms.map(|terms| chip("tugas-syarat", &terms)))
             .when(task.starts_itself, |detail| detail.child(muted("tugas-mulai", format!("{STARTS_ITSELF}."))))
@@ -507,8 +516,83 @@ impl Shell {
     }
 
     /// Bahan yang diminta tugas yang dipilih dan belum dibaca.
-    fn lack<'a>(&self, board: &'a Board) -> Option<&'a Lack> {
+    pub(crate) fn lack<'a>(&self, board: &'a Board) -> Option<&'a Lack> {
         board.detail.as_ref()?.lack.as_ref().filter(|_| self.offers(Part::Apps))
+    }
+
+    /// Yang harus dibereskan sebelum aplikasinya bisa dibaca. Izin berjalan paling akhir, karena dicabut lagi setiap kali
+    /// COSMUS terkunci.
+    fn obstacle(&self, lack: &Lack) -> Option<Obstacle> {
+        let automation = &self.snapshot()?.automation;
+        let target =
+            self.board()?.targets.iter().find(|target| Some(&target.id) == lack.target_id.as_ref())?;
+        if lack.run_id.is_none() && is_short_of_reading(target) {
+            return Some(Obstacle::Grant(target.id.clone()));
+        }
+        if !automation.readiness.controls {
+            return Some(Obstacle::Controls);
+        }
+        if !automation.readiness.screen {
+            return Some(Obstacle::Screen);
+        }
+        automation.is_stopped.then_some(Obstacle::Stopped)
+    }
+
+    fn obstacle_notice(
+        &self,
+        obstacle: Obstacle,
+        app: &str,
+        cx: &mut Context<Self>,
+    ) -> (String, Control, &'static str) {
+        let is_ready = self.busy.is_none();
+        match obstacle {
+            Obstacle::Grant(id) => (
+                format!("Bahan belum ada. Izin {app} belum cukup untuk membaca isinya."),
+                button(
+                    "lengkapi-izin",
+                    format!("Lengkapi izin {app}"),
+                    Look::Primary,
+                    is_ready && self.may(Ability::Automate),
+                    cx.listener(move |shell, _, window, cx| shell.complete_app(id.clone(), window, cx)),
+                ),
+                "Yang kurang sudah dipilihkan di sana. Simpan izinnya, lalu kembali ke tugas ini.",
+            ),
+            Obstacle::Controls => (
+                format!("Bahan belum ada. macOS belum mengizinkan COSMUS membuka isi {app}."),
+                button(
+                    "minta-aksesibilitas",
+                    "Minta izin Aksesibilitas",
+                    Look::Primary,
+                    is_ready && self.may(Ability::Automate),
+                    cx.listener(|shell, _, window, cx| shell.request_permission(window, cx)),
+                ),
+                "Nyalakan COSMUS di Pengaturan Sistem, bagian Privasi & Keamanan, lalu Aksesibilitas.",
+            ),
+            Obstacle::Screen => (
+                format!("Bahan belum ada. macOS belum mengizinkan COSMUS melihat jendela {app}."),
+                button(
+                    "minta-perekaman",
+                    "Minta izin Perekaman Layar",
+                    Look::Primary,
+                    is_ready && self.may(Ability::Automate),
+                    cx.listener(|shell, _, window, cx| shell.request_screen_permission(window, cx)),
+                ),
+                "Nyalakan COSMUS di Pengaturan Sistem, bagian Privasi & Keamanan, lalu Perekaman Layar. macOS bisa \
+                 meminta COSMUS dibuka ulang sesudahnya.",
+            ),
+            Obstacle::Stopped => (
+                format!("Bahan belum ada. {app} belum bisa dibaca karena otomasi sedang berhenti."),
+                button(
+                    "izinkan-dulu-berjalan",
+                    "Izinkan berjalan",
+                    Look::Primary,
+                    is_ready && self.may(Ability::ReleaseStop),
+                    cx.listener(|shell, _, window, cx| shell.release_automation(window, cx)),
+                ),
+                "Otomasi selalu berhenti saat COSMUS baru dibuka atau terkunci. Sesudah diizinkan, tombol untuk membaca \
+                 aplikasinya muncul di sini.",
+            ),
+        }
     }
 
     /// Bahan belum ada, dan satu tombol untuk langkah berikutnya.
@@ -517,6 +601,7 @@ impl Shell {
         let is_ready = self.busy.is_none();
         let id = task.id.clone();
         let (told, next, help) = match (&lack.run_id, &lack.target_id) {
+            _ if let Some(obstacle) = self.obstacle(lack) => self.obstacle_notice(obstacle, app, cx),
             (Some(run_id), _) => {
                 let run_id = run_id.clone();
                 let asked = button(
@@ -550,13 +635,17 @@ impl Shell {
             (None, None) => {
                 let allow = button(
                     "izinkan-dulu",
-                    "Buka Workflow dan jadwal",
-                    Look::Secondary,
-                    true,
-                    cx.listener(|shell, _, window, cx| shell.turn_to(Page::Workflows, window, cx)),
+                    format!("Izinkan {app}"),
+                    Look::Primary,
+                    is_ready && self.may(Ability::Automate),
+                    cx.listener(|shell, _, window, cx| shell.choose_apps(window, cx)),
                 );
                 let told = format!("Bahan belum ada. {app} belum diizinkan, jadi isinya tidak bisa dibaca.");
-                (told, allow, "Izinkan aplikasinya di sana, lalu kembali ke tugas ini.")
+                (
+                    told,
+                    allow,
+                    "Buka dulu aplikasinya, pilih di daftar yang muncul, tekan Izinkan, lalu kembali ke tugas ini.",
+                )
             }
         };
         div()
@@ -762,13 +851,17 @@ impl Shell {
         let run = &runs[index];
         let number = runs.len() - index;
         let agents = self.opened().map(|opened| opened.office.agents.as_slice()).unwrap_or_default();
-        let orders = run.result.as_ref().map(|text| proposed_orders(text, agents)).unwrap_or_default();
+        let lack = self.board().and_then(|board| self.lack(board));
+        // Usulan yang ditulis tanpa isi aplikasinya hanya melahirkan tugas lain yang juga tanpa bahan.
+        let orders = run.result.as_ref().filter(|_| lack.is_none());
+        let orders = orders.map(|text| proposed_orders(text, agents)).unwrap_or_default();
         let delegated = run.id.clone();
         let is_reviewing = is_reviewable(task, index) && run.result.is_some();
         let detail = self.board().and_then(|board| board.detail.as_ref());
-        let is_plain = task.template == Template::General
+        let is_stuck = run.result.as_deref().is_some_and(|text| stuck(text).is_some());
+        let is_plain = !is_stuck
+            && task.template == Template::General
             && detail.is_some_and(|detail| detail.report.is_none() && detail.sight.is_none());
-        let lack = self.board().and_then(|board| self.lack(board));
         let can_go_on = is_plain && !lack.is_some_and(|lack| lack.target_id.is_none());
         // Selama aplikasinya masih bisa dibaca, itulah langkah berikutnya.
         let accepting =
@@ -815,6 +908,11 @@ impl Shell {
                 let text = "Terpotong. Bagian ini sempat diterima sebelum modelnya berhenti, jadi tidak bisa \
                             disetujui atau dijadikan workflow.";
                 result.child(notice("terpotong", &Notice::new(Tone::Attention, text)))
+            })
+            .when(is_stuck, |result| {
+                let text = "Agennya belum bisa menyelesaikan tugas ini. Penjelasannya di bawah, dan belum ada hasil yang \
+                            perlu disetujui.";
+                result.child(notice("belum-bisa", &Notice::new(Tone::Attention, text)))
             })
             .child(match run.result.as_ref().or(run.partial.as_ref()) {
                 Some(result) => passage("hasil", shown(result))
@@ -867,7 +965,9 @@ impl Shell {
                             .flex()
                             .flex_wrap()
                             .gap_3()
-                            .child(review("setujui", "Setujui hasil", accepting, Decision::Approved, cx))
+                            .when(!is_stuck, |row| {
+                                row.child(review("setujui", "Setujui hasil", accepting, Decision::Approved, cx))
+                            })
                             .when(can_go_on, |row| {
                                 row.child(button(
                                     "setujui-kerjakan",
@@ -881,15 +981,19 @@ impl Shell {
                             })
                             .child(review(
                                 "minta-revisi",
-                                "Minta revisi",
-                                Look::Secondary,
+                                if is_stuck { "Kirim dan kerjakan lagi" } else { "Minta revisi" },
+                                // Bila aplikasinya masih bisa dibaca, itulah langkah berikutnya.
+                                if is_stuck && lack.is_none() { Look::Primary } else { Look::Secondary },
                                 Decision::RevisionRequested,
                                 cx,
                             )),
                     )
                     .child(muted(
                         "setujui-bantuan",
-                        if can_go_on {
+                        if is_stuck {
+                            "Tulis yang dibutuhkan agennya di catatan. Tugas ini langsung dikerjakan lagi dengan catatan \
+                             itu."
+                        } else if can_go_on {
                             "Setujui hasil menutup tugas ini. Setujui dan kerjakan juga membuat tugas lanjutan yang \
                              mengerjakan isinya. COSMUS tidak menerbitkan atau mengirim apa pun."
                         } else {
@@ -1127,7 +1231,7 @@ fn status_of(task: &Task) -> Notice {
     if task.is_blocked() && is_startable(task) {
         return Notice::new(Tone::Attention, "Menunggu tugas lain");
     }
-    text::task_status(task.status)
+    text::standing_of(task)
 }
 
 fn usage_of(run: &Run) -> String {

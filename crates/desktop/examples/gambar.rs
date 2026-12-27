@@ -1,5 +1,5 @@
 //! Menyimpan gambar tiap layar untuk diperiksa mata: `cargo run -p cosmus-desktop --example gambar -- <folder>`.
-//! Dengan `perkenalan`, `kaca`, `agen`, `cloud`, `model`, `otomasi`, `lewat-layar`, `bahan`, `inbox`, atau `telegram` sesudah
+//! Dengan `perkenalan`, `kaca`, `agen`, `cloud`, `model`, `otomasi`, `lewat-layar`, `persiapan`, `bahan`, `inbox`, atau `telegram` sesudah
 //! foldernya, hanya layar bagian itu yang diambil. Gambar `kaca` tembus pandang, jadi letakkan di atas sebuah wallpaper saat memeriksanya.
 //! Memakai ESAS palsu dan vault di memori. Jendelanya berada di luar layar, dan karena itu kantornya tidur: OS menganggap
 //! jendelanya tidak terlihat. Kantor yang bergerak ada di contoh `peraga`.
@@ -36,8 +36,12 @@ use cosmus_desktop::{Screen, Shell};
 use cosmus_local_runtime::catalog::ENTRIES;
 use cosmus_platform_bridge::{AgendaKind, Permission};
 use cosmus_presence::{Act, Proof, Purpose};
+use cosmus_storage_sqlite::{Binding, Workspace};
 use gpui::{KeyUpEvent, Keystroke, Size, VisualTestAppContext, WindowHandle, px, size};
 use secrecy::SecretString;
+
+/// Izinkan atau hentikan. Profil uji coba tidak punya keduanya.
+const AUTOMATION: usize = if cfg!(feature = "pilot") { 0 } else { 1 };
 
 struct Camera {
     cx: VisualTestAppContext,
@@ -70,13 +74,13 @@ impl Camera {
         }
     }
 
-    /// Membuka menu rail lewat papan ketik. Di depannya hanya ada tombol akun dan kunci, dan fokus kembali ke awal
+    /// Membuka menu rail lewat papan ketik. Di depannya ada tombol otomasi, akun, dan kunci, dan fokus kembali ke awal
     /// setiap kali halamannya berganti.
     fn turn_to(&mut self, window: WindowHandle<Shell>, screen: Screen) {
-        self.turn_past(window, 0, screen);
+        self.turn_past(window, AUTOMATION, screen);
     }
 
-    /// Dengan `before` tombol lagi di header, yaitu persetujuan dan penghentian selama otomasi berjalan.
+    /// Dengan `before` tombol lagi di header, yaitu persetujuan dan satu tombol otomasi.
     fn turn_past(&mut self, window: WindowHandle<Shell>, before: usize, screen: Screen) {
         let menus = [
             Screen::Workspace,
@@ -185,7 +189,7 @@ fn work(back: &Backstage, camera: &mut Camera, window: WindowHandle<Shell>) {
     let form = camera.open(back, wide());
     camera.turn_to(form, Screen::Tasks);
     // Menu rail, workflow, proyek, dua tombol proyek, lalu tombol tugas baru.
-    camera.tab(form, 16);
+    camera.tab(form, AUTOMATION + 16);
     camera.press(form, "enter");
     camera.shoot_later(form, "10f-tugas-isian");
     let small = camera.open(back, size(px(720.), px(560.)));
@@ -307,14 +311,14 @@ fn cloud(camera: &mut Camera) {
     let window = camera.open(&back, wide());
     camera.turn_to(window, Screen::Settings);
     // Sampai Gemini dipilih, lalu ke kolom kuncinya, supaya bagiannya bergulir ke layar.
-    camera.press(window, &["tab"; 27].join(" "));
+    camera.press(window, &["tab"; 28].join(" "));
     camera.press(window, "enter tab tab tab tab");
     camera.shoot_later(window, "14-model-cloud");
     for (area, name) in [(wide(), "15"), (size(px(720.), px(560.)), "15b")] {
         let window = camera.open(&back, area);
         camera.turn_to(window, Screen::Tasks);
         // Akun, kunci, menu, workflow, proyek, tugas, model lokal, lalu Claude.
-        camera.press(window, &["tab"; 19].join(" "));
+        camera.press(window, &["tab"; 20].join(" "));
         camera.press(window, "enter");
         camera.shoot(window, &format!("{name}-pilih-model"));
         camera.press(window, "tab tab tab enter");
@@ -328,7 +332,7 @@ fn cloud(camera: &mut Camera) {
     connect(app, Provider::Compatible, None, base, "model-contoh", &key);
     let window = camera.open(&back, size(px(1280.), px(1500.)));
     camera.turn_to(window, Screen::Settings);
-    camera.press(window, &["tab"; 33].join(" "));
+    camera.press(window, &["tab"; 34].join(" "));
     camera.press(window, "enter tab tab");
     camera.shoot_later(window, "14b-kompatibel");
 }
@@ -368,7 +372,7 @@ fn models(camera: &mut Camera) {
     until("unduhan berjalan", || app.shelf().unwrap().transfers.iter().any(|moving| moving.received > 0));
     camera.shoot_later(window, "16b-model");
     // Header dan rail, lalu tombol tiap bagian. Halamannya bergulir mengikuti fokus.
-    camera.press(window, &["tab"; 15].join(" "));
+    camera.press(window, &["tab"; 16].join(" "));
     camera.shoot_later(window, "16c-model-terpasang");
     camera.press(window, &["tab"; 9].join(" "));
     camera.shoot_later(window, "16d-model-katalog");
@@ -379,7 +383,7 @@ fn models(camera: &mut Camera) {
     app.change_device_settings(&DeviceSettings { theme: Theme::Light, ..dark }).unwrap();
     let small = camera.open(&back, size(px(720.), px(900.)));
     camera.turn_to(small, Screen::Models);
-    camera.press(small, &["tab"; 24].join(" "));
+    camera.press(small, &["tab"; 25].join(" "));
     camera.shoot_later(small, "16g-model-720");
     let mut view = app.opened().unwrap().unwrap().board.view.clone();
     view.task_id = app.opened().unwrap().unwrap().board.tasks.first().map(|task| task.id.clone());
@@ -406,7 +410,7 @@ fn flows(camera: &mut Camera) {
         window
     };
     back.screen.screen().permission = Permission::Missing;
-    let window = enter(camera, wide(), 0);
+    let window = enter(camera, wide(), 1);
     camera.shoot_later(window, "17-workflow-kosong");
     back.screen.screen().permission = Permission::Granted;
 
@@ -554,13 +558,13 @@ fn crew(camera: &mut Camera) {
     camera.turn_to(window, Screen::Crew);
     camera.shoot_later(window, "32-agen");
     // Header, sembilan menu, lalu Tambah agen.
-    camera.tab(window, 12);
+    camera.tab(window, 13);
     camera.press(window, "enter");
     camera.shoot_later(window, "32b-agen-baru");
     let tall = camera.open(&back, size(px(1280.), px(1300.)));
     camera.turn_to(tall, Screen::Crew);
     camera.shoot_later(tall, "32c-agen-lengkap");
-    camera.tab(tall, 12);
+    camera.tab(tall, 13);
     camera.press(tall, "enter");
     // Tiga belas agen di daftar, nama, lalu peran.
     camera.tab(tall, 15);
@@ -686,6 +690,81 @@ fn on_screen(camera: &mut Camera) {
     }
 }
 
+/// Kartu persiapan, izin yang dipilihkan untuk WhatsApp, dan tiap halangan di tugas yang menunggunya.
+fn setup(camera: &mut Camera) {
+    let model = Planner::new();
+    let back = Backstage::with_model(model.clone());
+    (back.screen.screen().permission, back.screen.screen().screen_permission) =
+        (Permission::Missing, Permission::Missing);
+    back.sign_in(|a| a.userinfo["tenants"] = tenants(&["Alfa Sentosa"]));
+    let app = &back.app;
+    let id = app.create_workspace("Alfa Sentosa", "Kampanye kopi", &new_id()).unwrap();
+    app.open_workspace(&id).unwrap();
+    let small = size(px(720.), px(900.));
+    for (area, name) in [(wide(), "35-persiapan"), (small, "35b-persiapan-720")] {
+        let window = camera.open(&back, area);
+        camera.shoot_later(window, name);
+    }
+
+    let board = || app.opened().unwrap().unwrap().board;
+    let proof = |act: Act| Confirmation::Os(Proof::for_test(act, Duration::ZERO));
+    let target = back.runtime.block_on(app.register_app(&editor().id)).unwrap();
+    app.close_workspace();
+    let binding =
+        Binding { workspace_id: id.clone(), issuer: back.esas.issuer(), tenant_id: "Alfa Sentosa".into() };
+    let storage = Workspace::open(&back.data, &*back.vault, &binding).unwrap();
+    storage.connection().execute("UPDATE automation_targets SET display_name = 'WhatsApp'", []).unwrap();
+    drop(storage);
+    app.open_workspace(&id).unwrap();
+    let project = app.create_project("Laporan", &new_id()).unwrap();
+    let agent = app.opened().unwrap().unwrap().office.agents[0].id.clone();
+    let asked = |title: &str, instructions: &str, answer: &str| {
+        model.says(Some(answer));
+        let (agent_id, waits_for, terms) = (Some(agent.as_str()), &[][..], Terms::default());
+        let draft =
+            TaskDraft { title, instructions, agent_id, template: Template::General, waits_for, terms };
+        let task_id = app.create_task(&project, &draft, &new_id()).unwrap();
+        app.start_task(&task_id, 1, None, &[], &new_id()).unwrap();
+        let is_done =
+            || board().tasks.iter().any(|task| task.id == task_id && task.status == TaskStatus::Review);
+        until("hasilnya siap", is_done);
+        app.look(View { task_id: Some(task_id), ..board().view.clone() }).unwrap();
+    };
+    let tall = size(px(1280.), px(1100.));
+    let shoot = |camera: &mut Camera, name: &str| {
+        for (area, name) in [(tall, name.to_owned()), (small, format!("{name}-720"))] {
+            let window = camera.open(&back, area);
+            camera.turn_to(window, Screen::Tasks);
+            camera.shoot_later(window, &name);
+        }
+    };
+    let stuck = "BELUM BISA: isi grupnya tidak ada di bahan. Yang saya butuhkan: WhatsApp dibaca dulu.";
+    asked("Laporkan semua grup WhatsApp", "Rangkum tiap grup, lalu beri kesimpulan.", stuck);
+    // Aplikasinya terdaftar, tetapi belum diizinkan.
+    shoot(camera, "35c-izin-kurang");
+    let window = camera.open(&back, tall);
+    camera.turn_to(window, Screen::Tasks);
+    camera.tab(window, 20);
+    camera.press(window, "enter");
+    camera.shoot_later(window, "35e-izin-dipilihkan");
+
+    let version = board().targets[0].version;
+    let grant = proof(Act::on(Purpose::GrantTarget, &target));
+    let allowed = [ActionKey::Read, ActionKey::ScreenRead, ActionKey::ScreenScroll, ActionKey::ScreenTour];
+    back.runtime.block_on(app.enable_target(&target, version, &allowed, grant)).unwrap();
+    shoot(camera, "35f-tanpa-aksesibilitas");
+    back.screen.screen().permission = Permission::Granted;
+    back.screen.screen().screen_permission = Permission::Granted;
+    shoot(camera, "35g-otomasi-berhenti");
+    app.release_automation(proof(Purpose::ReleaseStop.into())).unwrap();
+    shoot(camera, "35h-siap-dibaca");
+    let without = "BELUM BISA: harga kopi bulan ini tidak ada di bahan. Yang saya butuhkan: daftar harganya.";
+    asked("Susun daftar harga", "Tulis daftar harga bulan ini.", without);
+    shoot(camera, "35i-belum-bisa");
+    let window = camera.open(&back, wide());
+    camera.shoot_later(window, "35j-kantor-siap");
+}
+
 /// Hasil yang ditulis tanpa isi aplikasinya, dan rencana yang bisa disetujui lalu dikerjakan.
 fn material(camera: &mut Camera) {
     let model = Planner::new();
@@ -760,13 +839,11 @@ fn inbox(camera: &mut Camera) {
     app.open_workspace(&id).unwrap();
     app.create_example(&new_id()).unwrap();
     let board = || app.opened().unwrap().unwrap().board;
-    // Tombol penghentian ikut dihitung begitu otomasi berjalan.
     let enter = |camera: &mut Camera, area, tabs: usize| {
         let window = camera.open(&back, area);
-        let before = usize::from(!app.automation_stop().is_engaged);
-        camera.turn_past(window, before, Screen::Inbox);
+        camera.turn_to(window, Screen::Inbox);
         if tabs > 0 {
-            camera.tab(window, before + FIRST + tabs);
+            camera.tab(window, AUTOMATION + FIRST + tabs);
             camera.press(window, "enter");
         }
         window
@@ -852,7 +929,7 @@ fn inbox(camera: &mut Camera) {
 /// Bot Telegram dengan Bot API tiruan. Fokus dipindahkan ke isian sesudah bagian Telegram, supaya bagiannya terlihat.
 fn telegram(camera: &mut Camera) {
     /// Header, rail, dan bagian Pengaturan di atas Telegram.
-    const BEFORE: usize = 30;
+    const BEFORE: usize = 31;
     let tall = size(px(1280.), px(1000.));
     let server = FakeTelegram::start();
     let back = Backstage::with_telegram(server.base());
@@ -937,6 +1014,9 @@ fn main() {
     }
     if wants("lewat-layar") {
         on_screen(&mut camera);
+    }
+    if wants("persiapan") {
+        setup(&mut camera);
     }
     if wants("bahan") {
         material(&mut camera);

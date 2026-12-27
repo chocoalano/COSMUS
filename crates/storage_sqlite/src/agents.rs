@@ -264,7 +264,8 @@ impl Workspace {
                 "INSERT INTO agents (id, display_name, role_key, home_room_id, sprite_id) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![id, name, draft.role_key, room_for(&tx, draft.role_key)?, draft.sprite],
             )?;
-            self.allowed(&tx, by, "agent.create", ("agent", &id), json!({ "role": draft.role_key }))?;
+            let details = json!({ "role": draft.role_key });
+            self.note(&tx, Some(by), by.now_ms, "agent.create", ("agent", &id), details)?;
             Ok(id)
         })?;
         tx.commit()?;
@@ -313,7 +314,7 @@ impl Workspace {
             params![id, is_active],
         )?;
         let action = if is_active { "agent.resume" } else { "agent.pause" };
-        self.allowed(&tx, by, action, ("agent", id), json!({}))?;
+        self.note(&tx, Some(by), by.now_ms, action, ("agent", id), json!({}))?;
         tx.commit()?;
         Ok(())
     }
@@ -346,7 +347,7 @@ impl Workspace {
             params![id, by.now_ms],
         )?;
         let details = json!({ "tasks": load.open_tasks, "to": heir });
-        self.allowed(&tx, by, "agent.dismiss", ("agent", id), details)?;
+        self.note(&tx, Some(by), by.now_ms, "agent.dismiss", ("agent", id), details)?;
         tx.commit()?;
         Ok(())
     }

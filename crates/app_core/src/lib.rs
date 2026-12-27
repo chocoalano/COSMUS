@@ -63,6 +63,7 @@ pub use cosmus_approval::{
     Action, App, Control, ControlKind, Denied as StepDenied, Expect, Mark, Pane, Place as Side, Plan,
     PlanError as RejectedPlan, Signer, Standing, Step, Stop, Way, standing,
 };
+pub use cosmus_domain::crew::stuck;
 pub use cosmus_domain::errand::{talk_app, wants_reading};
 pub use cosmus_domain::model::{Device, Fit, Level, Reason};
 pub use cosmus_domain::{
@@ -119,7 +120,7 @@ pub use readiness::{Reader, Readiness};
 pub use scope::Part;
 pub use settings::{Offered, Settings, SettingsError, parse_env};
 pub use sync::sync_service;
-pub use team::{Continued, proposed_orders};
+pub use team::{Continued, HandedOut, proposed_orders};
 use telegram::Line;
 pub use telegram::{BotError, Pairing, Reach, Telegram, managing_team};
 use transfers::Errands;

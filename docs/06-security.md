@@ -273,9 +273,11 @@ Pemilik memutuskan pada 27 Desember 2026 bahwa satu chat boleh mengelola tim. Iz
 - Semua kelas risiko boleh dijawab dari sana, satu pertanyaan untuk satu rencana atau satu langkah. Pertanyaannya memuat aplikasi, kontrol, nama percakapan, dan nilai persis sebagai teks biasa. Bila tidak muat dalam satu pesan, jawabannya hanya di desktop.
 - Pengiriman ke model cloud ditanyakan dengan provider, model, alamat, jenis bahan, dan ukurannya. Isinya disusun ulang saat tombolnya ditekan, dan ditolak bila digest-nya berbeda.
 - Tugas yang menyebut aplikasi sebagai sumbernya membuat COSMUS melihat jendela itu satu kali. Dari sana hanya nama percakapan yang dipakai, untuk ditanyakan. Belum ada yang diklik, dan agennya belum bekerja. Bila aplikasinya belum diizinkan atau tidak terbaca, orangnya diberi tahu dan tidak ada yang berjalan.
-- Hasil boleh mengusulkan paling banyak tiga tugas untuk agen lain dengan baris `TUGASKAN @Nama: isinya`. Usulan baru menjadi tugas setelah orang menyetujuinya.
+- Hasil boleh mengusulkan paling banyak tiga tugas untuk agen lain dengan baris `TUGASKAN @Nama: isinya`. Usulan baru menjadi tugas setelah orang menyetujuinya. Tugas yang bahannya dari aplikasi belum dibaca tidak mulai sendiri.
+- Kabar kantor hanya memuat nama agen atau judul jadwal yang ditulis orangnya. Terkunci, dihentikan, dan diizinkan lagi dikabarkan tanpa nama siapa pun.
 - **Setujui dan kerjakan** menyetujui satu hasil dan membuat satu tugas lanjutan. Tugas lanjutan itu membawa asal bahannya, sehingga isi aplikasi lain tetap baru dikirim setelah **Kirim isi**. Pembacaan aplikasi dan pengiriman ke cloud yang dibutuhkannya tetap ditanyakan sendiri.
-- **Bahan belum ada** dihitung COSMUS dari tugas dan bahan yang benar-benar diterima agennya, bukan dari kata model. **Baca aplikasinya dan lanjutkan** hanya mengajukan pembacaannya.
+- **Bahan belum ada** dihitung COSMUS dari tugas dan bahan yang benar-benar diterima agennya, bukan dari kata model. **Baca aplikasinya dan lanjutkan** hanya mengajukan pembacaannya. Permintaan membaca sebuah aplikasi ikut ke tugas yang lahir dari hasilnya, tetapi izin membacanya tidak: tiap pembacaan ditanyakan sendiri.
+- Jawaban yang diawali **BELUM BISA:** tidak menawarkan persetujuan dan tidak melahirkan tugas. Tanda itu ditulis model, jadi hanya mengurangi yang ditawarkan, tidak pernah menambahnya.
 
 **Yang tetap sama**
 

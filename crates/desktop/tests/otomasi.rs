@@ -62,7 +62,9 @@ fn permitted(cx: &mut TestAppContext) -> Window<'_> {
     window.wait_for("Otomasi siap");
     window.click("cari-aplikasi");
     window.click("daftarkan-0");
-    for key in ActionKey::PLANNABLE.iter().filter(|key| **key != ActionKey::Read) {
+    // Tiga yang pertama sudah dipilihkan.
+    let chosen = [ActionKey::Read, ActionKey::ScreenRead, ActionKey::ScreenScroll];
+    for key in ActionKey::PLANNABLE.iter().filter(|key| !chosen.contains(key)) {
         window.click(format!("aksi-{}", key.as_str()).leak());
     }
     window.click("izinkan-aplikasi");
@@ -284,7 +286,8 @@ fn an_app_starts_without_any_right_and_gets_only_what_was_chosen(cx: &mut TestAp
     window.click("izinkan-aplikasi");
     window.wait_for("Editor kerja diizinkan");
     let target = board(&window).targets[0].clone();
-    assert_eq!((target.is_enabled, target.allowed), (true, vec![ActionKey::Read, ActionKey::SetText]));
+    let allowed = vec![ActionKey::Read, ActionKey::SetText, ActionKey::ScreenRead, ActionKey::ScreenScroll];
+    assert_eq!((target.is_enabled, target.allowed), (true, allowed));
     assert_eq!(asked(&window).last(), Some(&Act::on(Purpose::GrantTarget, &target.id)));
 
     window.click("cabut-aplikasi");

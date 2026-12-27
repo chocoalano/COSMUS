@@ -74,8 +74,13 @@ cosmus_domain::keyed! {
         NoModel = "no_model",
         /// Isinya berubah sejak ditanyakan.
         Changed = "changed",
-        /// Aplikasi yang disebut belum bisa dibaca.
+        /// Aplikasi yang disebut belum diizinkan di ruang kerja ini.
         AppNotReady = "app_not_ready",
+        /// Sudah diizinkan, tetapi tidak terbuka atau jendelanya tidak ada.
+        AppNotOpen = "app_not_open",
+        /// Izin OS yang kurang.
+        NeedsControls = "needs_controls",
+        NeedsScreen = "needs_screen",
         NoTalks = "no_talks",
         NoResult = "no_result",
         /// Tombol kerja yang sudah dipakai, kedaluwarsa, atau diganti.
@@ -486,9 +491,22 @@ pub(crate) const fn refusal(why: Why) -> &'static str {
         }
         Why::Changed => "Isinya berubah sejak ditanyakan, jadi tidak ada yang dikirim. Kirim /work lagi.",
         Why::AppNotReady => {
-            "Aplikasi yang Anda sebut belum bisa dibaca. Di komputer, buka aplikasinya, lalu periksa izinnya di Otomasi: \
-             Membuka dan membaca percakapan harus menyala, dan macOS harus mengizinkan Aksesibilitas serta Perekaman \
-             Layar. Bila tugasnya tidak perlu membaca aplikasi itu, kirim lagi tanpa menyebut namanya."
+            "Aplikasi yang Anda sebut belum bisa dibaca, karena belum diizinkan. Di komputer, buka Tugas, lalu Workflow \
+             dan jadwal. Pilih aplikasinya di bagian Aplikasi, lalu tekan Izinkan. Bila tugasnya tidak perlu membaca \
+             aplikasi itu, kirim lagi tanpa menyebut namanya."
+        }
+        Why::AppNotOpen => {
+            "Aplikasi yang Anda sebut belum bisa dibaca, karena tidak terbuka atau jendelanya tidak terlihat. Buka \
+             aplikasinya di komputer, lalu kirim lagi."
+        }
+        Why::NeedsControls => {
+            "Aplikasinya belum bisa dibaca, karena COSMUS belum mendapat izin Aksesibilitas. Di komputer, buka Tugas, \
+             lalu Workflow dan jadwal, dan tekan Minta izin. Sesudah itu kirim lagi."
+        }
+        Why::NeedsScreen => {
+            "Aplikasinya belum bisa dibaca, karena COSMUS belum mendapat izin Perekaman Layar. Di komputer, buka Tugas, \
+             lalu Workflow dan jadwal, dan tekan Minta izin. Buka ulang COSMUS bila sistemnya memintanya, lalu kirim \
+             lagi."
         }
         Why::NoResult => "Tugas itu belum punya hasil.",
         Why::OldButton => {

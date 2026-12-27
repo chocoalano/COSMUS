@@ -420,7 +420,10 @@ fn a_small_window_keeps_every_control(cx: &mut TestAppContext) {
             let bounds = window.cx.debug_bounds(id).unwrap();
             let is_inside = bounds.left() >= gpui::px(0.) && bounds.right() <= gpui::px(width);
             assert!(is_inside, "{id} keluar dari jendela {width}: {bounds:?}");
-            assert!(bounds.bottom() <= gpui::px(height), "{id} tidak terlihat pada {width}×{height}");
+            assert!(
+                bounds.bottom() <= gpui::px(height),
+                "{id} tidak terlihat pada {width}×{height}: {bounds:?}"
+            );
         }
     }
 }

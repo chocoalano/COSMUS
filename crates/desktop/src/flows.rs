@@ -9,7 +9,7 @@ use cosmus_app_core::{
     automation::{ActionKey, Author, FlowStatus, LABEL_CHARS, StepStatus, VALUE_CHARS, WorkflowState},
     new_id,
     rules::Ability,
-    spelled, standing,
+    spelled, standing, talk_app,
 };
 use cosmus_presence::{Act, Purpose};
 use gpui::{AnyElement, Context, Div, Entity, Role, SharedString, Stateful, Window, div, prelude::*, px};
@@ -140,7 +140,7 @@ impl Shell {
         }
     }
 
-    fn release_automation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn release_automation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.needs_pin() {
             self.open_browser(Goal::Release, window, cx);
             return;
@@ -149,12 +149,12 @@ impl Shell {
         self.run("Menunggu verifikasi…", work, |shell, result, _, _| shell.notice = said(result), window, cx);
     }
 
-    fn request_permission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn request_permission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let work = |app: &AppService| app.request_automation_permission();
         self.act("Meminta izin…", work, |_, (), _, _| {}, window, cx);
     }
 
-    fn request_screen_permission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn request_screen_permission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let work = |app: &AppService| app.request_screen_permission();
         self.act("Meminta izin…", work, |_, (), _, _| {}, window, cx);
     }
@@ -199,7 +199,45 @@ fn offered(grant: &AppGrant) -> &'static [ActionKey] {
     }
 }
 
+/// Yang dipilihkan untuk aplikasi yang baru didaftarkan: cukup untuk membaca seluruh isinya, dan tidak ada yang
+/// mengubahnya.
+fn suggested(grant: &AppGrant) -> Vec<ActionKey> {
+    let is_wanted = |key: &ActionKey| match key {
+        ActionKey::Read | ActionKey::ScreenRead | ActionKey::ScreenScroll => true,
+        ActionKey::ScreenTour => talk_app(&grant.name).is_some(),
+        _ => false,
+    };
+    offered(grant).iter().copied().filter(is_wanted).collect()
+}
+
+/// Membaca seluruh isi aplikasi ini masih butuh izin yang belum dipilih.
+pub(crate) fn is_short_of_reading(grant: &AppGrant) -> bool {
+    !grant.is_enabled || suggested(grant).iter().any(|key| !grant.allowed.contains(key))
+}
+
+/// Tidak mengisi, menekan, atau membuka apa pun selain percakapan yang dibacanya.
+const fn only_reads(key: ActionKey) -> bool {
+    matches!(key, ActionKey::Read | ActionKey::ScreenRead | ActionKey::ScreenScroll | ActionKey::ScreenTour)
+}
+
 impl Shell {
+    /// Daftar aplikasi yang sedang berjalan, dari halaman mana pun.
+    pub(crate) fn choose_apps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn_to(Page::Workflows, window, cx);
+        self.find_apps(window, cx);
+    }
+
+    /// Izin satu aplikasi, dengan yang kurang untuk membacanya sudah dipilihkan. Belum ada yang diizinkan.
+    pub(crate) fn complete_app(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn_to(Page::Workflows, window, cx);
+        let Some(target) = self.target(&id).cloned() else { return };
+        self.show_in_workflows(Shown::App(id), cx);
+        let suggested = suggested(&target);
+        let is_wanted = |key: &ActionKey| target.allowed.contains(key) || suggested.contains(key);
+        let allowed = ActionKey::PLANNABLE.iter().copied().filter(is_wanted).collect();
+        self.change_flows(|flows| flows.allowed = allowed, cx);
+    }
+
     pub(crate) fn change_flows(&mut self, change: impl FnOnce(&mut FlowDesk), cx: &mut Context<Self>) {
         if let Some(desk) = &mut self.desk {
             change(&mut desk.flows);
@@ -247,10 +285,11 @@ impl Shell {
     }
 
     fn show_app(&mut self, id: String, cx: &mut Context<Self>) {
-        let known = self.target(&id).map(|target| target.allowed.clone()).filter(|known| !known.is_empty());
+        let known = self
+            .target(&id)
+            .map(|target| if target.allowed.is_empty() { suggested(target) } else { target.allowed.clone() });
         self.show_in_workflows(Shown::App(id), cx);
-        // Membaca saja sudah cukup untuk mulai. Sisanya dipilih sendiri.
-        self.change_flows(|flows| flows.allowed = known.unwrap_or_else(|| vec![ActionKey::Read]), cx);
+        self.change_flows(|flows| flows.allowed = known.unwrap_or_default(), cx);
     }
 
     fn toggle_action(&mut self, key: ActionKey, cx: &mut Context<Self>) {
@@ -834,8 +873,8 @@ impl Shell {
         let shown = |key: &ActionKey| {
             if may_change { flows.allowed.contains(key) } else { target.allowed.contains(key) }
         };
-        let actions = offered.iter().map(|key| {
-            let (key, is_chosen) = (*key, shown(key));
+        let mut toggle = |key: ActionKey| {
+            let is_chosen = shown(&key);
             button(
                 format!("aksi-{}", key.as_str()),
                 text::action_key(key),
@@ -845,8 +884,22 @@ impl Shell {
             )
             .role(Role::CheckBox)
             .aria_toggled(is_chosen.into())
+        };
+        let (reading, changing): (Vec<_>, Vec<_>) = offered.iter().copied().partition(|key| only_reads(*key));
+        let reading: Vec<_> = reading.into_iter().map(&mut toggle).collect();
+        let changing: Vec<_> = changing.into_iter().map(&mut toggle).collect();
+        let row = |id, label| div().id(id).role(Role::Group).aria_label(label).flex().flex_wrap().gap_2();
+        let is_talk = talk_app(&target.name).is_some();
+        // Tugas yang sedang dibuka menunggu aplikasi ini.
+        let back = (target.is_enabled && self.lack(board).is_some()).then(|| {
+            button(
+                "kembali-ke-tugas",
+                "Kembali ke tugas yang menunggu",
+                Look::Secondary,
+                true,
+                cx.listener(|shell, _, window, cx| shell.turn_to(Page::Tasks, window, cx)),
+            )
         });
-        let actions: Vec<_> = actions.collect();
         let is_changed = !target.is_enabled || flows.allowed != target.allowed;
         let (permitted, forbidden) = (target.clone(), target.clone());
         let permit = button(
@@ -880,19 +933,34 @@ impl Shell {
                 if is_read_only {
                     "Browser hanya boleh dibaca. Mengisi dan menekan tombol di browser belum didukung."
                 } else {
-                    "Pilih yang boleh dipakai workflow. Mengubah pilihan ini membatalkan run yang belum selesai."
+                    "Yang diperlukan untuk membaca sudah dipilihkan. Mengubah izin ini membatalkan run yang belum \
+                     selesai."
                 },
             ))
-            .child(div().id("aksi").role(Role::Group).aria_label("Aksi").flex().flex_wrap().gap_2().children(actions))
+            .child(line("aksi-baca-label", "Membaca isinya"))
+            .child(row("aksi", "Membaca isinya").children(reading))
             .child(muted(
                 "aksi-layar-bantuan",
-                "Yang lewat layar untuk aplikasi yang tidak menyebutkan kontrolnya. COSMUS menangkap jendelanya, \
-                 membaca tulisannya di perangkat ini, dan gambarnya langsung dilepas. Setiap ketikan dan klik lewat \
-                 layar selalu meminta persetujuan dan verifikasinya sendiri.",
+                if is_talk {
+                    "COSMUS menangkap jendelanya, membaca tulisannya di perangkat ini, dan gambarnya langsung dilepas. \
+                     Setiap pembacaan menunggu persetujuan Anda. Percakapan yang dibuka bisa ditandai sudah dibaca."
+                } else {
+                    "COSMUS menangkap jendelanya, membaca tulisannya di perangkat ini, dan gambarnya langsung dilepas. \
+                     Setiap pembacaan menunggu persetujuan Anda."
+                },
             ))
+            .when(!changing.is_empty(), |panel| {
+                panel
+                    .child(line("aksi-ubah-label", "Membuka, mengisi, dan menekan"))
+                    .child(row("aksi-ubah", "Membuka, mengisi, dan menekan").children(changing))
+                    .child(muted(
+                        "aksi-ubah-bantuan",
+                        "Tidak diperlukan untuk laporan. Setiap ketikan dan klik tetap ditanyakan satu per satu.",
+                    ))
+            })
             .when(may_change, |panel| {
                 panel.child(
-                    div().flex().flex_wrap().gap_3().child(permit).when(target.is_enabled, |row| row.child(forbid)),
+                    div().flex().flex_wrap().gap_3().child(permit).when(target.is_enabled, |row| row.child(forbid)).children(back),
                 )
             });
         div()

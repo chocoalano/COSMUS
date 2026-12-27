@@ -17,7 +17,7 @@ use cosmus_storage_sqlite::{
 };
 use cosmus_telegram_bridge::{
     Command, Report, Team, Why,
-    team::{Act, CloudQuestion, FlowEvent, TaskEvent},
+    team::{Act, CloudQuestion, FlowEvent, OfficeEvent, TaskEvent},
 };
 
 use crate::{
@@ -49,6 +49,14 @@ pub struct Continued {
     pub task_id: String,
     /// Aplikasinya harus dibaca dulu, dan sudah didaftarkan.
     pub reads_first: bool,
+}
+
+/// Tugas yang baru diberikan kepada agen lain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandedOut {
+    pub count: usize,
+    /// Tugas pertama yang aplikasinya harus dibaca dulu, dan sudah didaftarkan.
+    pub reads_first: Option<String>,
 }
 
 /// Yang ditemukan sesudah melihat aplikasinya.
@@ -122,9 +130,18 @@ impl AppService {
         })
     }
 
-    /// Menyetujui hasil dan membuat tugas yang diusulkannya untuk agen lain. Hasilnya jumlah tugas yang dibuat.
-    pub fn accept_and_delegate(&self, review: &NewReview<'_>) -> Result<usize, AppError> {
-        self.change(Ability::Review, "task.review", |workspace, by| workspace.accept_and_delegate(by, review))
+    /// Menyetujui hasil dan membuat tugas yang diusulkannya untuk agen lain.
+    pub fn accept_and_delegate(&self, review: &NewReview<'_>) -> Result<HandedOut, AppError> {
+        self.change(Ability::Review, "task.review", |workspace, by| {
+            let made = workspace.accept_and_delegate(by, review)?;
+            let mut reads_first = None;
+            for id in &made {
+                if reads_first.is_none() && readable(workspace, id)?.is_some() {
+                    reads_first = Some(id.clone());
+                }
+            }
+            Ok(HandedOut { count: made.len(), reads_first })
+        })
     }
 
     /// Menyetujui hasil dan membuat tugas yang mengerjakan isinya.
@@ -187,6 +204,7 @@ impl Served<'_> {
     fn brief(&self, workspace: &Workspace) -> bool {
         let (app, now_ms) = (self.app, self.by.now_ms);
         let mut has_news = workspace.tell_team(now_ms).unwrap_or(false);
+        has_news |= self.tell_automation(workspace).unwrap_or(false);
         let role = workspace.role_of(self.by.principal_id).ok().flatten().and_then(|role| Role::parse(&role));
         let may = |ability| role.is_some_and(|role| role.can(ability));
         if may(Ability::Approve) {
@@ -212,6 +230,23 @@ impl Served<'_> {
             }
         }
         has_news
+    }
+
+    /// Terkunci, dihentikan orangnya, atau diizinkan lagi. Satu kali untuk tiap perubahan, dan hanya yang terakhir.
+    fn tell_automation(&self, workspace: &Workspace) -> Result<bool, StoreError> {
+        let stop = self.app.automation_stop();
+        let event = if self.is_locked {
+            OfficeEvent::Locked
+        } else if !stop.is_engaged {
+            OfficeEvent::Released
+        } else if self.app.is_called_off() {
+            OfficeEvent::Stopped
+        } else {
+            // Baru dibuka atau baru lepas dari kunci. Yang menunggu izin diceritakan pertanyaannya sendiri.
+            return Ok(false);
+        };
+        let key = format!("automation:{}:{}", stop.epoch, event.as_str());
+        workspace.tell_chat(&key, Team::Office { event, subject_id: None, code: None }, self.by.now_ms)
     }
 
     /// Menanyakan yang ditunggu sebuah run, dan mencatat letak targetnya seperti pertanyaan di desktop.
@@ -516,11 +551,22 @@ impl Served<'_> {
             }
             _ => {
                 // Tugas lanjutan yang bahannya sudah ada mulai sendiri, atau ditawarkan ke cloud oleh `brief`.
-                let Some(next) = workspace.press(&self.by, data)? else { return Ok(Reply::silent()) };
-                match readable(workspace, &next)? {
-                    Some(lack) => self.read_into(workspace, next, lack, update_id),
-                    None => Ok(Reply::silent()),
+                let mut reply = Reply::silent();
+                let mut is_reading = false;
+                for next in workspace.press(&self.by, data)? {
+                    let Some(lack) = workspace.lack_of(&next)? else { continue };
+                    if lack.target_id.is_some() && !is_reading {
+                        is_reading = true;
+                        reply = self.read_into(workspace, next, lack, update_id)?;
+                        continue;
+                    }
+                    // Satu jawaban hanya bisa membaca satu aplikasi. Sisanya diberitahukan, bukan didiamkan.
+                    let code = lack.target_id.is_none().then(|| Why::AppNotReady.as_str().into());
+                    let key = format!("unread:{next}");
+                    let about = Team::Task { task_id: next, event: TaskEvent::Unread, code };
+                    workspace.tell_chat(&key, about, self.by.now_ms)?;
                 }
+                Ok(reply)
             }
         }
     }
@@ -592,7 +638,14 @@ fn why_unread(error: &AppError) -> Why {
         AppError::NoTalks => Why::NoTalks,
         AppError::Forbidden => Why::Role,
         AppError::Session(SessionError::Refused(_)) => Why::Locked,
-        AppError::NothingToPoint | AppError::Store(StoreError::Denied(_)) => Why::AppNotReady,
+        AppError::NothingToPoint => Why::AppNotOpen,
+        AppError::Store(StoreError::Denied(denied)) => match denied {
+            Denied::PermissionMissing => Why::NeedsControls,
+            Denied::ScreenPermissionMissing => Why::NeedsScreen,
+            Denied::TargetMissing | Denied::TargetAmbiguous => Why::AppNotOpen,
+            // Aplikasi yang diganti atau diperbarui harus diizinkan lagi.
+            _ => Why::AppNotReady,
+        },
         _ => Why::Failed,
     }
 }
