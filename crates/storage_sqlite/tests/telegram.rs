@@ -418,6 +418,23 @@ fn an_old_message_or_one_cut_off_midway_never_leaves() {
 }
 
 #[test]
+fn a_message_this_version_cannot_read_leaves_the_rest_usable() {
+    let mut room = Room::paired();
+    let (strange, usual) = (new_id(), room.queue_test(3));
+    room.sql(&format!(
+        "INSERT INTO telegram_outbox (id, pairing_id, dedupe_key, report_redacted_json, status, next_attempt_at_ms, \
+         created_at_ms) SELECT '{strange}', pairing_id, 'asing', '{{\"kind\":\"dari_versi_lain\"}}', status, \
+         next_attempt_at_ms, created_at_ms - 1 FROM telegram_outbox WHERE id = '{usual}'"
+    ));
+    room.studio.reopen();
+    let ids: Vec<_> = room.ws().messages(50).unwrap().into_iter().map(|message| message.id).collect();
+    assert!(ids.contains(&usual) && !ids.contains(&strange));
+    assert!(matches!(room.ws().resend_message(&room.at(4), &strange), Err(StoreError::Missing)));
+    assert_eq!(room.ws().next_message(T0 + 5).unwrap().unwrap().id, usual);
+    assert_eq!(room.text(&format!("SELECT status FROM telegram_outbox WHERE id = '{strange}'")), "failed");
+}
+
+#[test]
 fn automatic_reports_need_the_owner_to_turn_them_on() {
     let room = Room::paired();
     let link = room.bot();

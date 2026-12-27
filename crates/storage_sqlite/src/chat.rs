@@ -871,9 +871,9 @@ impl Workspace {
             "SELECT b.act, o.report_redacted_json FROM chat_buttons b JOIN telegram_outbox o ON o.id = b.message_id \
              WHERE b.opaque_id_digest = ?1 AND b.pairing_id = ?2 AND b.used_at_ms IS NULL",
             [&hex_digest(data), &chat.id],
-            |row| Ok((word(row, 0, Act::parse)?, word(row, 1, Report::read)?)),
+            |row| Ok((word(row, 0, Act::parse)?, row.get::<_, String>(1)?)),
         );
-        Ok(found.optional()?)
+        Ok(found.optional()?.and_then(|(act, asked)| Some((act, Report::read(&asked)?))))
     }
 
     /// Apakah itu tombol kerja di chat ini yang sudah pernah ditekan.
@@ -1167,11 +1167,12 @@ impl Workspace {
         let chat = own_chat(&self.conn, by)?;
         let sent = "SELECT report_redacted_json FROM telegram_outbox WHERE pairing_id = ?1 \
                     AND telegram_message_id = ?2 ORDER BY created_at_ms DESC LIMIT 1";
-        let report: Option<Report> = self
+        let report: Option<String> = self
             .conn
             .prepare_cached(sent)?
-            .query_row([&chat.id, &message_id.to_string()], |row| word(row, 0, Report::read))
+            .query_row([&chat.id, &message_id.to_string()], |row| row.get(0))
             .optional()?;
+        let report = report.as_deref().and_then(Report::read);
         let one = |query: &str, id: &str| -> Result<Option<String>, StoreError> {
             Ok(self.conn.prepare_cached(query)?.query_row([id], |row| row.get(0)).optional()?)
         };

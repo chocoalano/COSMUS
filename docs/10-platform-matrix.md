@@ -336,6 +336,7 @@ Untuk membuktikan tesnya bisa gagal, 80 perubahan yang masing-masing mematikan s
 | Perintah yang menumpuk selama komputer mati | Dibuang, dengan satu balasan yang menyebut jumlahnya |
 | Lebih dari 20 perintah dalam satu menit | Diberi tahu satu kali, lalu tidak dijawab |
 | Hasil kirim tidak pasti, termasuk error dari sisi Telegram | **Belum pasti sampai**, dan hanya dikirim ulang oleh orang |
+| Pesan antrean dari versi sebelumnya, atau yang tidak dikenal versi ini | Bentuk lamanya tetap terbaca. Yang tidak dikenal ditandai gagal dan dilewati di daftar, dan ruang kerjanya tetap terbuka |
 | Error 409 dua kali, atau token ditolak | Integrasinya berhenti, dan Kantor serta Pengaturan memberi tahu |
 | Sesi tidak segar, akses dicabut, orang lain masuk, atau ruang kerja ditutup | Pembacaan yang sedang menunggu langsung diputus |
 | Ringkasan harian dan **Kabari lewat Telegram** | Hanya keluar selama **Laporan otomatis** menyala, dan hanya berisi jumlah, sumber, dan kategori |

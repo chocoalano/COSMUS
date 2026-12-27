@@ -293,6 +293,7 @@ Pemilik memutuskan pada 27 Desember 2026 bahwa satu chat boleh mengelola tim. Iz
 - Selama terkunci tidak ada persetujuan langkah, aplikasi yang dilihat, atau isi aplikasi lain yang dikirim. Yang dikecualikan **Langsung baca**, **Kirim** untuk satu balasan, dan **Kirim ke cloud**, dan ketiganya hanya selama komputernya sendiri tidak terkunci. **Kirim isi** yang ditekan saat terkunci ditolak, dan bisa ditekan lagi sesudah kuncinya dibuka. Hasil tugas biasa tetap dikirim dan bisa ditinjau, karena pekerjaan lokalnya juga tetap berjalan. Orangnya diberi tahu satu kali bahwa ada yang menunggu. Selain ketiganya, mengunci menghentikan otomasi, sehingga sesudah dibuka orangnya menekan **Aktifkan otomasi** di desktop. Penghentian yang ditekan orangnya sendiri menghentikan ketiganya juga.
 - Izin aplikasi, izin cloud, pairing, membership, cadangan, dan membuka kunci hanya di desktop.
 - Isi pesan tidak masuk log atau audit. Yang disimpan di antrean hanya ID, dan teksnya disusun tepat sebelum dikirim.
+- Pesan antrean yang tidak dikenal versi ini tidak pernah dikirim dan tidak bisa dikirim ulang. Tombolnya dijawab sebagai tombol lama.
 
 ### Langsung baca
 

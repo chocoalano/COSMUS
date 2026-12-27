@@ -102,7 +102,16 @@ mod macos {
     }
 
     fn page() -> Control {
-        let controls = NativeDesktop::default().controls(&app(EDITOR)).unwrap();
+        // Aplikasinya sesekali terlambat menjawab, seperti di `perform`.
+        let ask = |_| {
+            let found = NativeDesktop::default().controls(&app(EDITOR));
+            if found == Err(BridgeError::TargetUnavailable) {
+                thread::sleep(Duration::from_millis(500));
+                return None;
+            }
+            Some(found.unwrap())
+        };
+        let controls = (0..5).find_map(ask).expect("aplikasinya tidak menjawab");
         let page = controls.iter().find(|control| control.kind == ControlKind::TextArea);
         page.unwrap_or_else(|| panic!("{controls:?}")).clone()
     }

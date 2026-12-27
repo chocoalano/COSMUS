@@ -408,3 +408,33 @@ proptest! {
         }
     }
 }
+
+/// Pesan yang ditulis versi sebelumnya tetap terbaca persis. Satu saja yang tidak, ruang kerjanya tidak bisa dibuka.
+#[test]
+fn messages_from_the_earlier_version_are_still_read() {
+    let kept = [
+        r#"{"kind":"approvals","runs":[{"reference":"c2eb8020","risk":"ui_write","title":"Isi judul"}],"more":0,"asks_all":true}"#,
+        r#"{"kind":"decided","reference":"d88fcb47","is_approved":true}"#,
+        r#"{"kind":"paired"}"#,
+        r#"{"kind":"refused","why":"changed"}"#,
+        r#"{"kind":"status","counts":{"waiting_tasks":0,"in_progress":0,"in_review":1,"waiting_runs":0,"running":0,"finished_runs":1,"tokens":666},"is_locked":true,"is_stopped":true}"#,
+        r#"{"kind":"team","about":{"kind":"agents"}}"#,
+        r#"{"kind":"team","about":{"kind":"cloud","run_id":"x","task_id":"x","task_version":1,"profile_id":"x","profile_version":1,"digest":"d","host":"api.contoh","model":"model-uji","results":0,"excerpts":0,"readings":0,"characters":1649,"input_ceiling":1713,"output_tokens":8192}}"#,
+        r#"{"kind":"team","about":{"kind":"consent","approval_id":"x","run_id":"x"}}"#,
+        r#"{"kind":"team","about":{"kind":"flow","run_id":"x","event":"step","code":"1"}}"#,
+        r#"{"kind":"team","about":{"kind":"held","run_id":"x"}}"#,
+        r#"{"kind":"team","about":{"kind":"office","event":"released","subject_id":null,"code":null}}"#,
+        r#"{"kind":"team","about":{"kind":"result","run_id":"x","part":1}}"#,
+        r#"{"kind":"team","about":{"kind":"task","task_id":"x","event":"given","code":null}}"#,
+        r#"{"kind":"team","about":{"kind":"welcome"}}"#,
+        r#"{"kind":"team","about":{"kind":"help"}}"#,
+        r#"{"kind":"team","about":{"kind":"tasks"}}"#,
+        r#"{"kind":"team","about":{"kind":"at_desk","run_id":"x"}}"#,
+        r#"{"kind":"team","about":{"kind":"refused","why":"no_agent"}}"#,
+    ];
+    for json in kept {
+        let read = Report::read(json).unwrap_or_else(|| panic!("tidak terbaca: {json}"));
+        let same = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        assert_eq!(same(&read.to_json()), same(json));
+    }
+}

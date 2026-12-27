@@ -933,6 +933,8 @@ pub(crate) fn queue(
     Ok((added == 1).then_some(id))
 }
 
+/// Pesan yang tidak terbaca versi ini dilewati: ia juga tidak pernah dikirim, dan satu pesan tidak boleh menahan seluruh
+/// workspace.
 fn messages(
     conn: &Connection,
     filter: &str,
@@ -943,14 +945,15 @@ fn messages(
          ORDER BY created_at_ms DESC, rowid DESC LIMIT ?2"
     ))?;
     let rows = statement.query_map(values, |row| {
-        Ok(ChatMessage {
+        let Some(report) = Report::read(&row.get::<_, String>(1)?) else { return Ok(None) };
+        Ok(Some(ChatMessage {
             id: row.get(0)?,
-            report: word(row, 1, Report::read)?,
+            report,
             status: word(row, 2, Delivery::parse)?,
             created_at_ms: row.get(3)?,
-        })
+        }))
     })?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    Ok(rows.filter_map(Result::transpose).collect::<Result<_, _>>()?)
 }
 
 /// Letak baca hanya maju, kecuali yang lama sudah tidak dipakai lagi karena Telegram bisa mengacak nomornya.

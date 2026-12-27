@@ -188,8 +188,9 @@ pub struct CloudQuestion {
     pub characters: usize,
     pub input_ceiling: i64,
     pub output_tokens: i64,
-    /// Untuk memeriksa hasil agen lain, bukan mengerjakannya.
-    #[serde(default)]
+    /// Untuk memeriksa hasil agen lain, bukan mengerjakannya. Hanya ditulis bila benar, karena pesan yang tersimpan harus
+    /// terbaca persis seperti saat ditulis.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_check: bool,
 }
 
