@@ -100,6 +100,9 @@ pub enum Need {
     Local,
     /// ESAS membenarkan sesi ini paling lama 90 detik lalu.
     Fresh,
+    /// Seperti [`Self::Fresh`], dan berlaku juga di balik layar yang terkunci. Hanya untuk pengiriman ke cloud yang
+    /// dijawab orangnya lewat tombol di chat yang mengelola tim, selama komputernya sendiri terbuka.
+    FreshAway,
 }
 
 /// Bukti bahwa sesi baru saja diperiksa. Hanya dibuat oleh [`Sessions::authorize`], dan dipakai untuk satu command.
@@ -593,10 +596,10 @@ impl Sessions {
         if let Some(refusal) = standing.refusal {
             return Err(refusal);
         }
-        if need != Need::Away && standing.lock.is_some() {
+        if !matches!(need, Need::Away | Need::FreshAway) && standing.lock.is_some() {
             return Err(Refusal::Locked);
         }
-        if need == Need::Fresh && standing.state != SessionState::Online {
+        if matches!(need, Need::Fresh | Need::FreshAway) && standing.state != SessionState::Online {
             return Err(Refusal::NotFresh);
         }
         let session = standing.session.ok_or(Refusal::SignedOut)?;

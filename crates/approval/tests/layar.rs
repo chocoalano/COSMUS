@@ -4,7 +4,7 @@ mod common;
 
 use std::time::Instant;
 
-use common::{World, plan, read};
+use common::{World, plan, read, reply};
 use cosmus_approval::{Action, Denied, Mark, Place, Plan, PlanError, Spot, looks_same};
 use cosmus_domain::automation::{ActionKey, Risk};
 
@@ -120,6 +120,42 @@ fn every_part_of_a_screen_step_changes_its_digest() {
         pressed("Simpan", None),
         pressed("Simpan", Some("Tersimpan")),
         pressed("Simpan", Some("Terkirim")),
+    ];
+    for (index, one) in all.iter().enumerate() {
+        assert_eq!(Plan::read(&one.to_json()), Ok(one.clone()));
+        for other in &all[index + 1..] {
+            assert_ne!(one.scope_digest(1), other.scope_digest(1), "{one:?} {other:?}");
+        }
+    }
+}
+
+/// Balasan selalu dihitung mengirim, menyebut satu penerima utuh, dan isinya tidak bisa diganti di tengah jalan.
+#[test]
+fn a_reply_names_one_person_and_keeps_its_words() {
+    let to = |name: &str, value: &str| {
+        plan(&[Action::ScreenReply { window: None, name: name.into(), value: value.into() }])
+    };
+    assert_eq!(reply("Baik").risk(), Risk::ExternalSend);
+    assert_eq!(to("Tim Toko", "Baik, saya cek dulu.").check(), Ok(()));
+    // Nama yang terpotong di layar bisa berarti orang lain.
+    for name in ["", " ", "Tim To…", "Tim To...", "?!", "Tim\nToko"] {
+        assert_eq!(to(name, "Baik").check(), Err(PlanError::BadName), "{name:?}");
+    }
+    // Enter di tengah isinya akan mengirim separuh pesan.
+    for value in ["", "  ", "Baik\nTerima kasih", "tab\t", &"x".repeat(1_001)] {
+        assert_eq!(to("Tim Toko", value).check(), Err(PlanError::BadValue), "{value:?}");
+    }
+    assert_eq!(reply("Baik").value_mut(), None);
+
+    let all = [
+        to("Tim Toko", "Baik"),
+        to("Tim Toko 2", "Baik"),
+        to("Tim Toko", "Baik."),
+        plan(&[Action::ScreenReply {
+            window: Some("WhatsApp".into()),
+            name: "Tim Toko".into(),
+            value: "Baik".into(),
+        }]),
     ];
     for (index, one) in all.iter().enumerate() {
         assert_eq!(Plan::read(&one.to_json()), Ok(one.clone()));

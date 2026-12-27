@@ -444,7 +444,7 @@ impl Shell {
             .child(switch(
                 "laporan-otomatis",
                 "Laporan otomatis",
-                "Mengirim ringkasan harian dan kabar dari aturan Inbox tanpa diminta. Isinya hanya jumlah, sumber, \
+                "Mengirim ringkasan harian dan kabar dari aturan kotak masuk tanpa diminta. Isinya hanya jumlah, sumber, \
                  dan kategori.",
                 policy.automatic,
                 is_ready,
@@ -549,10 +549,10 @@ impl Shell {
                 "tetap-menyala",
                 "Tetap menyala",
                 if self.offers(Part::Telegram) {
-                    "Pengingat, aturan Inbox, dan bot Telegram hanya bekerja selama COSMUS menyala. Kunci otomatis \
+                    "Pengingat, aturan kotak masuk, dan bot Telegram hanya bekerja selama COSMUS menyala. Kunci otomatis \
                      tetap berlaku."
                 } else {
-                    "Agen dan aturan Inbox hanya bekerja selama COSMUS menyala. Kunci otomatis tetap berlaku."
+                    "Agen dan aturan kotak masuk hanya bekerja selama COSMUS menyala. Kunci otomatis tetap berlaku."
                 },
                 current.keep_running,
                 self.busy.is_none(),

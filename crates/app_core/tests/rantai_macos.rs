@@ -1,6 +1,7 @@
 //! Seluruh rantai laporan dari Telegram dengan jendela sungguhan: perintah di chat, jendela obrolan milik program lain
-//! dibaca dan diklik, modelnya menulis, dan laporannya sampai di chat. Yang tiruan hanya server Telegram, akun, dan
-//! modelnya. AC-07, AC-38. T111, T121.
+//! dibaca dan diklik, modelnya menulis, dan laporannya sampai di chat. Lalu satu balasan diketik dan dikirim ke
+//! percakapan yang diminta sesudah tombolnya ditekan. Yang tiruan hanya server Telegram, akun, dan modelnya. AC-07,
+//! AC-38. T111, T121, T126.
 //!
 //! Penunjuknya sungguh bergerak, jadi hanya berjalan bila `COSMUS_UJI_JENDELA` menunjuk program `obrolan`, di mesin yang
 //! tidak sedang dipakai orang.
@@ -48,6 +49,9 @@ mod macos {
     /// Nama yang sungguh diberikan macOS untuk WhatsApp.
     const NAME: &str = "\u{200E}WhatsApp";
     const REPORT: &str = "Laporan dari";
+    const ANSWER: &str = "/task Raka coba balas pesan whatsapp untuk Tim Gudang Surabaya";
+    const WORDS: &str = "Baik, stok kopinya saya cek sore ini.";
+    const SHOWN: &str = "Balasan untuk Tim Gudang Surabaya di WhatsApp";
     /// Pesan terbaru di percakapan pertama dan ketujuh. Nomornya ditentukan jendela tiruannya.
     const NEWEST: [&str; 2] = ["Sudah saya kirim berkas 123", "Sudah saya kirim berkas 723"];
 
@@ -128,11 +132,17 @@ mod macos {
         }
         fn generate<'a>(&'a self, model_ref: &'a str, request: &'a Request) -> Reply<'a> {
             self.heard.lock().unwrap().push(request.prompt.clone());
+            let is_check = request.prompt.contains("Hasil yang harus diperiksa");
+            let is_reply = request.system.contains("BALASAN:") || request.prompt.contains("BALASAN:");
             let count = request.prompt.lines().filter(|line| line.starts_with("## ")).count();
             let made = self.inner.generate(model_ref, request);
             Box::pin(async move {
                 let mut made = made.await;
-                made.text = Ok(format!("{REPORT} {count} percakapan."));
+                made.text = Ok(match (is_check, is_reply) {
+                    (true, _) => "LAYAK".into(),
+                    (_, true) => format!("BALASAN: {WORDS}"),
+                    _ => format!("{REPORT} {count} percakapan."),
+                });
                 made
             })
         }
@@ -193,11 +203,25 @@ mod macos {
 
         telegram.say(OWNER, ORDER, app.now_ms());
         let report = told(&telegram, REPORT, 420).await;
-        time.abort();
         println!("{report}\nklik: {}", talks.ask("klik"));
         let heard = writer.heard.lock().unwrap().join("\n");
         for text in NEWEST {
             assert!(heard.contains(text), "“{text}” tidak sampai ke modelnya:\n{heard}");
         }
+
+        // Percakapan lain yang terbuka lebih dulu, jadi yang dikirimi harus dibuka COSMUS sendiri.
+        assert_eq!(talks.ask(rows), "siap");
+        telegram.say(OWNER, ANSWER, app.now_ms());
+        let shown = told(&telegram, SHOWN, 240).await;
+        assert!(shown.contains(WORDS), "{shown}");
+        assert_eq!(talks.ask("terkirim"), "", "belum ada yang dikirim sebelum tombolnya ditekan");
+        let keys = telegram.keys(SHOWN);
+        assert_eq!(keys[0].0, "Kirim");
+        telegram.press(OWNER, &keys[0].1);
+        let end = told(&telegram, "Balasan ", 1).await;
+        println!("{end}");
+        told(&telegram, "Balasan terkirim ke Tim Gudang Surabaya", 120).await;
+        assert_eq!(talks.ask("terkirim"), format!("1: {WORDS}"));
+        time.abort();
     }
 }

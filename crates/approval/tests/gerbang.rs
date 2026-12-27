@@ -6,7 +6,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{NOW, Recorder, World, app, read, send, write};
+use common::{NOW, Recorder, World, app, read, reply, send, write};
 use cosmus_approval::{Action, Denied, Digest, Mark, Place, Session, Signer, Stop, Way};
 use cosmus_domain::{
     automation::{ActionKey, ApprovalState, Channel, Purpose, Risk},
@@ -382,6 +382,65 @@ fn an_ordered_reading_goes_on_behind_the_app_lock() {
         spoil(&mut world);
         assert_eq!(world.authorize().unwrap_err(), *denied, "{name}");
     }
+}
+
+/// Balasan yang tombol Kirim-nya ditekan orangnya, selagi COSMUS terkunci. Rencananya hanya langkah itu.
+fn pressed_reply() -> World {
+    let mut world = ordered(reply("Baik, saya cek dulu."));
+    let _ = world.case.plan.steps.remove(0);
+    world.case.ordinal = 1;
+    world.aim_at(&app());
+    world
+}
+
+/// T126. Keputusan pemilik 27 Desember 2026: satu tombol, juga selagi COSMUS terkunci selama Mac-nya terbuka.
+#[test]
+fn a_reply_leaves_with_its_own_button_behind_the_app_lock() {
+    assert!(pressed_reply().authorize().is_ok());
+
+    let refused: &[(&str, Spoil, Denied)] = &[
+        ("tombolnya tidak pernah ditekan", |w| w.case.is_ordered = false, Denied::Stopped),
+        ("orangnya menghentikan otomasi", |w| w.call.is_engaged = true, Denied::Stopped),
+        ("dihentikan orangnya sesudah ditekan", |w| w.call.epoch = 8, Denied::Stopped),
+        ("Mac-nya terkunci", |w| w.lock.is_os_interactive = false, Denied::DeviceLocked),
+        (
+            "chat-nya tidak lagi mengelola tim",
+            |w| {
+                w.step_approval().decided.as_mut().unwrap().is_chat_in_charge = false;
+            },
+            Denied::ApprovalRequired,
+        ),
+        ("langkahnya belum disetujui", |w| w.case.step_approval = None, Denied::ApprovalRequired),
+        ("tekanannya sudah kedaluwarsa", |w| w.now = NOW + 250_000, Denied::ApprovalExpired),
+        (
+            "isinya diganti sesudah ditekan",
+            |w| w.case.plan.steps[0].action = reply("Baik, saya transfer."),
+            Denied::PlanChanged,
+        ),
+        (
+            "aplikasinya tidak boleh mengirim balasan",
+            |w| w.case.grant.allowed.retain(|key| *key != ActionKey::ScreenReply),
+            Denied::TargetDisabled,
+        ),
+        ("izin aplikasinya berganti", |w| w.case.grant.version = 5, Denied::TargetChanged),
+        ("izin merekam layar dicabut", |w| w.can_see_screen = false, Denied::ScreenPermissionMissing),
+        ("izin mengendalikan dicabut", |w| w.is_permitted = false, Denied::PermissionMissing),
+    ];
+    for (name, spoil, denied) in refused {
+        let mut world = pressed_reply();
+        spoil(&mut world);
+        assert_eq!(world.authorize().unwrap_err(), *denied, "{name}");
+    }
+}
+
+/// Tombolnya untuk satu pesan. Rencana yang memuat langkah lain tidak ikut berjalan di belakang kunci.
+#[test]
+fn a_press_never_covers_more_than_one_reply() {
+    // Dunia ini berisi langkah baca di depan balasannya.
+    let mut world = ordered(reply("Baik, saya cek dulu."));
+    assert_eq!(world.authorize().unwrap_err(), Denied::Stopped);
+    world.stop = Stop { is_engaged: false, epoch: 7 };
+    assert_eq!(world.authorize().unwrap_err(), Denied::DeviceLocked);
 }
 
 /// Catatan di database saja tidak cukup: gerbangnya melihat sendiri bahwa seluruh rencananya membaca.

@@ -88,19 +88,50 @@ fn ten_agents_can_be_inspected_and_move_by_themselves(cx: &mut TestAppContext) {
     window.wait_for("Belum ada aktivitas di ruang kerja ini.");
 }
 
+/// Nama ruang kerja dan peran di bawah judulnya membuka menu, dan di sanalah ruang kerjanya ditutup.
+#[gpui::test]
+fn the_workspace_is_closed_from_its_menu(cx: &mut TestAppContext) {
+    let mut window = office(cx);
+    window.wait_for("Studio · Pemilik");
+    assert!(!window.has("tutup"));
+    window.click("menu-ruang");
+    window.wait_for("Tutup ruang kerja");
+    window.press("escape");
+    window.settle();
+    assert!(!window.has("tutup") && window.screen() == Screen::Workspace);
+    // Klik di luar hanya menutup menunya.
+    window.click("menu-ruang");
+    window.click("menu-pengaturan");
+    window.settle();
+    assert!(!window.has("tutup"));
+    assert_eq!(window.screen(), Screen::Workspace);
+    // Dari papan ketik, fokusnya masuk ke menunya dan kembali ke tombolnya.
+    assert_eq!(window.focused().unwrap().0, "Ruang kerja Studio · Pemilik");
+    window.press("enter");
+    window.settle();
+    assert_eq!(window.focused().unwrap().0, "Tutup ruang kerja");
+    window.press("escape");
+    window.settle();
+    assert_eq!(window.focused().unwrap().0, "Ruang kerja Studio · Pemilik");
+    window.press("enter");
+    window.settle();
+    window.press("enter");
+    window.wait(Screen::Home);
+}
+
 /// AC-02.
 #[gpui::test]
 fn pausing_stops_everyone_and_resuming_does_not_jump(cx: &mut TestAppContext) {
     let mut window = office(cx);
     run(&mut window, 20);
     window.click("jeda");
-    window.wait_for("Aktivitas kantor dijeda");
+    window.wait_for("animasi dijeda");
     let paused = places(&mut window);
     run(&mut window, 120);
     assert_eq!(places(&mut window), paused);
 
     window.click("jeda");
-    window.wait_for("Aktivitas kantor · 0 token");
+    window.wait_for("animasi 0 token");
     let resumed = places(&mut window);
     assert_eq!(resumed, paused, "waktu selama jeda tidak dikejar");
     run(&mut window, 60);
@@ -220,7 +251,7 @@ fn the_keyboard_reaches_every_agent_and_control(cx: &mut TestAppContext) {
     // Dari agen kembali ke tombol jeda.
     window.cx.simulate_keystrokes("shift-tab");
     window.press("enter");
-    window.wait_for("Aktivitas kantor · 0 token");
+    window.wait_for("animasi 0 token");
 }
 
 /// AC-13.
@@ -348,7 +379,7 @@ fn the_lock_screen_shows_nobody(cx: &mut TestAppContext) {
     let mut window = office(cx);
     window.wait_for("Agen terpilih: Raka");
     window.click("jeda");
-    window.wait_for("Aktivitas kantor dijeda");
+    window.wait_for("animasi dijeda");
     window.click("kunci");
     assert_eq!(window.screen(), Screen::Locked);
     for marker in ["Raka", "Studio", "Planner"] {
@@ -357,7 +388,7 @@ fn the_lock_screen_shows_nobody(cx: &mut TestAppContext) {
     window.click("buka-kunci");
     window.wait(Screen::Workspace);
     window.wait_for("Agen terpilih: Raka");
-    window.wait_for("Aktivitas kantor · 0 token");
+    window.wait_for("animasi 0 token");
 }
 
 #[gpui::test]
@@ -416,7 +447,8 @@ fn a_small_window_keeps_every_control(cx: &mut TestAppContext) {
     for (width, height) in [(1280., 800.), (960., 640.), (720., 560.)] {
         window.cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
         window.cx.run_until_parked();
-        for id in ["tampil-denah", "tampil-daftar", "jeda", "tutup", "kunci", "akun", "menu-pengaturan"] {
+        for id in ["tampil-denah", "tampil-daftar", "jeda", "menu-ruang", "kunci", "akun", "menu-pengaturan"]
+        {
             let bounds = window.cx.debug_bounds(id).unwrap();
             let is_inside = bounds.left() >= gpui::px(0.) && bounds.right() <= gpui::px(width);
             assert!(is_inside, "{id} keluar dari jendela {width}: {bounds:?}");

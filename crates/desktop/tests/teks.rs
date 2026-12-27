@@ -195,6 +195,7 @@ fn a_limited_run_says_when_to_try_again() {
         calls: Vec::new(),
         review: None,
         workflow_id: None,
+        is_check: false,
     };
     let at = 1_798_185_600_000;
     let known = text::run_failure(&run(Some("RATE_LIMITED"), Some(at))).unwrap();
@@ -202,6 +203,18 @@ fn a_limited_run_says_when_to_try_again() {
     let unknown = text::run_failure(&run(Some("RATE_LIMITED"), None)).unwrap();
     assert!(unknown.contains("Coba lagi nanti"), "{unknown}");
     assert_eq!(text::run_failure(&run(None, None)), None);
+}
+
+#[test]
+fn a_recent_time_is_told_as_an_age() {
+    let now = 1_798_185_600_000;
+    let ago = |seconds: i64| text::ago(now - seconds * 1000, now);
+    assert_eq!([ago(0), ago(59)], ["Baru saja"; 2]);
+    assert_eq!([ago(60), ago(3_599)], ["1 menit lalu", "59 menit lalu"]);
+    assert_eq!([ago(3_600), ago(86_399)], ["1 jam lalu", "23 jam lalu"]);
+    assert_eq!(ago(86_400), text::when(now - 86_400_000));
+    // Jam perangkat yang dimundurkan tidak menghasilkan usia negatif.
+    assert_eq!(ago(-90), "Baru saja");
 }
 
 #[test]

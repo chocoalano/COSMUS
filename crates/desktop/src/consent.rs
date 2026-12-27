@@ -259,7 +259,8 @@ fn content(ask: &Ask) -> Div {
             Action::Focus { window }
             | Action::ScreenRead { window }
             | Action::ScreenScroll { window, .. }
-            | Action::ScreenTour { window, .. } => window.as_ref(),
+            | Action::ScreenTour { window, .. }
+            | Action::ScreenReply { window, .. } => window.as_ref(),
             _ => {
                 let of_mark = || action.mark().and_then(|mark| mark.window.as_ref());
                 action.control().and_then(|control| control.window.as_ref()).or_else(of_mark)
@@ -390,6 +391,24 @@ pub(crate) fn told(action: &Action) -> Vec<Div> {
                      tugasnya lagi.",
                 ),
             ]
+        }
+        Action::ScreenReply { name, value, .. } => {
+            let exact = spelled(value);
+            let is_hidden = matches!(exact, Cow::Owned(_));
+            let mut parts = vec![
+                div().child(detail("penerima", "Penerima", spelled(name).into_owned())),
+                muted("nilai-label", "Pesan persis yang dikirim"),
+                literal("nilai-persis", exact.into_owned()),
+            ];
+            if is_hidden {
+                parts.push(div().child(notice("karakter", &hidden())));
+            }
+            parts.push(muted(
+                "akibat",
+                "COSMUS membuka percakapan itu, mengetik pesan ini, lalu mengirimnya satu kali atas nama Anda. Bila \
+                 nama percakapan atau isi kolomnya tidak persis sama, tidak ada yang dikirim.",
+            ));
+            parts
         }
         Action::Launch | Action::Focus { .. } | Action::Read { .. } => Vec::new(),
     }

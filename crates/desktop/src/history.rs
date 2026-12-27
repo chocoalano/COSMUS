@@ -292,7 +292,7 @@ impl Shell {
         });
         let is_offered = |kind: &ActivityKind| *kind != ActivityKind::Automation || self.offers(Part::Apps);
         let label = |kind| match kind {
-            ActivityKind::Messages if !self.offers(Part::Telegram) => "Inbox",
+            ActivityKind::Messages if !self.offers(Part::Telegram) => "Kotak masuk",
             kind => text::activity_kind(kind),
         };
         let kinds = ActivityKind::ALL.into_iter().filter(is_offered).map(Some);

@@ -4,7 +4,7 @@
 use cosmus_approval::{Action, Plan, Way};
 use cosmus_domain::{
     automation::SEEN_TEXT_MS,
-    errand::{mentions, talk_app, wants_reading},
+    errand::{is_reply_app, is_talk_app, mentions, reply_app, talk_app, wants_reading, wants_reply},
     plain,
     work::{TITLE_CHARS, TaskStatus, Template},
 };
@@ -12,12 +12,15 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 
 use crate::{
-    Actor, How, NOTHING_LEFT, StoreError, TaskDraft, Terms, Workspace,
+    Actor, AppGrant, How, NOTHING_LEFT, StoreError, TaskDraft, Terms, Workspace,
     automation::{targets, texts_of},
     chat::{is_from_an_app, is_plan},
     inbox::HAS_LATER,
     work::{insert_task, stored_task},
 };
+
+/// Aplikasi yang dimaksud perintah membalas yang tidak menyebutnya, selama belum ada yang didaftarkan.
+const USUAL_APP: &str = "WhatsApp";
 
 /// Run yang seluruh workflow-nya selesai dan laporannya belum dibuat.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -268,14 +271,30 @@ fn origins(conn: &Connection, run_id: &str) -> Result<Vec<(String, String)>, Sto
 
 /// Aplikasi yang diminta dibaca oleh teks ini, dan ID-nya bila sudah didaftarkan.
 fn unread_app(conn: &Connection, text: &str) -> Result<Option<(String, Option<String>)>, StoreError> {
-    if !wants_reading(text) {
+    let is_reply = wants_reply(text);
+    if !is_reply && !wants_reading(text) {
         return Ok(None);
     }
-    let grant = targets(conn)?.into_iter().find(|grant| mentions(text, &grant.name));
-    Ok(match grant {
-        Some(grant) => Some((plain(&grant.name), Some(grant.id))),
-        None => talk_app(text).map(|app| (app.to_owned(), None)),
-    })
+    if let Some(grant) = app_to_read(text, &targets(conn)?) {
+        return Ok(Some((plain(&grant.name), Some(grant.id.clone()))));
+    }
+    let known = if is_reply { Some(reply_app(text).unwrap_or(USUAL_APP)) } else { talk_app(text) };
+    Ok(known.map(|app| (app.to_owned(), None)))
+}
+
+/// Aplikasi terdaftar yang harus dibaca untuk tugas ini. Percakapan yang harus dibalas juga dibaca dulu.
+pub fn app_to_read<'a>(text: &str, apps: &'a [AppGrant]) -> Option<&'a AppGrant> {
+    if !wants_reply(text) {
+        return apps.iter().filter(|_| wants_reading(text)).find(|grant| mentions(text, &grant.name));
+    }
+    let mut talks = apps.iter().filter(|grant| is_talk_app(&grant.name));
+    if reply_app(text).is_some() {
+        return talks.find(|grant| is_reply_app(text, &grant.name));
+    }
+    let mut talks: Vec<_> = talks.collect();
+    // Yang sudah diizinkan lebih dulu, bila orangnya tidak menyebut aplikasinya.
+    talks.sort_by_key(|grant| !grant.is_enabled);
+    talks.first().copied()
 }
 
 /// Run ini bekerja dengan bacaan dari aplikasi lain, atau dengan dokumen yang dipilih orangnya.

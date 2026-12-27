@@ -95,7 +95,9 @@ pub(crate) fn judged(workspace: &Workspace, detail: &TaskDetail) -> Result<Vec<J
         return Ok(Vec::new());
     }
     let mut plans = Vec::new();
-    for run in detail.runs.iter().filter(|run| run.result.is_some() && run.workflow_id.is_none()) {
+    for run in
+        detail.runs.iter().filter(|run| run.result.is_some() && run.workflow_id.is_none() && !run.is_check)
+    {
         match read(workspace, &run.id) {
             Ok(plan) => plans.push((run.id.clone(), plan.map(|plan| plan.steps.len()))),
             // Daftarnya sudah dihapus karena masa simpannya, atau aplikasinya tidak lagi terdaftar.

@@ -208,7 +208,9 @@ impl Builder {
                 let sign = self.sign.clone().map(|control| Expect { control, text: read(&self.sign_text) });
                 Action::Invoke { control: control()?, expect: sign }
             }
-            ActionKey::RunModel => return Err(missing("Pilih aplikasi dan aksinya dulu.")),
+            ActionKey::ScreenReply | ActionKey::RunModel => {
+                return Err(missing("Pilih aplikasi dan aksinya dulu."));
+            }
         };
         let step = StepDraft { ask, ..StepDraft::new(target_id, action) };
         let check = Definition::new(vec![step.clone()]).check();
@@ -461,7 +463,9 @@ impl Shell {
         });
         let targets: Vec<_> = targets.collect();
         let chosen = enabled.clone().find(|target| builder.target.as_ref() == Some(&target.id));
-        let actions = chosen.iter().flat_map(|target| &target.allowed).map(|key| {
+        // Balasan hanya ditawarkan COSMUS sendiri sebagai jawaban atas perintah membalas.
+        let planned = |key: &&ActionKey| **key != ActionKey::ScreenReply;
+        let actions = chosen.iter().flat_map(|target| &target.allowed).filter(planned).map(|key| {
             let key = *key;
             radio(
                 format!("pilih-aksi-{}", key.as_str()),
@@ -499,7 +503,7 @@ impl Shell {
     fn action_form(&self, builder: &Builder, cx: &mut Context<Self>) -> Option<Div> {
         let form = div().flex().flex_col().gap_3().max_w(px(560.));
         let key = match builder.action? {
-            ActionKey::Launch | ActionKey::RunModel => return None,
+            ActionKey::Launch | ActionKey::ScreenReply | ActionKey::RunModel => return None,
             ActionKey::Focus => return Some(form.child(builder.window.clone())),
             ActionKey::ScreenRead => {
                 let help = "Semua tulisan di jendela itu dibaca, lalu gambarnya langsung dilepas. Tanpa judul, \

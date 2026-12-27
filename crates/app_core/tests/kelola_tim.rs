@@ -25,7 +25,7 @@ use cosmus_app_core::{
 };
 use cosmus_approval::{Action, ControlKind, Way};
 use cosmus_domain::work::{Decision, Provider, TaskStatus, Template};
-use cosmus_platform_bridge::{OsSession, Outcome, Permission};
+use cosmus_platform_bridge::{BridgeError, OsSession, Outcome, Permission};
 use cosmus_presence::{Act, Proof, Purpose};
 use cosmus_workflow_engine::{Definition, Report, StepDraft};
 
@@ -38,7 +38,13 @@ struct Writer {
     inner: Simulator,
     has_model: bool,
     answers: Mutex<VecDeque<String>>,
+    /// Putusan pemeriksa. Yang tidak ditentukan selalu layak.
+    verdicts: Mutex<VecDeque<String>>,
     heard: Mutex<Vec<Request>>,
+}
+
+fn is_check(request: &Request) -> bool {
+    request.prompt.contains("Hasil yang harus diperiksa")
 }
 
 impl InferenceGateway for Writer {
@@ -50,7 +56,11 @@ impl InferenceGateway for Writer {
     }
     fn generate<'a>(&'a self, model_ref: &'a str, request: &'a Request) -> Reply<'a> {
         self.heard.lock().unwrap().push(request.clone());
-        let answer = self.answers.lock().unwrap().pop_front();
+        let answer = if is_check(request) {
+            Some(self.verdicts.lock().unwrap().pop_front().unwrap_or_else(|| "LAYAK".into()))
+        } else {
+            self.answers.lock().unwrap().pop_front()
+        };
         let made = self.inner.generate(model_ref, request);
         Box::pin(async move {
             let mut made = made.await;
@@ -75,6 +85,7 @@ impl Room {
             inner: Simulator::new(Duration::ZERO),
             has_model,
             answers: Mutex::new(answers.iter().map(|text| (*text).to_owned()).collect()),
+            verdicts: Mutex::default(),
             heard: Mutex::default(),
         });
         let device = Device::with_team(writer.clone(), telegram.base(), provider).await;
@@ -154,6 +165,11 @@ impl Room {
         self.telegram.press(OWNER, data);
     }
 
+    async fn nothing_told_of(&self, text: &str) {
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        assert!(!self.telegram.texts(OWNER).concat().contains(text));
+    }
+
     async fn nothing_new(&self) {
         let before = self.telegram.texts(OWNER).len();
         tokio::time::sleep(Duration::from_millis(2_500)).await;
@@ -183,8 +199,19 @@ impl Room {
         panic!("tidak pernah ada: {:?}", self.desk.board().tasks);
     }
 
+    /// Yang diminta dari pelaksananya.
     fn prompts(&self) -> Vec<String> {
-        self.writer.heard.lock().unwrap().iter().map(|request| request.prompt.clone()).collect()
+        let heard = self.writer.heard.lock().unwrap();
+        heard.iter().filter(|request| !is_check(request)).map(|request| request.prompt.clone()).collect()
+    }
+
+    /// Yang diminta dari pemeriksanya.
+    fn checks(&self) -> Vec<Request> {
+        self.writer.heard.lock().unwrap().iter().filter(|request| is_check(request)).cloned().collect()
+    }
+
+    fn judge(&self, verdicts: &[&str]) {
+        *self.writer.verdicts.lock().unwrap() = verdicts.iter().map(|text| (*text).to_owned()).collect();
     }
 
     async fn target(&self) -> String {
@@ -268,7 +295,7 @@ async fn a_task_is_given_reported_revised_and_accepted_from_the_chat() {
     room.ask("/task Orang Lain rangkum", "Tidak ada agen dengan nama itu").await;
     room.say("/task Mira: rangkum penjualan minggu ini\nPakai bahasa yang singkat.");
     let given = room.told("Menerima “rangkum penjualan minggu ini”").await;
-    assert!(given.starts_with("Mira · "), "{given}");
+    assert!(given.starts_with("Raka · Planner") && given.contains("Mira meneruskannya"), "{given}");
     let task = room.task("rangkum penjualan minggu ini", TaskStatus::Review).await;
     room.told("Setujui menutup tugas ini").await;
     let whole = room.telegram.texts(OWNER).concat();
@@ -276,7 +303,7 @@ async fn a_task_is_given_reported_revised_and_accepted_from_the_chat() {
     assert!(room.prompts()[0].contains("Pakai bahasa yang singkat."));
 
     let code = reference(&task.id);
-    room.ask("/revise", "Tulis /revise lalu kode tugas").await;
+    room.ask("/revise", "Tulis catatannya sesudah /revise").await;
     room.say(&format!("/revise {code} tambahkan angka tiap toko"));
     room.told("Menerima catatan revisi").await;
     room.told("Rangkuman kedua, dengan angka.").await;
@@ -308,15 +335,110 @@ async fn a_locked_app_still_works_on_this_device_and_reports() {
 #[tokio::test]
 async fn an_approved_result_puts_other_agents_to_work() {
     let plan = "Rencananya siap.\nTUGASKAN @Nara: tulis naskah promosi\nTUGASKAN @Sari: periksa harga";
+    // Sari pemeriksa, jadi planner memilih pelaksananya dan Sari tetap yang memeriksa.
     let room = Room::new(&[plan, "Naskahnya selesai.", "Harganya benar."]).await;
     room.say("@Raka susun promosi kopi");
     room.press("2 tugas untuk agen lain", "Setujui dan tugaskan").await;
     let given = room.told("Menerima “tulis naskah promosi”").await;
-    assert!(given.starts_with("Nara · ") && given.contains("dari Raka"), "{given}");
-    assert!(room.told("Naskahnya selesai.").await.starts_with("Nara · "));
-    assert!(room.told("Harganya benar.").await.starts_with("Sari · "));
+    assert!(given.starts_with("Raka · Planner") && given.contains("Nara meneruskannya"), "{given}");
+    let naskah = room.told("Naskahnya selesai.").await;
+    assert!(naskah.starts_with("Nara · ") && naskah.contains("Sudah diperiksa Sari"), "{naskah}");
+    let harga = room.told("Harganya benar.").await;
+    assert!(harga.starts_with("Mira · ") && harga.contains("Sudah diperiksa Sari"), "{harga}");
     assert!(room.prompts()[1].contains("Rencananya siap."), "hasil yang disetujui menjadi bahannya");
     assert_eq!(room.text("SELECT count(*) || '' FROM delegations"), "2");
+}
+
+/// Permintaan 27 Desember 2026: planner, pelaksana, QA, lalu hasil.
+#[tokio::test]
+async fn every_order_goes_through_the_planner_a_worker_and_a_checker() {
+    let room = Room::new(&["Penjualan naik 5 persen."]).await;
+    room.say("/task Raka rangkum penjualan");
+    let report = room.told("Penjualan naik 5 persen.").await;
+    assert!(report.starts_with("Mira · ") && report.contains("Sudah diperiksa Sari: layak."), "{report}");
+    let texts = room.telegram.texts(OWNER);
+    let at = |part: &str| {
+        texts.iter().position(|text| text.contains(part)).unwrap_or_else(|| panic!("{part}: {texts:#?}"))
+    };
+    let order = [
+        at("Rencana:\n1. Mira mengerjakannya\n2. Sari memeriksa hasilnya"),
+        at("Mulai mengerjakan “rangkum penjualan”"),
+        at("Berikutnya diperiksa Sari."),
+        at("Penjualan naik 5 persen."),
+    ];
+    assert!(order.is_sorted(), "{texts:#?}");
+    let checks = room.checks();
+    assert_eq!((room.prompts().len(), checks.len()), (1, 1));
+    assert!(checks[0].system.contains("Anda Sari") && checks[0].prompt.contains("Penjualan naik 5 persen."));
+
+    // Yang diputuskan orangnya adalah kerjanya, dan XP-nya milik yang mengerjakan.
+    room.press("Penjualan naik 5 persen.", "Setujui").await;
+    room.told("sudah disetujui").await;
+    let earned = "SELECT group_concat(a.display_name) FROM xp_events x JOIN agents a ON a.id = x.agent_id";
+    assert_eq!(room.text(earned), "Mira");
+}
+
+#[tokio::test]
+async fn the_checker_sends_the_work_back_once_and_then_the_person_decides() {
+    let room = Room::new(&["Totalnya 41.", "Totalnya 42.", "Totalnya 40, per toko."]).await;
+    room.judge(&["PERBAIKI: totalnya 40", "PERBAIKI: masih bukan 40", "LAYAK"]);
+    room.say("/task Mira rangkum penjualan");
+    let returned = room.told("Meminta perbaikan untuk").await;
+    assert!(returned.starts_with("Sari · QA") && !returned.contains("40"), "{returned}");
+    let report = room.told("Totalnya 42.").await;
+    assert!(report.contains("Catatan Sari yang belum diperbaiki:\nmasih bukan 40"), "{report}");
+    let again = room.prompts()[1].clone();
+    assert!(again.contains("Catatan peninjau: totalnya 40") && again.contains("Totalnya 41."), "{again}");
+    room.nothing_new().await;
+    assert_eq!((room.prompts().len(), room.checks().len()), (2, 2), "tidak berputar terus");
+    assert!(!room.telegram.texts(OWNER).concat().contains("Totalnya 41."), "yang ditolak QA tidak dikirim");
+
+    // Catatan orangnya memulai putaran baru, dan hasilnya diperiksa lagi.
+    let task = room.task("rangkum penjualan", TaskStatus::Review).await;
+    room.say(&format!("/revise {} pisahkan per toko", reference(&task.id)));
+    let done = room.told("Totalnya 40, per toko.").await;
+    assert!(done.contains("Sudah diperiksa Sari: layak."), "{done}");
+    assert!(room.prompts()[2].contains("Totalnya 42.") && room.prompts()[2].contains("pisahkan per toko"));
+}
+
+/// Tanpa pemeriksa yang aktif tidak ada alur yang dijanjikan, dan tugasnya tetap selesai.
+#[tokio::test]
+async fn without_a_checker_the_named_agent_works_alone() {
+    let room = Room::new(&["Selesai sendiri."]).await;
+    for agent in
+        room.app().opened().unwrap().unwrap().office.agents.iter().filter(|agent| agent.role_key == "qa")
+    {
+        room.app().set_agent_active(&agent.id, agent.version, false).unwrap();
+    }
+    room.say("/task Mira rangkum penjualan");
+    let given = room.told("Menerima “rangkum penjualan”").await;
+    assert!(given.starts_with("Mira · ") && !given.contains("Rencana:"), "{given}");
+    let report = room.told("Selesai sendiri.").await;
+    assert!(!report.contains("iperiksa"), "{report}");
+    assert!(room.checks().is_empty());
+}
+
+// Kalimat biasa
+
+/// Keluhan 27 Desember 2026: agennya minta keterangan, lalu jawabannya dijawab "Perintah ini tidak dikenal".
+#[tokio::test]
+async fn a_plain_sentence_answers_the_agent_that_waits_for_it() {
+    let room = Room::new(&["BELUM BISA: harga kopinya belum disebutkan.", "Kopi 18.000 per cangkir."]).await;
+    room.say("Harganya 18.000");
+    room.told("Belum ada tugas yang menunggu jawaban Anda").await;
+    room.say("/task Raka tulis daftar harga");
+    room.told("harga kopinya belum disebutkan").await;
+    room.say("Harganya 18.000 per cangkir");
+    room.told("Kopi 18.000 per cangkir.").await;
+    assert!(room.prompts()[1].contains("Harganya 18.000 per cangkir"), "{}", room.prompts()[1]);
+    let texts = room.telegram.texts(OWNER).concat();
+    assert!(!texts.contains("Perintah ini tidak dikenal"), "{texts}");
+    assert_eq!(room.count("tasks WHERE title <> ''"), "1");
+
+    // Setuju tidak pernah dibaca dari kalimat. Itu selalu tombolnya.
+    room.say("ok");
+    room.nothing_told_of("sudah disetujui").await;
+    room.task("tulis daftar harga", TaskStatus::Review).await;
 }
 
 // Aplikasi lain
@@ -915,6 +1037,232 @@ async fn direct_reading_never_covers_a_run_that_writes() {
     assert_eq!(room.effects(), 0);
 }
 
+// Membalas percakapan
+
+const ANSWER: &str = "/task Raka coba balas pesan whatsapp untuk Tim Gudang";
+const DRAFT: &str = "BALASAN: Stoknya 40 kg, saya kirim besok pagi 🙏\n\nCatatan: angkanya dari pesan Budi.";
+const WORDS: &str = "Stoknya 40 kg, saya kirim besok pagi 🙏";
+const SHOWN: &str = "Balasan untuk Tim Gudang di WhatsApp";
+
+impl Room {
+    /// Balasannya sudah ditulis, diperiksa, dan tampil di chat. Aplikasinya siap menerimanya.
+    async fn with_a_draft(answers: &[&str]) -> Self {
+        let room = Self::new(answers).await;
+        room.show_whatsapp();
+        room.let_read().await;
+        room.say(ANSWER);
+        room.told(SHOWN).await;
+        room.ends_with(None);
+        room
+    }
+
+    fn show_whatsapp(&self) {
+        self.show_talks();
+        self.desk.device.screen.screen().editor_name = "\u{200E}WhatsApp".into();
+    }
+
+    fn ends_with(&self, end: Option<Outcome>) {
+        self.desk.device.screen.screen().end = end;
+    }
+
+    /// Balasan yang benar-benar dikirim ke aplikasinya.
+    fn sent(&self) -> Vec<Action> {
+        let mut effects = self.desk.device.screen.effects();
+        effects.retain(|action| matches!(action, Action::ScreenReply { .. }));
+        effects
+    }
+
+    /// Tombol di pesan balasan yang terakhir.
+    fn draft_keys(&self) -> Vec<String> {
+        self.telegram.keys(SHOWN).into_iter().map(|(label, _)| label).collect()
+    }
+}
+
+fn to_the_team(value: &str) -> Action {
+    Action::ScreenReply { window: None, name: "Tim Gudang".into(), value: value.into() }
+}
+
+/// Keluhan 27 Desember 2026: `/task Raka coba balas pesan …` dijawab tanpa membalas apa pun. Planner membaginya,
+/// percakapannya dibaca, pelaksananya menulis, QA memeriksa, lalu satu tombol mengirim persis yang tampil. Juga selagi
+/// COSMUS terkunci. T124.
+#[tokio::test]
+async fn a_reply_is_written_checked_shown_and_sent_by_one_press() {
+    let room = Room::new(&[DRAFT]).await;
+    room.show_whatsapp();
+    room.let_read().await;
+    room.app().lock();
+    room.told("COSMUS di komputer terkunci.").await;
+    room.say(ANSWER);
+    let plan = room.told("Rencana:").await;
+    assert!(plan.contains("menulis balasannya") && plan.contains("bila Anda menekan Kirim"), "{plan}");
+    let shown = room.told(SHOWN).await;
+    assert!(shown.contains(&format!(":\n\n{WORDS}\n\n—")) && !shown.contains("Catatan"), "{shown}");
+    assert!(shown.contains("Sudah diperiksa Sari: layak."), "{shown}");
+    assert_eq!(room.draft_keys(), ["Kirim", "Jangan kirim"]);
+    room.nothing_new().await;
+    assert_eq!((room.sent(), room.checks().len()), (vec![], 1), "belum ada yang dikirim sebelum ditekan");
+
+    room.ends_with(None);
+    room.press(SHOWN, "Kirim").await;
+    room.told("Mengirim balasan ke Tim Gudang di WhatsApp").await;
+    room.told("Balasan terkirim ke Tim Gudang di WhatsApp.").await;
+    assert_eq!(room.sent(), [to_the_team(WORDS)]);
+    assert_eq!(room.text("SELECT status FROM tasks"), "approved");
+    assert!(!room.was_asked(), "{:#?}", room.telegram.texts(OWNER));
+    let decided = "SELECT group_concat(DISTINCT decision || ' ' || channel) FROM approval_decisions";
+    assert_eq!(room.text(decided), "approve telegram");
+    let left =
+        "SELECT count(*) || '' FROM automation_workflows WHERE title LIKE 'Balasan%' AND state = 'active'";
+    assert_eq!(room.text(left), "0", "tidak ada workflow yang bisa mengirimnya lagi");
+
+    room.press(SHOWN, "Kirim").await;
+    room.told("Tombol ini tidak berlaku lagi").await;
+    room.nothing_new().await;
+    assert_eq!(room.sent().len(), 1, "satu tekanan mengirim satu kali");
+}
+
+/// Izin membaca tidak pernah berarti boleh mengirim. Balasannya menunggu satu izin di komputer, lalu datang lagi dengan
+/// tombolnya.
+#[tokio::test]
+async fn a_reply_waits_for_its_own_permission() {
+    let room = Room::new(&[DRAFT]).await;
+    room.show_whatsapp();
+    let id = room.app().register_app(&editor().id).await.unwrap();
+    let reading = Allowance { actions: ActionKey::ON_REQUEST, reads_on_request: true };
+    room.app().enable_target(&id, 1, reading, proof(Act::on(Purpose::GrantTarget, &id))).await.unwrap();
+    room.say(ANSWER);
+    let shown = room.told(SHOWN).await;
+    assert!(shown.contains(WORDS) && shown.contains("belum diizinkan mengirim"), "{shown}");
+    assert_eq!(room.draft_keys(), [""; 0]);
+    let waits = |board: &cosmus_app_core::Board| {
+        let unmet = &board.telegram.unmet;
+        unmet.iter().any(|next| next.needed == Needed::Sending && next.target_id.as_ref() == Some(&id))
+    };
+    room.desk.until(waits).await;
+    room.nothing_new().await;
+
+    room.ends_with(None);
+    room.allow(&id, 2, true).await;
+    room.told_times(SHOWN, 2).await;
+    room.desk.until(|board| !waits(board)).await;
+    assert_eq!(room.draft_keys(), ["Kirim", "Jangan kirim"]);
+    room.press(SHOWN, "Kirim").await;
+    room.told("Balasan terkirim").await;
+    assert_eq!(room.sent(), [to_the_team(WORDS)]);
+}
+
+/// Kalimat biasa mengubah balasannya. Tombol yang lama ikut mati bersama isinya yang lama.
+#[tokio::test]
+async fn an_answered_reply_is_written_again_and_the_old_button_dies() {
+    let room = Room::with_a_draft(&[DRAFT, "BALASAN: Stoknya 40 kg."]).await;
+    let old = room.telegram.keys(SHOWN);
+    room.say("lebih singkat, tanpa janji kirim");
+    room.told(":\n\nStoknya 40 kg.\n\n—").await;
+    room.telegram.press(OWNER, &old[0].1);
+    room.told("Tombol ini tidak berlaku lagi").await;
+    room.nothing_new().await;
+    assert_eq!(room.sent(), []);
+    room.press(SHOWN, "Kirim").await;
+    room.told("Balasan terkirim").await;
+    assert_eq!(room.sent(), [to_the_team("Stoknya 40 kg.")]);
+}
+
+/// Yang pasti tidak terkirim disebut alasannya dan ditawarkan lagi. Tidak ada yang diulang tanpa tombol baru.
+#[tokio::test]
+async fn a_reply_that_did_not_go_out_says_why_and_is_offered_again() {
+    let room = Room::with_a_draft(&[DRAFT]).await;
+    room.ends_with(Some(Outcome::NotDone(BridgeError::Occupied)));
+    room.press(SHOWN, "Kirim").await;
+    let why = room.told("Balasan ke Tim Gudang tidak terkirim.").await;
+    assert!(why.contains("sudah berisi tulisan lain"), "{why}");
+    room.told_times(SHOWN, 2).await;
+    room.nothing_new().await;
+    assert_eq!(room.sent().len(), 1, "tidak dicoba lagi sendiri");
+    room.ends_with(None);
+    room.press(SHOWN, "Kirim").await;
+    room.told("Balasan terkirim").await;
+    room.task("coba balas pesan", TaskStatus::Approved).await;
+}
+
+/// Yang mungkin sudah terkirim tidak pernah dikirim lagi. Orangnya yang memastikan, dan jawabannya menutup run-nya.
+#[tokio::test]
+async fn an_unsure_reply_is_never_sent_again_by_itself() {
+    for (word, status) in [("/accept", FlowStatus::Succeeded), ("/revise", FlowStatus::Failed)] {
+        let room = Room::with_a_draft(&[DRAFT, DRAFT]).await;
+        room.ends_with(Some(Outcome::Uncertain));
+        room.press(SHOWN, "Kirim").await;
+        room.told("mungkin sudah terkirim").await;
+        room.nothing_new().await;
+        assert_eq!(room.telegram.texts(OWNER).iter().filter(|text| text.contains(SHOWN)).count(), 1);
+        let task = room.task("coba balas pesan", TaskStatus::Review).await;
+        let code = reference(&task.id);
+        // Hasilnya boleh dilihat lagi, tetapi tanpa tombol yang mengirimnya.
+        room.say(&format!("/result {code}"));
+        room.told_times(WORDS, 2).await;
+        let labels: Vec<_> = room.telegram.keys(WORDS).into_iter().map(|(label, _)| label).collect();
+        assert!(!labels.is_empty() && !labels.contains(&"Kirim".to_owned()), "{labels:?}");
+        room.say(&if word == "/accept" {
+            format!("{word} {code}")
+        } else {
+            format!("{word} {code} tulis lagi")
+        });
+        room.desk
+            .until(|board| board.flows.iter().all(|flow| flow.status != FlowStatus::NeedsConfirmation))
+            .await;
+        let last = "SELECT status FROM workflow_runs ORDER BY created_at_ms DESC, id DESC LIMIT 1";
+        assert_eq!(room.text(last), status.as_str());
+        assert_eq!(room.sent().len(), 1);
+    }
+}
+
+/// Komputer yang terkunci dan orang yang menghentikan otomasi selalu menang. Tombolnya tidak terpakai karenanya.
+#[tokio::test]
+async fn a_reply_never_goes_out_behind_a_locked_computer_or_a_stop() {
+    let room = Room::with_a_draft(&[DRAFT]).await;
+    room.desk.device.screen.screen().session = OsSession::Locked;
+    room.press(SHOWN, "Kirim").await;
+    room.told("Komputernya terkunci atau sedang tidur").await;
+    room.desk.device.screen.screen().session = OsSession::Interactive;
+    room.app().stop_automation().unwrap();
+    room.told("Otomasi dihentikan.").await;
+    room.press(SHOWN, "Kirim").await;
+    room.nothing_told_of("Mengirim balasan").await;
+    assert_eq!((room.sent(), room.count("chat_replies")), (vec![], "0".into()));
+    room.app().release_automation(proof(Purpose::ReleaseStop)).unwrap();
+    room.press(SHOWN, "Kirim").await;
+    room.told("Balasan terkirim").await;
+    assert_eq!(room.sent(), [to_the_team(WORDS)]);
+}
+
+#[tokio::test]
+async fn a_reply_that_is_not_wanted_stays_unsent_until_it_is_asked_for_again() {
+    let room = Room::with_a_draft(&[DRAFT]).await;
+    let keys = room.telegram.keys(SHOWN);
+    room.press(SHOWN, "Jangan kirim").await;
+    room.told("tidak dikirim. Balas pesan ini").await;
+    room.telegram.press(OWNER, &keys[0].1);
+    room.told("Tombol ini tidak berlaku lagi").await;
+    room.nothing_new().await;
+    let task = room.task("coba balas pesan", TaskStatus::Review).await;
+    room.say(&format!("/result {}", reference(&task.id)));
+    room.told_times(SHOWN, 2).await;
+    assert_eq!((room.sent(), room.draft_keys().len()), (vec![], 2));
+}
+
+/// Izin yang dicabut sesudah tombolnya ditekan tetap menghentikannya.
+#[tokio::test]
+async fn a_reply_stops_when_its_permission_changes_on_the_way() {
+    let room = Room::with_a_draft(&[DRAFT]).await;
+    room.desk.device.screen.screen().hangs = true;
+    room.press(SHOWN, "Kirim").await;
+    room.told("Mengirim balasan ke Tim Gudang").await;
+    let target = room.desk.board().targets[0].clone();
+    room.app().disable_target(&target.id, target.version).unwrap();
+    room.told("mungkin sudah terkirim").await;
+    assert!(room.desk.device.screen.screen().has_let_go);
+    room.nothing_new().await;
+}
+
 impl Room {
     /// Tugas dari desktop yang dikerjakan Mira tanpa aplikasinya pernah dibaca. Hasilnya tugas dan kodenya.
     async fn written_blind(&self, answer: &str) -> (String, String) {
@@ -1035,7 +1383,8 @@ async fn a_plan_handed_to_a_colleague_still_ends_with_the_real_report() {
     let task = made.reads_first.expect("tugasnya tahu bahwa aplikasinya belum dibaca");
     assert_eq!((made.count, room.desk.status(&first)), (1, TaskStatus::Approved));
     let given = room.told("Menerima “Ringkasan per grup").await;
-    assert!(given.starts_with("Nara · ") && given.contains("dari Mira"), "{given}");
+    assert!(given.starts_with("Raka · Planner") && given.contains("dari Mira"), "{given}");
+    assert!(given.contains("Nara meneruskannya"), "{given}");
     room.nothing_new().await;
     assert_eq!(room.prompts().len(), 1, "Nara tidak mulai tanpa bahan");
 
@@ -1059,7 +1408,8 @@ async fn an_agent_that_is_stuck_is_helped_from_the_chat() {
     let room = Room::new(&["BELUM BISA: harga kopinya belum disebutkan.", "Kopi 18.000 per cangkir."]).await;
     room.say("@Raka tulis daftar harga");
     let stuck = room.told("harga kopinya belum disebutkan").await;
-    assert!(stuck.starts_with("Raka · ") && stuck.contains("Belum bisa mengerjakan"), "{stuck}");
+    assert!(stuck.contains("Belum bisa mengerjakan") && !stuck.contains("diperiksa"), "{stuck}");
+    assert!(room.checks().is_empty(), "belum ada hasil yang bisa diperiksa");
     assert!(room.telegram.keys("harga kopinya belum disebutkan").is_empty(), "tidak ada yang disetujui");
     let task = room.task("tulis daftar harga", TaskStatus::Review).await;
     room.say(&format!("/revise {} harganya 18.000", reference(&task.id)));
@@ -1093,7 +1443,7 @@ async fn an_approved_plan_is_carried_out_without_another_word() {
     room.say("@Nara susun promosi kopi");
     room.press("Rencananya: tulis tiga naskah.", "Setujui dan kerjakan").await;
     let given = room.told("Menerima “Kerjakan: susun promosi kopi”").await;
-    assert!(given.starts_with("Nara · ") && !given.contains("dari Nara"), "{given}");
+    assert!(given.starts_with("Raka · Planner") && !given.contains("dari Nara"), "{given}");
     room.told("Ini ketiga naskahnya.").await;
     let prompt = &room.prompts()[1];
     assert!(
@@ -1178,29 +1528,68 @@ async fn a_cloud_run_starts_only_from_its_button() {
     room.say(&again);
     room.told_times("Minta izin mengirim", 3).await;
     room.press("Minta izin mengirim", "Kirim ke cloud").await;
-    room.told("Setujui menutup tugas ini").await;
+    // Pemeriksaannya pengiriman lain, jadi ditanyakan sendiri dan tidak ikut persetujuan yang pertama.
+    let check = room.told("ke model cloud untuk diperiksa").await;
+    assert!(check.starts_with("Sari · QA") && check.contains("1 hasil tugas sebelumnya"), "{check}");
+    room.nothing_new().await;
     assert_eq!(fake.seen().len(), 1);
+    room.press("ke model cloud untuk diperiksa", "Kirim ke cloud").await;
+    room.told("Setujui menutup tugas ini").await;
+    assert_eq!(fake.seen().len(), 2);
     let approved = "SELECT count(*) || '' FROM egress_approvals WHERE proof_id IS NULL";
-    assert_eq!(room.text(approved), "1");
+    assert_eq!(room.text(approved), "2");
+}
+
+/// Hasil kerjanya tidak pernah tertahan karena pemeriksaannya tidak jadi dikirim. Orangnya tahu itu belum diperiksa.
+#[tokio::test]
+async fn work_reaches_the_person_when_its_check_is_not_sent() {
+    for is_declined in [true, false] {
+        let Cloud { room, fake } = Cloud::new().await;
+        room.say("/task Mira rangkum penjualan");
+        room.press("Minta izin mengirim", "Kirim ke cloud").await;
+        room.told("untuk diperiksa").await;
+        if is_declined {
+            room.press("untuk diperiksa", "Jangan kirim").await;
+        } else {
+            room.desk.device.verify_after(4 * 60_000).await;
+            room.nothing_new().await;
+            room.desk.device.verify_after(2 * 60_000).await;
+        }
+        let told = room.told("Setujui menutup tugas ini").await;
+        assert!(told.starts_with("Mira · ") && told.contains("Belum diperiksa QA"), "{told}");
+        room.nothing_new().await;
+        assert_eq!(fake.seen().len(), 1);
+        room.press("Setujui menutup tugas ini", "Setujui").await;
+        room.told("sudah disetujui").await;
+    }
 }
 
 #[tokio::test]
-async fn a_locked_app_asks_for_the_cloud_once_it_is_open() {
+async fn the_cloud_is_answered_behind_the_lock_but_never_while_the_computer_is_locked() {
     let Cloud { room, fake } = Cloud::new().await;
+    let screen = |session| room.desk.device.screen.screen().session = session;
     room.app().lock();
+    screen(OsSession::Locked);
     room.say("/task Mira rangkum penjualan");
-    room.told("sedang terkunci").await;
+    room.told("komputernya terkunci atau sedang tidur").await;
     room.nothing_new().await;
-    room.desk.device.unlock();
+    screen(OsSession::Interactive);
     room.told("Minta izin mengirim").await;
-    room.app().lock();
-    room.told_times("COSMUS di komputer terkunci.", 2).await;
+
+    // Komputernya terkunci lagi sebelum dijawab. Tombolnya tidak terpakai.
+    screen(OsSession::Locked);
     let before = room.telegram.texts(OWNER).len();
     room.press("Minta izin mengirim", "Kirim ke cloud").await;
     room.told_times("", before + 1).await;
-    assert!(room.telegram.texts(OWNER)[before].contains("sedang terkunci"));
+    assert!(room.telegram.texts(OWNER)[before].contains("komputernya terkunci"));
     room.nothing_new().await;
     assert_eq!(fake.connections(), 0);
+
+    screen(OsSession::Interactive);
+    room.press("Minta izin mengirim", "Kirim ke cloud").await;
+    room.told("untuk diperiksa").await;
+    assert_eq!(fake.seen().len(), 1, "COSMUS sendiri tetap terkunci");
+    assert!(room.app().status().unwrap().lock.is_some());
 }
 
 #[tokio::test]

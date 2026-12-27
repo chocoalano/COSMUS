@@ -196,7 +196,7 @@ fn a_backup_replaces_a_living_workspace_only_when_asked(cx: &mut TestAppContext)
     let phrase = secrecy::SecretString::from(PHRASE);
     window.back.app.export_backup(&phrase, &file, cosmus_app_core::Confirmation::Os(proof)).unwrap();
     window.back.app.create_project("Sesudah cadangan", &new_id()).unwrap();
-    window.click("tutup");
+    window.leave();
     window.wait(Screen::Home);
     let restore = |window: &mut Window| {
         window.fill("frasa-pulih", PHRASE);

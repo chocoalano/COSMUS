@@ -14,6 +14,8 @@ use crate::{
 /// Isi satu bagian hasil. Sisanya untuk kepala dan penutupnya.
 const PART_CHARS: usize = 3_300;
 const TITLE_CHARS: usize = 120;
+/// Catatan pemeriksa di bawah hasilnya. Lengkapnya ada di komputer.
+const NOTES_CHARS: usize = 300;
 /// Sesudah sepanjang ini, sisa daftarnya hanya disebut jumlahnya.
 const LIST_CHARS: usize = 3_500;
 
@@ -21,6 +23,7 @@ words!(
     task_event: super::TaskEvent,
     flow_event: super::FlowEvent,
     office_event: super::OfficeEvent,
+    reply_event: super::ReplyEvent,
     why: super::Why
 );
 
@@ -28,6 +31,10 @@ cosmus_domain::keyed! {
     TaskEvent {
         Given = "given",
         Started = "started",
+        /// Selesai dikerjakan, dan sekarang diperiksa agen lain.
+        Checking = "checking",
+        /// Pemeriksanya meminta perbaikan.
+        Returned = "returned",
         Failed = "failed",
         Stopped = "stopped",
         Accepted = "accepted",
@@ -36,7 +43,7 @@ cosmus_domain::keyed! {
         Archived = "archived",
         /// Tidak ada model di perangkat ini, dan cloud belum diizinkan.
         NoModel = "no_model",
-        /// Butuh model cloud, tetapi aplikasinya terkunci.
+        /// Butuh model cloud, tetapi komputernya terkunci.
         Locked = "locked",
         /// Usulan langkah untuk aplikasi lain, yang hanya bisa ditinjau di desktop.
         Planned = "planned",
@@ -44,6 +51,18 @@ cosmus_domain::keyed! {
         Declined = "declined",
         /// Aplikasinya belum bisa dibaca. Kodenya alasan dari [`Why`].
         Unread = "unread",
+        /// Balasannya tidak jadi dikirim, dan tugasnya masih menunggu keputusan.
+        Unwanted = "unwanted",
+    }
+    /// Yang terjadi pada balasan yang tombol Kirim-nya ditekan.
+    ReplyEvent {
+        Sending = "sending",
+        Sent = "sent",
+        /// Mungkin sudah terkirim, dan hanya orangnya yang bisa memastikan.
+        Unsure = "unsure",
+        /// Pasti tidak terkirim. Kodenya alasannya.
+        Unsent = "unsent",
+        Cancelled = "cancelled",
     }
     FlowEvent {
         Waiting = "waiting",
@@ -84,6 +103,9 @@ cosmus_domain::keyed! {
         AcceptAndGoOn = "accept_and_go_on",
         /// Membaca aplikasinya, lalu mengerjakan tugas yang sama dengan isinya.
         ReadAndGoOn = "read_and_go_on",
+        /// Mengirim balasan yang tampil, persis seperti itu, ke penerima yang tampil.
+        SendReply = "send_reply",
+        DropReply = "drop_reply",
     }
 }
 
@@ -131,6 +153,13 @@ pub enum Team {
         /// Nomor langkahnya, atau alasan berhentinya.
         code: Option<String>,
     },
+    /// Kabar balasan yang dikirim run itu. Penerimanya dibaca dari rencananya.
+    Reply {
+        run_id: String,
+        #[serde(with = "reply_event")]
+        event: ReplyEvent,
+        code: Option<String>,
+    },
     Office {
         #[serde(with = "office_event")]
         event: OfficeEvent,
@@ -159,6 +188,9 @@ pub struct CloudQuestion {
     pub characters: usize,
     pub input_ceiling: i64,
     pub output_tokens: i64,
+    /// Untuk memeriksa hasil agen lain, bukan mengerjakannya.
+    #[serde(default)]
+    pub is_check: bool,
 }
 
 /// Yang diketahui tentang sebuah tugas saat kabarnya dikirim.
@@ -171,6 +203,30 @@ pub struct TaskFacts {
     pub sign: Option<String>,
     /// Agen yang mengusulkan tugas ini.
     pub asked_by: Option<String>,
+    /// Kosong bila tugasnya dikerjakan satu agen saja.
+    pub crew: Option<CrewFacts>,
+}
+
+/// Pembagian sebuah tugas menurut perencananya.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrewFacts {
+    pub planner: String,
+    pub worker: String,
+    pub checker: String,
+    /// Agen yang disebut perintahnya, bila bukan perencana atau pemeriksanya.
+    pub told: Option<String>,
+    /// Tugasnya membutuhkan isi aplikasi lain.
+    pub reads: bool,
+    pub is_reply: bool,
+}
+
+/// Yang dikatakan pemeriksa tentang sebuah hasil.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Check {
+    /// Kosong bila hasilnya tidak sempat diperiksa.
+    pub by: Option<String>,
+    pub is_good: bool,
+    pub notes: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,6 +257,20 @@ pub struct Choices {
     pub missing: Option<Missing>,
     /// Agennya tidak bisa menyelesaikannya, jadi tidak ada hasil untuk disetujui.
     pub is_stuck: bool,
+    /// Kosong untuk tugas tanpa alur tim.
+    pub check: Option<Check>,
+    /// Hasilnya balasan yang siap dikirim.
+    pub draft: Option<DraftFacts>,
+}
+
+/// Balasan yang siap dikirim, persis seperti yang akan diketik.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftFacts {
+    pub name: String,
+    pub app: String,
+    pub text: String,
+    /// Aplikasinya sudah diizinkan untuk dikirimi balasan.
+    pub is_allowed: bool,
 }
 
 /// Aplikasi yang diminta tugasnya, tetapi belum pernah dibaca.
@@ -214,6 +284,9 @@ pub struct Missing {
 impl Choices {
     /// Tombolnya. Yang menjadi buntu tanpa izin aplikasinya tidak ditawarkan.
     pub fn acts(&self) -> Vec<Act> {
+        if let Some(draft) = &self.draft {
+            return if draft.is_allowed { vec![Act::SendReply, Act::DropReply] } else { Vec::new() };
+        }
         let is_closed = self.missing.as_ref().is_some_and(|missing| !missing.is_allowed);
         let mut acts = Vec::new();
         if self.missing.is_some() && !is_closed {
@@ -266,6 +339,7 @@ impl Team {
             }
             Self::Consent { run_id, .. } => format!("Pertanyaan persetujuan run {}", code(run_id)),
             Self::AtDesk { run_id } | Self::Flow { run_id, .. } => format!("Kabar run {}", code(run_id)),
+            Self::Reply { run_id, .. } => format!("Kabar balasan {}", code(run_id)),
             Self::Office { .. } => "Kabar kantor".into(),
         }
     }
@@ -282,6 +356,8 @@ impl Act {
             Self::AcceptAndDelegate => "Setujui dan tugaskan",
             Self::AcceptAndGoOn => "Setujui dan kerjakan",
             Self::ReadAndGoOn => "Baca aplikasinya dan lanjutkan",
+            Self::SendReply => "Kirim",
+            Self::DropReply => "Jangan kirim",
         }
     }
 }
@@ -296,6 +372,47 @@ impl TaskFacts {
 
     fn signed(&self, text: &str) -> String {
         signed(self.sign.as_deref(), text)
+    }
+}
+
+impl CrewFacts {
+    /// Rencana yang ditulis perencananya begitu menerima tugas.
+    fn plan(&self, name: &str, asked_by: Option<&str>) -> String {
+        let Self { worker, checker, .. } = self;
+        let asker = asked_by.map(|agent| format!(" dari {agent}")).unwrap_or_default();
+        let from = match &self.told {
+            Some(told) => format!("Menerima {name}{asker}. {told} meneruskannya kepada saya untuk dibagi."),
+            None => format!("Menerima {name}{asker}."),
+        };
+        let mut steps = Vec::new();
+        if self.reads {
+            steps.push("COSMUS membaca aplikasinya".to_owned());
+        }
+        let work = if self.is_reply { "menulis balasannya" } else { "mengerjakannya" };
+        steps.push(format!("{worker} {work}"));
+        steps.push(format!("{checker} memeriksa hasilnya"));
+        steps.push(if self.is_reply {
+            "Balasannya ditampilkan di sini, dan baru dikirim bila Anda menekan Kirim".into()
+        } else {
+            "Hasilnya dikirim ke sini, dan Anda yang memutuskan".into()
+        });
+        let mut text = format!("{from}\n\nRencana:");
+        for (number, step) in (1..).zip(steps) {
+            let _ = write!(text, "\n{number}. {step}");
+        }
+        text
+    }
+}
+
+impl Check {
+    fn line(&self) -> String {
+        match (&self.by, self.is_good) {
+            (Some(by), true) => format!("Sudah diperiksa {by}: layak."),
+            (Some(by), false) => {
+                format!("Catatan {by} yang belum diperbaiki:\n{}", short(&self.notes, NOTES_CHARS))
+            }
+            (None, _) => "Belum diperiksa QA, jadi periksa sendiri sebelum dipakai.".into(),
+        }
     }
 }
 
@@ -322,10 +439,11 @@ pub fn refused(why: Why) -> String {
 pub fn help() -> String {
     "Menugaskan dan memantau:\n\
      /agents - agen dan yang sedang dikerjakannya\n\
-     /task <nama agen> <tugasnya> - memberi tugas. @nama tugasnya juga bisa\n\
+     /task <nama agen> <tugasnya> - memberi tugas. @nama tugasnya juga bisa. Planner membaginya, QA memeriksa \
+     hasilnya, lalu Anda yang memutuskan\n\
      /tasks - tugas yang belum selesai, dengan kodenya\n\
      /result <kode tugas> - mengirim hasilnya lagi\n\
-     /revise <kode tugas> <catatan> - meminta perbaikan, langsung dikerjakan\n\
+     /revise <catatan> - meminta perbaikan, langsung dikerjakan. Membalas pesan tugasnya dengan kalimat biasa juga bisa\n\
      /accept <kode tugas> - menyetujui hasilnya\n\
      /work <kode tugas> - mengerjakan tugas yang siap. Tambahkan cloud untuk memakai model cloud\n\n\
      Aplikasi dan persetujuan:\n\
@@ -335,8 +453,10 @@ pub fn help() -> String {
      /status - keadaan COSMUS\n\n\
      Sebut nama aplikasinya di tugas, misalnya WhatsApp. Yang diizinkan dengan Langsung baca dibaca saat itu juga dan \
      laporannya dikirim ke sini, selama komputernya menyala dan tidak terkunci. Yang lain ditanyakan dulu.\n\n\
-     Mengetik, menekan tombol, dan mengirim selalu ditanyakan. Jawabannya hanya diterima selama COSMUS di komputer tidak \
-     terkunci."
+     Balasan pesan ditulis agen, diperiksa QA, lalu ditampilkan lengkap di sini. Kirim mengirim persis yang tampil ke \
+     penerima yang tampil. Tombol itu dan Kirim ke cloud berlaku selama komputernya tidak terkunci.\n\n\
+     Mengetik dan menekan tombol di aplikasi lain ditanyakan satu per satu. Jawabannya hanya diterima selama COSMUS di \
+     komputer tidak terkunci."
         .into()
 }
 
@@ -416,6 +536,14 @@ const fn missing(why: Why) -> Option<(&'static str, &'static str)> {
         Why::NoTalks => {
             ("daftar percakapannya tidak terbaca", "Tampilkan daftar percakapannya di jendela aplikasinya.")
         }
+        Why::WhichChat => (
+            "belum jelas percakapan mana yang harus dibalas",
+            "Balas pesan ini dengan nama percakapannya, seperti yang tertulis di daftar percakapan aplikasinya.",
+        ),
+        Why::ManyChats => (
+            "lebih dari satu percakapan cocok dengan nama yang Anda tulis",
+            "Balas pesan ini dengan nama lengkap percakapannya, seperti yang tertulis di aplikasinya.",
+        ),
         Why::NoReader => (
             "pembaca layar milik sistem di komputer sedang tidak bekerja",
             "COSMUS mencobanya lagi sendiri. Bila dalam sepuluh menit belum ada kabar, kosongkan ruang disk komputernya, lalu buka ulang COSMUS.",
@@ -425,14 +553,33 @@ const fn missing(why: Why) -> Option<(&'static str, &'static str)> {
             "Buka kuncinya. Supaya lain kali tetap dikerjakan selagi terkunci, nyalakan Langsung baca di izin aplikasinya.",
         ),
         Why::Asleep => ("komputernya terkunci atau sedang tidur", "Buka kunci komputernya."),
-        Why::Stopped => ("otomasi sedang dihentikan", "Di komputer, tekan Izinkan berjalan."),
+        Why::Stopped => ("otomasi sedang dihentikan", "Di komputer, tekan Aktifkan otomasi."),
         _ => return None,
     })
 }
 
 pub fn task(facts: &TaskFacts, event: TaskEvent, code: Option<&str>) -> String {
     let (name, reference) = (facts.name(), &facts.reference);
+    if let Some(crew) = &facts.crew {
+        match event {
+            TaskEvent::Given => {
+                let plan = crew.plan(&name, facts.asked_by.as_deref());
+                return signed(Some(&format!("{} · Planner", crew.planner)), &plan);
+            }
+            TaskEvent::Returned => {
+                let text = format!("Meminta perbaikan untuk {name}. {} mengerjakannya lagi.", crew.worker);
+                return signed(Some(&format!("{} · QA", crew.checker)), &text);
+            }
+            TaskEvent::Checking => {
+                let text = format!("Selesai mengerjakan {name}. Berikutnya diperiksa {}.", crew.checker);
+                return facts.signed(&text);
+            }
+            _ => {}
+        }
+    }
     facts.signed(&match event {
+        TaskEvent::Checking => format!("Selesai mengerjakan {name}. Hasilnya sedang diperiksa."),
+        TaskEvent::Returned => format!("Mengerjakan lagi {name}, karena pemeriksaannya meminta perbaikan."),
         TaskEvent::Given => {
             let from = facts.asked_by.as_ref().map(|agent| format!(" dari {agent}")).unwrap_or_default();
             format!("Menerima {name}{from}.")
@@ -452,11 +599,15 @@ pub fn task(facts: &TaskFacts, event: TaskEvent, code: Option<&str>) -> String {
              izinkan dan hubungkan model cloud di Pengaturan. Sesudah itu kirim /work {reference}."
         ),
         TaskEvent::Locked => format!(
-            "Siap mengerjakan {name} dengan model cloud, tetapi COSMUS di komputer sedang terkunci. Buka kuncinya, lalu \
-             kirim /work {reference} cloud."
+            "Siap mengerjakan {name} dengan model cloud, tetapi komputernya terkunci atau sedang tidur. Buka komputernya, \
+             lalu kirim /work {reference} cloud."
         ),
         TaskEvent::Declined => format!(
             "Tidak mengirim {name} ke cloud. Kirim /work {reference} cloud bila Anda berubah pikiran."
+        ),
+        TaskEvent::Unwanted => format!(
+            "Balasan untuk {name} tidak dikirim. Balas pesan ini bila isinya harus diubah.\n\n/result {reference} \
+             menampilkannya lagi, dan /accept {reference} menutup tugasnya tanpa mengirim."
         ),
         TaskEvent::Planned => format!("Usulan langkah untuk {name} sudah jadi. Tinjau di komputer."),
         TaskEvent::Unread => {
@@ -562,6 +713,9 @@ pub fn parts(text: &str) -> Vec<&str> {
 
 /// `choices` kosong bila hasilnya tidak sedang menunggu tinjauan.
 pub fn result(facts: &TaskFacts, text: &str, part: usize, choices: Option<&Choices>) -> Option<String> {
+    if let Some(Choices { draft: Some(reply), check, .. }) = choices {
+        return (part == 1).then(|| draft(facts, reply, check.as_ref()));
+    }
     let parts = parts(text);
     let body = parts.get(part.checked_sub(1)?)?;
     let mut message = if let Some(why) = stuck(text).filter(|_| parts.len() == 1) {
@@ -592,10 +746,13 @@ pub fn result(facts: &TaskFacts, text: &str, part: usize, choices: Option<&Choic
         if choices.is_stuck {
             let _ = write!(
                 message,
-                "\nBeri yang dibutuhkannya, dan tugasnya langsung dikerjakan lagi:\n/revise {} keterangan Anda",
+                "\nBalas pesan ini dengan kalimat biasa, dan tugasnya langsung dikerjakan lagi. Kode tugasnya {}.",
                 facts.reference
             );
             return Some(message);
+        }
+        if let Some(check) = &choices.check {
+            let _ = write!(message, "\n{}\n", check.line());
         }
         let acts = choices.acts();
         if acts.contains(&Act::AcceptAndGoOn) {
@@ -605,7 +762,7 @@ pub fn result(facts: &TaskFacts, text: &str, part: usize, choices: Option<&Choic
         } else {
             message.push_str("\nSetujui menutup tugas ini.");
         }
-        let _ = write!(message, " Atau minta perbaikan:\n/revise {} catatan Anda", facts.reference);
+        message.push_str(" Untuk memintanya diperbaiki, balas pesan ini dengan catatan Anda.");
         let orders = choices.orders;
         if orders > 0 {
             let _ = write!(
@@ -615,6 +772,81 @@ pub fn result(facts: &TaskFacts, text: &str, part: usize, choices: Option<&Choic
         }
     }
     Some(message)
+}
+
+/// Balasan yang menunggu tombolnya. Yang tampil di antara kepala dan garisnya adalah seluruh isi yang akan dikirim.
+pub fn draft(facts: &TaskFacts, draft: &DraftFacts, check: Option<&Check>) -> String {
+    let DraftFacts { name, app, text, is_allowed } = draft;
+    let reference = &facts.reference;
+    let mut message =
+        facts.signed(&format!("Balasan untuk {name} di {app} (tugas {reference}):\n\n{text}\n\n—"));
+    if let Some(check) = check {
+        let _ = write!(message, "\n{}\n", check.line());
+    }
+    if *is_allowed {
+        let _ = write!(
+            message,
+            "\nKirim mengirim persis tulisan di atas ke {name} atas nama Anda, lalu tugasnya selesai. Untuk mengubahnya, \
+             balas pesan ini dengan catatan Anda."
+        );
+    } else {
+        let _ = write!(
+            message,
+            "\nCOSMUS belum diizinkan mengirim lewat {app}. Di komputer, buka Kantor dan tekan Izinkan di kartu Menunggu \
+             izin Anda. Cukup sekali. Sesudah itu balasan ini datang lagi dengan tombol Kirim.\n\nUntuk mengubahnya, balas \
+             pesan ini dengan catatan Anda. /accept {reference} menutup tugasnya tanpa mengirim."
+        );
+    }
+    message
+}
+
+/// Kabar sebuah balasan sesudah tombolnya ditekan.
+pub fn reply(facts: &TaskFacts, (name, app): (&str, &str), event: ReplyEvent, code: Option<&str>) -> String {
+    let reference = &facts.reference;
+    let text = match event {
+        ReplyEvent::Sending => {
+            format!("Mengirim balasan ke {name} di {app}. Jangan memakai komputernya sampai selesai.")
+        }
+        ReplyEvent::Sent => format!("Balasan terkirim ke {name} di {app}. Tugas {reference} selesai."),
+        ReplyEvent::Unsure => format!(
+            "Balasan ke {name} mungkin sudah terkirim, tetapi COSMUS belum bisa memastikannya. Periksa percakapannya di \
+             {app}. COSMUS tidak mengirimnya lagi sendiri.\n\nBila sudah terkirim, kirim /accept {reference}. Bila belum, \
+             balas pesan ini, dan balasannya disusun lagi."
+        ),
+        ReplyEvent::Unsent => {
+            format!("Balasan ke {name} tidak terkirim. {}", unsent(code.unwrap_or_default()))
+        }
+        ReplyEvent::Cancelled => format!(
+            "Balasan ke {name} dibatalkan dan tidak terkirim. Kirim /result {reference} untuk menampilkannya lagi."
+        ),
+    };
+    signed(None, &text)
+}
+
+/// Mengapa sebuah balasan pasti tidak terkirim, dan yang bisa dilakukan orangnya.
+fn unsent(code: &str) -> &'static str {
+    match code {
+        "element_missing" => {
+            "Percakapannya tidak terlihat di daftar percakapan. Tampilkan daftarnya di komputer, lalu tekan Kirim lagi."
+        }
+        "element_ambiguous" => {
+            "Ada lebih dari satu percakapan dengan nama itu, jadi penerimanya tidak pasti."
+        }
+        "target_moved" => "Percakapan yang terbuka bukan yang dituju, atau jendelanya bergeser.",
+        "field_unproven" => "Kolom pesannya tidak bisa dipastikan.",
+        "field_occupied" => {
+            "Kolom pesannya sudah berisi tulisan lain. Kosongkan dulu di komputer, lalu tekan Kirim lagi."
+        }
+        "text_altered" => {
+            "Tulisan di kolom pesannya tidak sama dengan yang Anda setujui, jadi dibatalkan. Jangan mengetik di komputer \
+             selama balasannya dikirim."
+        }
+        "not_sent" => "Aplikasinya tidak menerima Enter, jadi tulisannya ditarik lagi.",
+        "approval_expired" => {
+            "Waktunya 5 menit sesudah tombol ditekan sudah lewat, atau izinnya berubah. Tekan Kirim lagi."
+        }
+        _ => stopped(code),
+    }
 }
 
 /// Tanpa judul, supaya nama aplikasi atau percakapannya tidak ikut.
@@ -637,12 +869,12 @@ pub fn office(event: OfficeEvent, name: Option<&str>, code: Option<&str>) -> Str
         OfficeEvent::Locked => signed(
             None,
             "COSMUS di komputer terkunci. Tugas dengan model di komputer dan aplikasi dengan izin Langsung baca tetap \
-             dikerjakan selama komputernya sendiri tidak terkunci. Mengirim ke cloud dan semua persetujuan menunggu \
-             sampai kunci COSMUS dibuka.",
+             dikerjakan selama komputernya sendiri tidak terkunci. Tombol Kirim ke cloud dan Kirim untuk balasan juga \
+             tetap berlaku. Persetujuan lain menunggu sampai kunci COSMUS dibuka.",
         ),
         OfficeEvent::Stopped => signed(
             None,
-            "Otomasi dihentikan. Aplikasi lain tidak dibaca atau disentuh sampai Anda menekan Izinkan berjalan di \
+            "Otomasi dihentikan. Aplikasi lain tidak dibaca atau disentuh sampai Anda menekan Aktifkan otomasi di \
              komputer.",
         ),
         OfficeEvent::Released => {
@@ -699,17 +931,28 @@ pub fn cloud(facts: &TaskFacts, question: &CloudQuestion) -> String {
             sent.push(format!("{count} {what}"));
         }
     }
-    facts.signed(&format!(
-        "Minta izin mengirim {} ke model cloud.\n\nTujuan: {host}\nModel: {model}\nYang dikirim: {}, seluruhnya {} \
-         huruf\nPaling banyak {} token masukan dan {} token jawaban\n\nIsi lengkapnya bisa dilihat di halaman tugas di \
-         komputer. Tombol ini berlaku 5 menit. Sesudah itu kirim /work {} cloud.",
-        facts.name(),
+    let (what, sign, afterwards) = match facts.crew.as_ref().filter(|_| question.is_check) {
+        Some(crew) => (
+            format!("hasil {} ke model cloud untuk diperiksa", facts.name()),
+            Some(format!("{} · QA", crew.checker)),
+            "Bila tidak dijawab, hasilnya dikirim ke sini tanpa pemeriksaan.".to_owned(),
+        ),
+        None => (
+            format!("{} ke model cloud", facts.name()),
+            facts.sign.clone(),
+            format!("Sesudah itu kirim /work {} cloud.", facts.reference),
+        ),
+    };
+    let text = format!(
+        "Minta izin mengirim {what}.\n\nTujuan: {host}\nModel: {model}\nYang dikirim: {}, seluruhnya {} huruf\nPaling \
+         banyak {} token masukan dan {} token jawaban\n\nIsi lengkapnya bisa dilihat di halaman tugas di komputer. \
+         Tombol ini berlaku 5 menit. {afterwards}",
         sent.join(", "),
         crate::report::grouped(i64::try_from(question.characters).unwrap_or(i64::MAX)),
         crate::report::grouped(question.input_ceiling),
         crate::report::grouped(question.output_tokens),
-        facts.reference
-    ))
+    );
+    signed(sign.as_deref(), &text)
 }
 
 /// Kosong bila tidak muat di satu pesan, karena yang terpotong tidak boleh disetujui.
@@ -754,11 +997,11 @@ pub fn flow(reference: &str, title: &str, event: FlowEvent, code: Option<&str>, 
     let text = match event {
         FlowEvent::Waiting => format!("{name} menunggu persetujuan Anda."),
         FlowEvent::WaitingLocked => format!(
-            "{name} menunggu persetujuan. COSMUS sedang terkunci. Buka kuncinya di komputer, lalu tekan Izinkan berjalan \
+            "{name} menunggu persetujuan. COSMUS sedang terkunci. Buka kuncinya di komputer, lalu tekan Aktifkan otomasi \
              di halaman Workflow. Pertanyaannya menyusul di sini."
         ),
         FlowEvent::WaitingStopped => format!(
-            "{name} menunggu persetujuan, tetapi otomasi sedang dihentikan. Tekan Izinkan berjalan di halaman Workflow di \
+            "{name} menunggu persetujuan, tetapi otomasi sedang dihentikan. Tekan Aktifkan otomasi di halaman Workflow di \
              komputer. Pertanyaannya menyusul di sini."
         ),
         FlowEvent::Step => {

@@ -655,7 +655,7 @@ impl AppService {
         self.keep_anchors().await;
 
         let step_id = permit.scope().step_run_id.clone();
-        let (registry, epoch, is_ordered) = (self.registry.clone(), case.epoch, case.only_reads_on_request());
+        let (registry, epoch, is_ordered) = (self.registry.clone(), case.epoch, case.follows_the_chat());
         let is_withdrawn = Arc::new(AtomicBool::new(false));
         let withdrawn = is_withdrawn.clone();
         let may_go_on =
@@ -753,10 +753,10 @@ impl AppService {
         self.asked.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Langkahnya belum dibatalkan, dan orangnya masih ada. Pembacaan atas perintah dari chat cukup dengan Mac yang
-    /// terbuka, dan berhenti begitu izinnya dicabut.
+    /// Langkahnya belum dibatalkan, dan orangnya masih ada. Pembacaan dan balasan atas perintah dari chat cukup
+    /// dengan komputer yang terbuka, dan berhenti begitu izinnya dicabut.
     fn is_still_allowed(&self, workspace_id: &str, step_id: &str, case: &Case) -> bool {
-        let is_ordered = case.only_reads_on_request();
+        let is_ordered = case.follows_the_chat();
         let is_open = if is_ordered {
             self.desktop.session() == OsSession::Interactive
         } else {
@@ -789,7 +789,7 @@ impl AppService {
         loop {
             let wanted = step.clone();
             let seen = self.on_desktop(move |desktop| Seen::of(desktop, &wanted)).await.unwrap_or_default();
-            let is_released = is_running(&self.registry, case.epoch, case.only_reads_on_request());
+            let is_released = is_running(&self.registry, case.epoch, case.follows_the_chat());
             if seen.is_settled(&step.action)
                 || !is_released
                 || self.is_blind(&step.action)
@@ -923,6 +923,9 @@ fn undone(error: BridgeError) -> &'static str {
         BridgeError::Covered => Denied::TargetCovered,
         BridgeError::Moved => Denied::TargetMoved,
         BridgeError::Unproven => Denied::FieldUnproven,
+        BridgeError::Occupied => Denied::FieldOccupied,
+        BridgeError::Altered => Denied::TextAltered,
+        BridgeError::Unsent => Denied::NotSent,
         BridgeError::Refused => Denied::ProhibitedHere,
         BridgeError::AppChanged => Denied::TargetChanged,
         BridgeError::Forbidden => Denied::TargetBlocked,

@@ -173,7 +173,7 @@ impl Shell {
             return;
         }
         if self.board().is_none_or(|board| board.projects.is_empty()) {
-            let text = "Buat proyeknya dulu, lalu simpan lagi notifikasinya dari Inbox.";
+            let text = "Buat proyeknya dulu, lalu simpan lagi notifikasinya dari Kotak masuk.";
             self.notice = Some(Notice::new(Tone::Attention, text));
             return;
         }
@@ -403,13 +403,13 @@ impl Shell {
                 cx.listener(move |shell, _, _, cx| shell.show_part(part, cx)),
             )
         };
-        let parts = group("bagian", "Bagian Inbox")
+        let parts = group("bagian", "Bagian Kotak masuk")
             .child(part("notifikasi", "Notifikasi", Part::Notices, cx))
             .child(part("sumber", "Sumber", Part::Sources, cx))
             .child(part("aturan", "Aturan", Part::Rules, cx));
         let head = row()
             .items_center()
-            .child(div().flex_1().min_w(px(160.)).child(title("judul", "Inbox")))
+            .child(div().flex_1().min_w(px(160.)).child(title("judul", "Kotak masuk")))
             .child(parts);
         let page = self.scroll.body().flex().flex_col().gap_4().child(head);
         match inbox.part {
@@ -461,7 +461,7 @@ impl Shell {
             .max_w(px(760.))
             .child(line(
                 "inbox-guna",
-                "Inbox mengumpulkan yang membutuhkan Anda dari sumber yang Anda pilih sendiri. Semuanya diproses di \
+                "Kotak masuk mengumpulkan yang membutuhkan Anda dari sumber yang Anda pilih sendiri. Semuanya diproses di \
                  perangkat ini tanpa model AI, jadi tidak memakai token.",
             ))
             .child(muted(
@@ -606,7 +606,7 @@ impl Shell {
         let accept = (is_open && self.may(Ability::RequestRun)).then(|| {
             let (notification, rule) = (found.id.clone(), matched.rule_id.clone());
             let help = if is_stopped {
-                "Otomasi sedang berhenti. Izinkan berjalan dulu di Tugas, bagian Workflow dan jadwal."
+                "Otomasi sedang berhenti. Tekan Aktifkan otomasi dulu di bagian atas layar."
             } else {
                 "Sesudah diajukan, Anda meninjau rencananya. Belum ada yang dijalankan sebelum itu."
             };
@@ -804,7 +804,7 @@ impl Shell {
             .flex_col()
             .gap_4()
             .when(known.len() > 1, |form| {
-                form.child(asked("kategori-label", "Yang masuk ke Inbox", checks("kategori", "Yang masuk ke Inbox").children(categories)))
+                form.child(asked("kategori-label", "Yang ditampilkan", checks("kategori", "Yang ditampilkan").children(categories)))
             })
             .child(asked("masa-label", "Hapus otomatis sesudah", group("masa", "Hapus otomatis sesudah").children(days)))
             .child(div().flex().flex_col().gap_2().child(div().flex().child(keeps)).child(muted(
@@ -1084,7 +1084,7 @@ impl Shell {
             format!("Belum ada notifikasi {source} untuk dicoba.")
         } else {
             let (fits, all) = (text::count(fits), text::count(all));
-            format!("Cocok dengan {fits} dari {all} notifikasi {source} yang ada di Inbox sekarang.")
+            format!("Cocok dengan {fits} dari {all} notifikasi {source} yang ada di Kotak masuk sekarang.")
         };
         let preview = format!("{tried} Aturan hanya bekerja untuk yang datang sesudah dinyalakan.");
         let name = if form.known.is_some() { "Ubah aturan" } else { "Aturan baru" };

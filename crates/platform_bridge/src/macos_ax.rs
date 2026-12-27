@@ -194,16 +194,62 @@ pub struct Under {
     pub around: Option<Around>,
 }
 
+/// Penanda kolom pesan dari pembuat aplikasinya, tidak tampil di layar. Yang pertama milik WhatsApp.
+const COMPOSERS: [&str; 1] = ["ChatBar_ComposerTextView"];
+
 /// Kolom yang menurut aplikasinya sendiri menerima ketikan.
 pub struct Field {
     element: Element,
     pub is_secret: bool,
+    /// Dinamai pembuat aplikasinya sebagai kolom pesan.
+    pub is_composer: bool,
+    /// Nama dan tulisan contoh, yang di sebagian aplikasi juga menjadi isinya selama kolomnya kosong.
+    names: Vec<String>,
 }
 
 impl Field {
+    fn of(node: Node) -> Self {
+        Self {
+            is_secret: node.is_secret,
+            is_composer: node.identifier.is_some_and(|id| COMPOSERS.contains(&&*id)),
+            names: node.names,
+            element: node.element,
+        }
+    }
+
     /// Kosong bila aplikasinya tidak menyebutkan isinya.
     pub fn text(&self) -> Option<String> {
         text(&self.element, "AXValue").ok().flatten()
+    }
+
+    /// Yang ditulis orang di kolom itu, tanpa tulisan contohnya. Aplikasi yang tidak menyebutkan isi kolom kosong
+    /// dianggap kosong, sebab isinya dicocokkan lagi seluruhnya sesudah diketik.
+    pub fn written(&self) -> String {
+        let text = self.text().unwrap_or_default();
+        let text = text.trim();
+        if self.names.iter().any(|name| name.trim() == text) { String::new() } else { text.to_owned() }
+    }
+
+    /// Mengosongkannya. Berhasil atau tidak dibaca pemanggil dari isinya.
+    pub fn clear(&self) {
+        // SAFETY: AXValue pada kolom teks menerima CFString.
+        let _ = unsafe {
+            self.element
+                .set_attribute_value(&CFString::from_static_str("AXValue"), &CFString::from_static_str(""))
+        };
+    }
+
+    /// Meminta aplikasinya mengarahkan ketikan ke sini. Berhasil atau tidak ditanyakan ke
+    /// [`Screen::is_typing_into`].
+    pub fn focus(&self) {
+        // SAFETY: AXFocused menerima CFBoolean.
+        let _ = unsafe {
+            self.element.set_attribute_value(&CFString::from_static_str("AXFocused"), CFBoolean::new(true))
+        };
+    }
+
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.element == other.element
     }
 }
 
@@ -291,8 +337,7 @@ impl Screen {
             let node = Node::read(element).ok()?;
             if node.is_field {
                 let is_theirs = owner(&node.element) == Some(self.pid);
-                return (is_theirs && node.can_be_set())
-                    .then_some(Field { is_secret: node.is_secret, element: node.element });
+                return (is_theirs && node.can_be_set()).then(|| Field::of(node));
             }
             if node.kind.is_some_and(ControlKind::is_pressable) {
                 return None;
@@ -300,6 +345,20 @@ impl Screen {
             element = parent(&node.element)?;
         }
         None
+    }
+
+    /// Kolom di jendela itu yang dinamai pembuat aplikasinya sebagai kolom pesan.
+    pub fn composers(&self, window: Option<&str>) -> Result<Vec<Field>, BridgeError> {
+        let mut found = Vec::new();
+        self.visit(window, |_, node| {
+            if node.is_field && node.can_be_set() {
+                let field = Field::of(node);
+                if field.is_composer {
+                    found.push(field);
+                }
+            }
+        })?;
+        Ok(found)
     }
 
     /// Yang ada di titik itu tidak berganti nilai ketika digulir, sejauh aplikasinya menyebutkannya.

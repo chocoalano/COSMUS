@@ -40,6 +40,8 @@ use crate::{
 
 /// Input dicatat paling sering sekali dalam selang ini.
 const INPUT_EVERY: Duration = Duration::from_secs(5);
+/// Selang keterangan seperti `5 menit lalu` di Kantor diperbarui.
+const CLOCK: Duration = Duration::from_secs(60);
 /// Selama ESAS belum menjawab di layar masuk.
 const PROBE_AGAIN: Duration = Duration::from_secs(15);
 const TITLE_CHARS: usize = 160;
@@ -225,8 +227,12 @@ pub struct Shell {
     /// Ukuran jendela saat terakhir digambar.
     pub(crate) width: f32,
     pub(crate) height: f32,
-    /// Monitoring dan antrean di Kantor disembunyikan, sehingga area agennya memenuhi halaman.
-    pub(crate) hides_watch: bool,
+    /// Monitoring di Kantor dilipat, dan aktivitas mengisi tempatnya.
+    pub(crate) folds_monitor: bool,
+    pub(crate) has_workspace_menu: bool,
+    /// Tombol menu ruang kerja, dan pilihan pertama di dalam menunya.
+    pub(crate) menu_button: FocusHandle,
+    pub(crate) menu_choice: FocusHandle,
     /// Kartu persiapan disembunyikan sampai COSMUS dibuka lagi.
     pub(crate) hides_setup: bool,
     is_window_visible: bool,
@@ -342,6 +348,20 @@ impl Shell {
         let watched = feed.clone();
         let heart = AbortOnDrop(runtime.spawn(watched.watch()).abort_handle());
 
+        let aging = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(CLOCK).await;
+                let aged = this.update(cx, |shell: &mut Self, cx| {
+                    if shell.is_window_visible && shell.screen() == Screen::Workspace {
+                        cx.notify();
+                    }
+                });
+                if aged.is_err() {
+                    return;
+                }
+            }
+        });
+
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         #[cfg(feature = "pilot")]
@@ -367,7 +387,10 @@ impl Shell {
             is_looking: false,
             width: 0.,
             height: 0.,
-            hides_watch: false,
+            folds_monitor: false,
+            has_workspace_menu: false,
+            menu_button: cx.focus_handle(),
+            menu_choice: cx.focus_handle(),
             hides_setup: false,
             is_window_visible: window.is_visible(),
             phrase,
@@ -390,7 +413,7 @@ impl Shell {
             probe: None,
             herald: Herald::default(),
             _heart: heart,
-            _tasks: vec![showing],
+            _tasks: vec![showing, aging],
             _subscriptions: subscriptions,
         };
         shell.apply_theme(cx);
@@ -559,14 +582,14 @@ impl Shell {
             self.office = Some(OpenOffice { workspace_id: opened.id.clone(), panel, _asked: asked });
         }
         if let Some(office) = &self.office {
-            let (reduces, has_side) = (snapshot.reduces_motion, !self.hides_watch);
-            office.panel.update(cx, |panel, cx| panel.sync(opened, reduces, is_shown, has_side, cx));
+            let (reduces, waiting) = (snapshot.reduces_motion, self.agents_waiting(opened));
+            office.panel.update(cx, |panel, cx| panel.sync(opened, reduces, is_shown, waiting, cx));
         }
     }
 
     /// Beban perangkat hanya dibaca layar selama kartunya terlihat, dan selain itu lebih jarang diukur.
     fn sync_load(&self) {
-        let is_shown = self.screen() == Screen::Workspace && !self.hides_watch;
+        let is_shown = self.screen() == Screen::Workspace && !self.folds_monitor;
         self.feed.app.watch_load(is_shown && self.is_window_visible);
         if self.feed.show_load(is_shown) {
             let feed = self.feed.clone();
@@ -574,9 +597,9 @@ impl Shell {
         }
     }
 
-    pub(crate) fn toggle_watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.hides_watch = !self.hides_watch;
-        self.sync_office(window, cx);
+    /// Selama terlipat, bebannya juga tidak diukur untuk layar ini.
+    pub(crate) fn fold_monitor(&mut self, cx: &mut Context<Self>) {
+        self.folds_monitor = !self.folds_monitor;
         self.sync_load();
         cx.notify();
     }
@@ -645,6 +668,7 @@ impl Shell {
             return;
         }
         self.has_account_panel = false;
+        self.has_workspace_menu = false;
         self.notice = None;
         self.scroll.to_top();
         if is_other_session || now.is_outside() {
@@ -1110,6 +1134,14 @@ impl Shell {
 
     // Akun
 
+    /// Fokus masuk ke menunya saat dibuka, dan kembali ke tombolnya saat ditutup.
+    pub(crate) fn toggle_workspace_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.has_workspace_menu = !self.has_workspace_menu;
+        let next = if self.has_workspace_menu { &self.menu_choice } else { &self.menu_button };
+        next.clone().focus(window, cx);
+        cx.notify();
+    }
+
     pub(crate) fn toggle_account(&mut self, cx: &mut Context<Self>) {
         self.has_account_panel = !self.has_account_panel;
         cx.notify();
@@ -1177,6 +1209,7 @@ impl Shell {
         self.run("Membuat ruang kerja…", work, then, window, cx);
     }
 
+    #[cfg(not(feature = "pilot"))]
     pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.run("Menutup ruang kerja…", |feed| feed.app.close_workspace(), |_, (), _, _| {}, window, cx);
     }

@@ -233,8 +233,17 @@ pub fn app_error(error: &AppError) -> Notice {
                         coba lagi.";
             return Notice::new(Tone::Attention, text);
         }
+        AppError::WhichChat => {
+            let text = "Belum jelas percakapan mana yang harus dibalas. Tulis namanya di tugas, seperti di daftar \
+                        percakapan aplikasinya.";
+            return Notice::new(Tone::Attention, text);
+        }
+        AppError::ManyChats => {
+            let text = "Lebih dari satu percakapan cocok dengan nama itu. Tulis nama lengkapnya di tugas.";
+            return Notice::new(Tone::Attention, text);
+        }
         AppError::SourcePermission => {
-            let text = "Izin untuk sumber ini belum diberikan di perangkat ini. Minta izinnya di Inbox, bagian Sumber.";
+            let text = "Izin untuk sumber ini belum diberikan di perangkat ini. Minta izinnya di Kotak masuk, bagian Sumber.";
             return Notice::new(Tone::Attention, text);
         }
         AppError::Session(SessionError::Store(error)) | AppError::Store(error) => store_error(error),
@@ -520,6 +529,7 @@ pub fn deed(app: &str, action: &Action) -> String {
         Action::ScreenTour { names, .. } => {
             format!("Membuka dan membaca {} percakapan di {app}", names.len())
         }
+        Action::ScreenReply { name, .. } => format!("Mengirim balasan ke {} di {app}", spelled(name)),
     }
 }
 
@@ -560,6 +570,7 @@ pub const fn action_key(key: ActionKey) -> &'static str {
         ActionKey::ScreenPress => "Menekan lewat layar",
         ActionKey::ScreenScroll => "Membaca sambil menggulir",
         ActionKey::ScreenTour => "Membuka dan membaca percakapan",
+        ActionKey::ScreenReply => "Mengirim balasan",
         ActionKey::RunModel => "Menjalankan model",
     }
 }
@@ -706,6 +717,17 @@ pub const fn denied(denied: StepDenied) -> &'static str {
             "Kolomnya tidak bisa dipastikan, jadi tidak ada yang diketik. Aplikasinya harus menyebutkan kolom di dekat \
              nama itu. Pilih nama atau letak lain, lalu ajukan lagi."
         }
+        StepDenied::FieldOccupied => {
+            "Kolom pesannya sudah berisi tulisan lain, jadi tidak ada yang diketik. Kosongkan kolomnya, lalu ajukan lagi."
+        }
+        StepDenied::TextAltered => {
+            "Aplikasinya mengubah tulisan yang diketik COSMUS, jadi pesannya tidak dikirim. Hapus tulisan yang \
+             tertinggal di kolom pesannya."
+        }
+        StepDenied::NotSent => {
+            "Pesannya belum dikirim, dan tulisannya mungkin masih ada di kolom pesan. Periksa percakapannya, lalu \
+             ajukan lagi."
+        }
         StepDenied::TargetBlocked => "Aplikasi ini tidak dapat diotomasi.",
         StepDenied::PermissionMissing => "COSMUS belum mendapat izin Aksesibilitas dari OS.",
         StepDenied::ScreenPermissionMissing => "COSMUS belum mendapat izin Perekaman Layar dari OS.",
@@ -842,6 +864,7 @@ const fn plan_error(error: RejectedPlan) -> &'static str {
             "Jumlah layarnya di luar batas: 2 sampai 10 untuk menggulir, 1 sampai 5 untuk tiap percakapan."
         }
         RejectedPlan::BadNames => "Sebutkan 1 sampai 10 nama percakapan yang berbeda, satu di tiap baris.",
+        RejectedPlan::BadName => "Nama penerimanya terpotong atau tidak terbaca.",
         RejectedPlan::Blocked => denied(StepDenied::TargetBlocked),
     }
 }
@@ -854,7 +877,7 @@ pub const fn activity_kind(kind: ActivityKind) -> &'static str {
         ActivityKind::Crew => "Agen dan peran",
         ActivityKind::Automation => "Otomasi aplikasi",
         ActivityKind::Models => "Model AI",
-        ActivityKind::Messages => "Inbox dan Telegram",
+        ActivityKind::Messages => "Kotak masuk dan Telegram",
         ActivityKind::Workspace => "Ruang kerja",
     }
 }
@@ -952,7 +975,7 @@ pub fn change_reason(reason: &str) -> &'static str {
         "task.archived" => "Tugas diarsipkan.",
         "task.released" => "Berhenti menunggu tugas yang diarsipkan atau dihapus.",
         "task.deleted" => "Tugas dihapus.",
-        "rule.drafted" => "Dibuat aturan Inbox sebagai draf.",
+        "rule.drafted" => "Dibuat aturan kotak masuk sebagai draf.",
         "schedule.created" => "Dibuat oleh jadwal.",
         "run.queued" => "Diminta berjalan.",
         "run.started" => "Mulai dikerjakan.",
@@ -960,6 +983,14 @@ pub fn change_reason(reason: &str) -> &'static str {
         "run.failed" => "Pengerjaannya gagal.",
         "run.cancelled" => "Pengerjaannya dibatalkan.",
         "run.interrupted" => "COSMUS tertutup saat tugas ini berjalan.",
+        "work.handed" => "Selesai dikerjakan, lalu diserahkan ke QA.",
+        "check.started" => "QA mulai memeriksa hasilnya.",
+        "check.passed" => "QA menyatakan hasilnya layak. Siap ditinjau.",
+        "check.noted" => "QA memberi catatan. Hasilnya siap ditinjau.",
+        "check.returned" => "QA meminta perbaikan.",
+        "check.skipped" => "Hasilnya tidak diperiksa QA. Siap ditinjau.",
+        "check.failed" => "Pemeriksaan QA gagal. Hasilnya siap ditinjau.",
+        "check.kept" => "Perbaikannya gagal. Hasil sebelumnya siap ditinjau.",
         "review.approved" => "Hasilnya disetujui.",
         "review.revision_requested" => "Peninjau meminta revisi.",
         "agent.left" => "Agennya dikeluarkan dari kantor.",
@@ -1003,7 +1034,7 @@ pub fn duty(name: &str) -> &str {
         "transfer" => "Pemindahan model",
         "model_check" => "Uji model",
         "automation" => "Otomasi aplikasi",
-        "inbox" => "Inbox",
+        "inbox" => "Kotak masuk",
         "telegram_in" => "Pesan masuk Telegram",
         "telegram_out" => "Laporan Telegram",
         "model_release" => "Pelepasan memori model",
@@ -1025,6 +1056,7 @@ pub fn event_name(name: &str) -> &str {
         "order.failed" => "Perintah dari Telegram belum bisa disiapkan",
         "run.unsaved" => "Jawaban belum bisa disimpan",
         "step.unsaved" => "Hasil sebuah langkah belum bisa dicatat",
+        "report.unsaved" => "Laporan belum bisa disimpan",
         "copy.made" => "Membuat salinan harian",
         "copy.failed" => "Salinan harian gagal",
         "anchor.failed" => "Penanda keutuhan data gagal ditulis",
@@ -1624,6 +1656,17 @@ pub fn when(at_ms: i64) -> String {
     )
 }
 
+/// `Baru saja`, `5 menit lalu`, atau `3 jam lalu`. Yang lebih lama dari sehari memakai tanggalnya.
+pub fn ago(at_ms: i64, now_ms: i64) -> String {
+    const MINUTE_MS: i64 = 60_000;
+    match now_ms - at_ms {
+        ..MINUTE_MS => "Baru saja".into(),
+        past if past < HOUR_MS => format!("{} menit lalu", past / MINUTE_MS),
+        past if past < DAY_MS => format!("{} jam lalu", past / HOUR_MS),
+        _ => when(at_ms),
+    }
+}
+
 /// `2026-12-05` menjadi `5 Des 2026`. Yang bentuknya lain dikembalikan apa adanya.
 pub fn day(date: &str) -> String {
     let mut parts = date.splitn(3, '-').map(str::parse::<usize>);
@@ -1795,7 +1838,7 @@ pub const fn report(report: &Report) -> &'static str {
         Report::Decided { .. } => "Hasil keputusan dari chat",
         Report::Refused { .. } => "Perintah yang ditolak",
         Report::Dropped { .. } => "Pemberitahuan pesan lama",
-        Report::Notice { .. } => "Kabar dari Inbox",
+        Report::Notice { .. } => "Kabar dari kotak masuk",
         Report::Team { about } => match about {
             Team::Welcome => "Izin mengelola tim",
             Team::Refused { .. } => "Perintah yang ditolak",
@@ -1808,6 +1851,7 @@ pub const fn report(report: &Report) -> &'static str {
             Team::Cloud(_) => "Pertanyaan kirim ke cloud",
             Team::Consent { .. } => "Pertanyaan persetujuan",
             Team::AtDesk { .. } | Team::Flow { .. } => "Kabar run",
+            Team::Reply { .. } => "Kabar balasan",
             Team::Office { .. } => "Kabar kantor",
         },
     }
@@ -1876,7 +1920,7 @@ pub fn audit_action(action: &str) -> &str {
         "pilot.work_exported" => "Mengekspor data kerja uji coba",
         "pilot.work_erased" => "Menghapus data kerja uji coba",
         "backup.export" => "Membuat cadangan",
-        "backup.decline" => "Menunda cadangan",
+        "backup.decline" => "Memilih tanpa cadangan",
         "workspace.restored" => "Memulihkan dari cadangan",
         "workspace.older_accepted" => "Membuka data yang lebih lama",
         "workspace.key_recovered" => "Memulihkan kunci dari cadangan",
@@ -1914,13 +1958,13 @@ pub fn audit_action(action: &str) -> &str {
         "source.suspend" => "Menghentikan sumber karena izinnya dicabut",
         "source.clear" => "Mengosongkan notifikasi tersimpan",
         "notification.mark" => "Menandai notifikasi",
-        "rule.save" => "Menyimpan aturan Inbox",
-        "rule.enable" => "Menyalakan aturan Inbox",
-        "rule.disable" => "Mematikan aturan Inbox",
-        "rule.remove" => "Menghapus aturan Inbox",
-        "rule.draft" => "Aturan Inbox membuat draf tugas",
-        "rule.propose" => "Aturan Inbox mengusulkan workflow",
-        "rule.relay" => "Aturan Inbox mengabari lewat Telegram",
+        "rule.save" => "Menyimpan aturan kotak masuk",
+        "rule.enable" => "Menyalakan aturan kotak masuk",
+        "rule.disable" => "Mematikan aturan kotak masuk",
+        "rule.remove" => "Menghapus aturan kotak masuk",
+        "rule.draft" => "Aturan kotak masuk membuat draf tugas",
+        "rule.propose" => "Aturan kotak masuk mengusulkan workflow",
+        "rule.relay" => "Aturan kotak masuk mengabari lewat Telegram",
         "proposal.accept" => "Mengajukan usulan workflow",
         "telegram.connect" => "Menghubungkan bot Telegram",
         "telegram.disconnect" => "Memutuskan bot Telegram",
@@ -1934,13 +1978,17 @@ pub fn audit_action(action: &str) -> &str {
         "telegram.allow_approval" => "Mengizinkan chat menjawab run baca-saja",
         "telegram.allow_team" => "Mengizinkan chat mengelola tim",
         "telegram.forbid_team" => "Mencabut izin mengelola tim dari chat",
+        "telegram.order" => "Menyimpan perintah dari Telegram",
         "telegram.task" => "Memberi tugas dari Telegram",
         "telegram.work" => "Memulai tugas dari Telegram",
         "telegram.review" => "Meninjau hasil dari Telegram",
         "telegram.press" => "Menekan tombol kerja di Telegram",
         "telegram.show_result" => "Mengirim isi hasil ke Telegram",
+        "telegram.send_reply" => "Menekan Kirim untuk sebuah balasan",
         "task.delegate" => "Menugaskan agen lain dari sebuah hasil",
         "task.go_on" => "Mengerjakan isi hasil yang disetujui",
+        "task.staff" => "Planner membagi tugas dari Telegram",
+        "task.skip_check" => "Meneruskan hasil tanpa pemeriksaan QA",
         "task.read_first" => "Membaca aplikasi untuk sebuah tugas",
         "telegram.forbid_approval" => "Mencabut izin menjawab dari chat",
         "telegram.approvals" => "Meminta daftar persetujuan dari Telegram",

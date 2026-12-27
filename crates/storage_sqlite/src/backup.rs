@@ -243,6 +243,7 @@ impl Workspace {
              UPDATE notification_rules SET enabled = 0;
              UPDATE telegram_connections SET state = 'disabled';
              DELETE FROM chat_orders;
+             DELETE FROM chat_replies;
              DELETE FROM chat_managers;
              DELETE FROM chat_buttons;
              UPDATE telegram_pairings SET state = 'revoked', grant_read_approval = 0;

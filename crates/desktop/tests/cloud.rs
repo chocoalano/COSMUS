@@ -359,7 +359,7 @@ fn only_owners_and_admins_change_connections(cx: &mut TestAppContext) {
                UPDATE workspace_members SET role = 'operator' WHERE principal_id <> 'lain';";
     storage(&window).connection().execute_batch(sql).unwrap();
     window.click("menu-kantor");
-    window.click("tutup");
+    window.leave();
     window.click("buka-0");
     window.wait(Screen::Workspace);
     window.click("menu-pengaturan");

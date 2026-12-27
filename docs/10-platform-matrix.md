@@ -35,7 +35,7 @@ Hasil pembuktian M0 sampai M9 per 26 Desember 2026. Dokumen ini hanya memuat yan
 | Rencana dari model sampai workflow yang ditinjau | Terbukti (22) | Belum | Belum |
 | Tombol berhenti di menu bar dan pintasan global | Sebagian (14) | Belum ada adapter | Belum ada adapter |
 | Mengenali input buatan program | Tidak tersedia (5) | Belum | Belum |
-| Inbox: kejadian ruang kerja, aturan, draf, dan usulan | Terbukti (15) | Belum | Belum |
+| Kotak masuk: kejadian ruang kerja, aturan, draf, dan usulan | Terbukti (15) | Belum | Belum |
 | Notifikasi dari Kalender dan Pengingat | Sebagian (16) | Belum ada adapter | Belum ada adapter |
 | Notifikasi dari aplikasi lain | Tidak tersedia (17) | Belum ada adapter | Belum ada adapter |
 | Bot Telegram: pairing, perintah, laporan, persetujuan, dan mengelola tim | Sebagian (18) | Belum | Belum |
@@ -62,7 +62,7 @@ Mesin uji: Apple M2, RAM 8 GB, macOS 27.2.1, Rust 1.101.0.
 12. Qwen3 0.6B asli diunduh dari Hugging Face, diuji, dan mengerjakan tugas lewat layanan aplikasi, dengan penjaga di dalam binary `cosmus`. ESAS, vault, dan jamnya tiruan. Tombol di layar diuji terhadap runtime dan Hugging Face tiruan. Rinciannya di bagian Model lokal.
 13. Diuji lewat gerbang, database, layanan, dan layar, dengan desktop tiruan yang mencatat setiap efek. Rinciannya di bagian Otomasi perangkat.
 14. Menu dan pintasannya dipasang sungguhan, dan peristiwanya dikirim oleh tes. Di dalam jendela GPUI, keduanya menghentikan otomasi lewat layanan aplikasi dan label menunya ikut berubah. Bentrok pintasan diuji dengan proses kedua. Menekan `⌃⌥⌘.` di papan ketik dan melihat menunya di menu bar belum dilakukan orang.
-15. Diuji lewat database, layanan, dan layar, dengan agenda tiruan. Rinciannya di bagian Inbox dan notifikasi.
+15. Diuji lewat database, layanan, dan layar, dengan agenda tiruan. Rinciannya di bagian Kotak masuk dan notifikasi.
 16. Pembacaan EventKit diuji pada acara dan pengingat buatan tes yang tidak pernah disimpan ke kalender. Dialog izinnya belum pernah ditampilkan, dan kalender asli belum pernah dibaca. Keduanya menunggu orang menekan **Minta izin** di `COSMUS.app`. Izin perangkat menjadi milik COSMUS hanya bila bundelnya dibuka lewat `open`. Ini diukur dengan program kecil yang memakai `Info.plist` yang sama: lewat `open`, macOS menganggap program itu sendiri penanggung jawabnya, dan dari terminal tidak.
 17. macOS tidak punya API resmi untuk membaca notifikasi milik aplikasi lain, jadi COSMUS tidak mencobanya dan menampilkan **Sumber belum didukung**. Di Windows ada `UserNotificationListener`, yang memerlukan identitas paket dan belum dicoba.
 18. Diuji lewat jaringan, database, layanan, dan layar terhadap Bot API tiruan di komputer yang sama. Belum pernah ada permintaan ke `api.telegram.org`. Format permintaan dan jawabannya mengikuti dokumentasi Bot API yang dibaca pada 26 Desember 2026. Rinciannya di bagian Telegram.
@@ -97,17 +97,23 @@ Build rilis belum diukur.
 | Agen menembus furnitur, berbagi tempat, atau berbagi pintu | Tidak terjadi |
 | ESAS tidak bisa dihubungi | Agen tetap bergerak, daftar dan pilihan agen tetap berfungsi |
 | Jeda, jendela tersembunyi, dan halaman lain terbuka | Kantor berhenti, dan waktunya tidak dikejar |
+| Satu permintaan menunggu | Kartunya paling atas di kolom kanan, dan **Tinjau hasil** atau **Tinjau tindakan** membuka rinciannya. Klik itu tidak menyetujui apa pun |
+| Jendela 1024×768, 1280×800, dan 1440×900 | Judul **Aktivitas terbaru** terlihat tanpa menggulir, juga saat denahnya lebih tinggi daripada jendela |
+| Jendela 720×560 | Satu kolom, antrean di atas denah, dan kontrol **Denah / Daftar** terlihat tanpa menggulir |
+| Menu ruang kerja dari keyboard | Fokus masuk ke **Tutup ruang kerja**, dan Escape mengembalikannya ke tombolnya |
+| **Hentikan otomasi** diklik dua kali dengan cepat | Otomasi berhenti, dan klik kedua tidak meminta menjalankannya lagi |
 
-Beban di jendela asli 1280×800, sepuluh agen, build pengembangan tanpa optimasi:
+Beban di jendela asli 1280×800, sepuluh agen, build pengembangan tanpa optimasi. Tata letak lama dan baru diukur masing-masing dua kali pada 27 Desember 2026, di Mac M2 dengan RAM 8 GB yang juga menjalankan program lain. Angka terendah dan tertingginya:
 
-| Keadaan | Gambar per detik | Jarak antar gambar p95 | CPU satu inti |
+| Keadaan | Gambar per detik, lama dan baru | Jarak antar gambar p95 | CPU satu inti, lama dan baru |
 | --- | --- | --- | --- |
-| Denah, agen berjalan | 28 sampai 30 | 33 ms | sekitar 23% |
-| Daftar | 1 | hanya saat berubah | sekitar 2% |
-| Denah, gerakan dikurangi | 1 | hanya saat berubah | sekitar 2% |
-| Jendela diperkecil | 0 | — | di bawah 1% |
+| Denah terang, agen berjalan | 22 sampai 28, dan 28 sampai 30 | 33 ms | 18,5 sampai 21,4%, dan 23,6 sampai 27,6% |
+| Denah gelap, agen berjalan | 23 sampai 30, dan 28 sampai 30 | 33 ms | 19,2 sampai 27,6%, dan 32,5 sampai 32,8% |
+| Daftar | 1 dan 1 | hanya saat berubah | 2,2% dan 2,0% |
+| Denah, gerakan dikurangi | 1 dan 1 | hanya saat berubah | 1,8% dan 1,7% |
+| Jendela diperkecil | 0 dan 0 | — | 1,1%, dan 0,9 sampai 1,2% |
 
-Memori prosesnya 73 sampai 79 MB. Build rilis belum diukur.
+Daftar dan gerakan dikurangi memakai angka saat jendelanya tidak disentuh. Pada pengukuran lain di kedua versi, jendelanya tetap digambar 7 sampai 32 kali per detik, kemungkinan karena penunjuk tetikus bergerak di atasnya. Per gambar, tata letak baru memakai CPU sekitar 10% lebih banyak di tema terang dan 30% di tema gelap. Memori prosesnya 41 sampai 91 MB, dengan rentang yang serupa di kedua versi. Build rilis belum diukur.
 
 ### Pekerjaan, pengetahuan, dan cadangan
 
@@ -274,17 +280,21 @@ Membaca sambil menggulir dan membuka percakapan menurut namanya diuji pada jende
 
 Satu perintah `/task` diuji utuh di mesin CI dengan pengenal tulisan, izin, dan klik yang sebenarnya (`app_core/tests/rantai_macos.rs`). Aplikasinya program obrolan tiruan dengan 14 percakapan yang cuplikannya menyebut kata seperti "bayar" dan "transfer", modelnya jawaban yang ditulis tes, dan Telegram-nya tiruan. Pada 27 Desember 2026 ketujuh percakapan yang terlihat dibuka, dibaca, dan laporannya sampai, baik saat aplikasinya menyebut barisnya sebagai tombol maupun tidak. Dengan pengenal cepat pada layar 1x, satu dari tujuh percakapan tidak terbaca karena judulnya salah huruf, dan laporannya menyebut itu.
 
-Yang belum terbukti: laporan dari WhatsApp yang sungguhan sampai ke Telegram, dan percakapan yang tidak terlihat di daftarnya. Hanya yang terlihat yang dibaca, paling banyak 20.
+Laporan dari WhatsApp yang sungguhan sampai ke Telegram pada 27 Desember 2026 pukul 15.37 WIB, di Mac pemiliknya, dan pemiliknya sendiri yang memastikannya.
+
+Balasan diuji di mesin CI pada program obrolan tiruan yang kolom tulisnya sungguhan (`platform_bridge/tests/percakapan_macos.rs`): yang terkirim persis yang disetujui, kolom yang namanya disebut aplikasinya dipakai, draf yang sedang ditulis orangnya tidak disentuh, dan nama yang tidak ada di daftar tidak mengirim apa pun. Pada 27 Desember 2026 keempatnya lulus di macOS 26.
+
+Yang belum terbukti: balasan yang terkirim lewat WhatsApp sungguhan, dan percakapan yang tidak terlihat di daftarnya. Hanya yang terlihat yang dibaca, paling banyak 20.
 
 Yang sengaja belum ada: mengetik dan menekan di browser, menyeret, pintasan papan ketik, ikon tanpa tulisan, dan rencana yang dijalankan tanpa ditinjau.
 
 Untuk membuktikan tesnya bisa gagal, 78 perubahan M9 yang masing-masing mematikan satu kontrol disiapkan, termasuk untuk layanan kompatibel. Tujuh puluh di antaranya sudah dijalankan. Delapan lolos pada percobaan pertama. Tujuh di antaranya celah pada tes yang dijalankan saat itu. Tesnya dilengkapi, lalu ketujuhnya diulang dan tertangkap. Yang tersisa hanya melewati jeda lima detik ketika izin OS belum ada, dan mematikannya tidak meloloskan apa pun. Delapan perubahan lain hanya bisa dinilai pada jendela sungguhan, dan belum terjawab karena pengenal tulisan macOS di mesin uji berhenti bekerja: jendela yang tidak dipilih, kolom rahasia saat dilihat dan saat diketik, pencabutan tepat sebelum klik, tulisan kembar, bukti selesai, jendela yang tertutup, dan proses tujuan.
 
-### Inbox dan notifikasi
+### Kotak masuk dan notifikasi
 
 | Yang diuji | Hasil |
 | --- | --- |
-| Tugas siap ditinjau, tugas gagal, dan run yang menunggu, berhenti, atau perlu verifikasi | Masuk Inbox satu kali, juga setelah aplikasi dimulai ulang |
+| Tugas siap ditinjau, tugas gagal, dan run yang menunggu, berhenti, atau perlu verifikasi | Masuk Kotak masuk satu kali, juga setelah aplikasi dimulai ulang |
 | Yang terjadi sebelum sumber dinyalakan, atau sebelum terakhir dikosongkan | Tidak masuk |
 | Acara yang sama dibaca berulang, atau judulnya diganti | Satu notifikasi |
 | Kode OTP, kata sandi, tautan masuk, dan aplikasi autentikasi | Dibuang dan hanya dihitung. Tidak ditemukan di database, audit, atau jurnal. |
@@ -318,7 +328,7 @@ Untuk membuktikan tesnya bisa gagal, 80 perubahan yang masing-masing mematikan s
 | Kode salah lima kali, lewat tiga menit, atau dikirim dari grup, bot lain, dan pesan terusan | Tidak menghasilkan pairing |
 | Perintah dari orang lain dan grup | Tidak dijawab dan tidak dicatat |
 | `/run` | Satu run yang menunggu persetujuan. Tidak ada efek, dan update yang berulang tidak mengajukan dua kali. |
-| Teks bebas, perintah dengan tambahan, dan teks yang berpura-pura menjadi instruksi | Dijawab bahwa perintahnya tidak dikenal |
+| Teks bebas, perintah dengan tambahan, dan teks yang berpura-pura menjadi instruksi, di chat yang tidak mengelola tim | Dijawab bahwa perintahnya tidak dikenal |
 | Semua perintah dan laporan | 0 panggilan model, 0 receipt, 0 XP |
 | Tombol **Setujui** dan **Tolak** | Hanya untuk run `read_only`, dan hanya setelah pemiliknya mengizinkan dengan bukti kehadiran. Dipakai kedua kali, lewat waktu, dari sesi lain, atau setelah izin dicabut: ditolak. |
 | Run yang menulis atau mengirim, di chat yang tidak mengelola tim | Tidak pernah mendapat tombol, juga bila ditulis langsung ke database |
@@ -354,6 +364,10 @@ Chat yang diizinkan mengelola tim diuji terpisah, di `storage_sqlite/tests/tim.r
 | **Setujui dan kerjakan**, di aplikasi dan di chat | Hasilnya disetujui dan satu tugas lanjutan dikerjakan agen yang sama. Isi aplikasi lain tetap tertahan. **Setujui** saja tidak memulai apa pun |
 | Hasil yang ditulis tanpa isi aplikasinya | Ditandai **Bahan belum ada**. Sesudah aplikasinya dibaca, tugas yang sama dikerjakan lagi, dan tidak lahir tugas kedua |
 | Tugas yang dihapus, disetujui, dipindah, atau dikerjakan selagi aplikasinya dibaca | Bacaannya menjadi laporan tersendiri, dan tugas itu tidak berubah |
+| Kalimat biasa tanpa perintah | Menjadi jawaban untuk tugas yang menunggunya, atau tugas baru bila diawali nama agen. Bila tidak ada yang menunggu, itu yang dikatakan |
+| Alur tim | Planner membagi, agennya mengerjakan, lalu QA memeriksa sebelum hasilnya sampai ke orangnya. Paling banyak satu perbaikan otomatis untuk tiap putaran |
+| Membalas satu percakapan | Percakapannya dibaca, balasannya ditulis dan diperiksa QA, lalu ditampilkan utuh dengan **Kirim** dan **Jangan kirim**. Satu tekanan mengirim persis isi itu, juga selagi COSMUS terkunci. Komputer yang terkunci dan otomasi yang dihentikan orangnya menahannya |
+| Balasan yang belum pasti terkirim | Tidak pernah dikirim ulang sendiri, dan tombolnya tidak ditawarkan lagi. Orangnya yang memastikan |
 
 Dua puluh dua kontrolnya dimatikan satu per satu pada 27 Desember 2026. Lima lolos pada percobaan pertama. Empat adalah celah tes: jejak lewat penugasan, bahan yang sudah dihapus, menugaskan tanpa persetujuan, dan laporan dari run yang tidak selesai. Tesnya dilengkapi, lalu keempatnya tertangkap. Yang kelima, isi cloud yang berubah, dijaga lapis kedua di penyimpanan, dan tertangkap ketika kedua lapisnya dimatikan.
 
@@ -361,9 +375,11 @@ Delapan belas kontrol untuk **Setujui dan kerjakan** dan **Bahan belum ada** jug
 
 Tiga belas kontrol lagi dimatikan satu per satu pada hari yang sama: asal aplikasi yang diwariskan, mulai tanpa bahan, **BELUM BISA:**, kabar kantor, sebab aplikasi tidak terbaca, pilihan izin awal, dan kartu persiapan. Dua belas tertangkap. Yang lolos, kabar yang dibaca dua kali dari jurnal, dijaga kunci anti-ganda di antrean Telegram, dan tertangkap ketika kedua lapisnya dimatikan.
 
+Untuk balasan dan alur tim, tiga belas kontrol dimatikan satu per satu di mesin CI pada hari yang sama. Dua belas tertangkap. Yang lolos, balasan yang belum pasti terkirim lalu ditawarkan lagi, adalah celah tes. Tesnya dilengkapi, lalu kontrol itu tertangkap.
+
 Layar yang berubah dilihat pada gambar yang dirender dari aplikasinya, di 1280 dan 720 piksel: Kantor dengan kartu persiapan, tugas yang kurang izin, tugas yang butuh bantuan, izin aplikasi, dan Telegram, yang terakhir juga dengan tema gelap.
 
-Mengenali daftar percakapan diuji pada letak tulisan buatan tes. WhatsApp yang asli belum pernah dibaca, karena izin Perekaman Layar dan Aksesibilitasnya diberikan orang.
+Mengenali daftar percakapan diuji pada letak tulisan buatan tes, karena izin Perekaman Layar dan Aksesibilitas untuk WhatsApp yang asli hanya bisa diberikan orang.
 
 Yang sengaja belum ada: webhook, lebih dari satu chat per ruang kerja, grup Telegram, dan isian workflow lewat chat.
 
@@ -420,7 +436,7 @@ cargo run -p cosmus-desktop --example gambar -- /tmp/layar otomasi  # gambar lay
 cargo run -p cosmus-desktop --example gambar -- /tmp/layar lewat-layar # gambar layar untuk bekerja lewat layar saja
 cargo test -p cosmus-platform-bridge --test layar_macos             # membaca, mengetik, dan menekan di jendela tes yang asli
 cargo run -p cosmus-desktop --example gambar -- /tmp/layar bahan    # gambar hasil tanpa bahan dan tugas lanjutannya
-cargo run -p cosmus-desktop --example gambar -- /tmp/layar inbox    # gambar layar Inbox saja
+cargo run -p cosmus-desktop --example gambar -- /tmp/layar inbox    # gambar layar Kotak masuk saja
 cargo run -p cosmus-desktop --example gambar -- /tmp/layar telegram # gambar layar Telegram saja
 cargo run -p cosmus-platform-bridge --example sesi                  # kunci layar selama program berjalan
 cargo run --release -p cosmus-desktop --features baseline           # waktu frame pertama

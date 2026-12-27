@@ -96,6 +96,7 @@ fn tasks_of(workspace: &Workspace, project: &str) -> Result<Vec<Value>, StoreErr
                 json!({
                     "status": run.status.as_str(),
                     "dibuat": super::moment(run.queued_at_ms),
+                    "pemeriksaan_qa": run.is_check,
                     "hasil": run.result,
                     "hasil_terpotong": run.partial,
                     "catatan_peninjau": run.review.as_ref().map(|review| &review.note),

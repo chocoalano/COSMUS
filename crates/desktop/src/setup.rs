@@ -66,7 +66,7 @@ impl Step {
             Self::Apps => "Pilih aplikasi",
             Self::Controls | Self::Screen => "Minta izin",
             Self::Telegram => "Atur Telegram",
-            Self::Run => "Izinkan berjalan",
+            Self::Run => "Aktifkan otomasi",
         }
     }
 
@@ -134,9 +134,12 @@ impl Shell {
         opened: &OpenedWorkspace,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let waited = unmet.target_id.as_deref().filter(|_| unmet.needed == Needed::App);
-        let offer =
-            waited.and_then(|id| self.target(id)).and_then(|app| Some((app, NewGrant::to_read(app)?)));
+        let waited = unmet.target_id.as_deref().and_then(|id| self.target(id));
+        let offer = waited.and_then(|app| match unmet.needed {
+            Needed::App => Some((app, NewGrant::to_read(app)?, flows::direct_terms(app))),
+            Needed::Sending => Some((app, NewGrant::to_reply(app)?, flows::REPLY_TERMS.to_owned())),
+            Needed::Controls | Needed::Screen => None,
+        });
         let app = unmet.app.as_deref().unwrap_or("aplikasi yang Anda sebut");
         let agent = opened.office.agents.iter().find(|agent| Some(&agent.id) == unmet.agent_id.as_ref());
         let agent = agent.map_or("Agen Anda", |agent| agent.name.as_str());
@@ -156,9 +159,14 @@ impl Shell {
                 "Nyalakan COSMUS di jendela pengaturan yang muncul. Buka ulang COSMUS bila sistemnya memintanya.",
                 Step::Screen.action(),
             ),
+            Needed::Sending => (
+                format!("Izinkan balasan dari {agent} dikirim lewat {app}"),
+                "Balasannya sudah menunggu di Telegram Anda. Buka izin aplikasinya, lalu nyalakan Mengirim balasan.",
+                "Buka izinnya",
+            ),
         };
         let row = div().id(("izin", index)).role(Role::ListItem).aria_label(name.clone()).py_2().flex();
-        if let Some((target, grant)) = offer {
+        if let Some((target, grant, terms)) = offer {
             return row
                 .flex_col()
                 .gap_2()
@@ -167,7 +175,7 @@ impl Shell {
                     "izin-identitas",
                     format!("{} · {}", target.app.id, text::signer(&target.app.signer)),
                 ))
-                .child(muted("izin-akibat", flows::direct_terms(target)))
+                .child(muted("izin-akibat", terms))
                 .child(self.offer_buttons(index, grant, cx));
         }
         let wanted = unmet.clone();
@@ -177,7 +185,7 @@ impl Shell {
             Look::Primary,
             self.busy.is_none() && self.may(Ability::Automate),
             cx.listener(move |shell, _, window, cx| match wanted.needed {
-                Needed::App => shell.allow_waiting(wanted.clone(), window, cx),
+                Needed::App | Needed::Sending => shell.allow_waiting(wanted.clone(), window, cx),
                 Needed::Controls => shell.request_permission(window, cx),
                 Needed::Screen => shell.request_screen_permission(window, cx),
             }),
@@ -202,7 +210,7 @@ impl Shell {
         let id = grant.target().to_owned();
         let allow = button(
             format!("izinkan-langsung-{index}"),
-            self.busy.unwrap_or("Izinkan dan kerjakan"),
+            self.busy.unwrap_or(grant.label()),
             Look::Primary,
             is_ready,
             cx.listener(move |shell, _, window, cx| shell.permit(grant.clone(), window, cx)),

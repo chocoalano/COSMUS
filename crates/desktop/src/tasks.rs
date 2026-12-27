@@ -2,9 +2,9 @@
 
 use cosmus_app_core::{
     Agent, AppError, AppSight, Board, EgressRefusal, Lack, OpenedWorkspace, Part, Run, SIMULATION,
-    StoreError, Task, UsedSource, app_to_read, local_zone, proposed_orders,
+    StoreError, Task, UsedSource, Verdict, app_to_read, local_zone, proposed_orders,
     rules::{Ability, Decision, ExecutionKind, Priority, Route, RunStatus, TaskStatus, Template},
-    shown, spelled, stuck, talk_app, today, wants_reading,
+    shown, spelled, stuck, talk_app, today, verdict, wants_reading,
 };
 use gpui::{AnyElement, Context, Div, Role, Stateful, div, prelude::*, px};
 
@@ -381,7 +381,10 @@ impl Shell {
         let runs = opened.board.detail.as_ref().map(|detail| detail.runs.as_slice()).unwrap_or_default();
         let shown_run = match &desk.shown_run {
             Some(id) => runs.iter().position(|run| run.id == *id),
-            None => runs.iter().position(|run| run.result.is_some() || run.partial.is_some()),
+            None => {
+                let has_words = |run: &Run| !run.is_check && (run.result.is_some() || run.partial.is_some());
+                runs.iter().position(has_words)
+            }
         };
         div()
             .flex()
@@ -420,7 +423,9 @@ impl Shell {
             _ if is_startable && !open.is_empty() => {
                 Some(Notice::new(Tone::Attention, format!("Menunggu disetujui: {}", open.join(", "))))
             }
-            _ if is_startable && task.template.kind() == ExecutionKind::Model => self.model_hint(board, task),
+            _ if is_startable && task.template.kind() == ExecutionKind::Model => {
+                self.model_hint(board, task).or_else(|| stage_of(board))
+            }
             _ => None,
         };
         let has_choice = is_startable
@@ -586,7 +591,7 @@ impl Shell {
                 format!("Bahan belum ada. {app} belum bisa dibaca karena otomasi sedang berhenti."),
                 button(
                     "izinkan-dulu-berjalan",
-                    "Izinkan berjalan",
+                    "Aktifkan otomasi",
                     Look::Primary,
                     is_ready && self.may(Ability::ReleaseStop),
                     cx.listener(|shell, _, window, cx| shell.release_automation(window, cx)),
@@ -858,7 +863,8 @@ impl Shell {
         let orders = run.result.as_ref().filter(|_| lack.is_none());
         let orders = orders.map(|text| proposed_orders(text, agents)).unwrap_or_default();
         let delegated = run.id.clone();
-        let is_reviewing = is_reviewable(task, index) && run.result.is_some();
+        let is_reviewing = is_reviewable(task, runs, index);
+        let checked = check_of(runs, index);
         let detail = self.board().and_then(|board| board.detail.as_ref());
         let is_stuck = run.result.as_deref().is_some_and(|text| stuck(text).is_some());
         let is_plain = !is_stuck
@@ -893,7 +899,17 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(heading("hasil-judul", format!("Hasil pengerjaan {number}")).flex_1())
+                    .child(
+                        heading(
+                            "hasil-judul",
+                            if run.is_check {
+                                "Catatan QA".to_owned()
+                            } else {
+                                format!("Hasil pengerjaan {number}")
+                            },
+                        )
+                        .flex_1(),
+                    )
                     .when(run.result.is_some() || run.partial.is_some(), |row| {
                         row.child(button(
                             "salin-hasil",
@@ -916,6 +932,7 @@ impl Shell {
                             perlu disetujui.";
                 result.child(notice("belum-bisa", &Notice::new(Tone::Attention, text)))
             })
+            .children(checked.as_ref().map(|checked| notice("diperiksa-qa", checked)))
             .child(match run.result.as_ref().or(run.partial.as_ref()) {
                 Some(result) => passage("hasil", shown(result))
                     .p_4()
@@ -1087,6 +1104,7 @@ impl Shell {
     fn runs(&self, runs: &[Run], cx: &mut Context<Self>) -> Div {
         let rows = runs.iter().enumerate().map(|(index, run)| {
             let number = runs.len() - index;
+            let kind = if run.is_check { "Pemeriksaan QA" } else { "Pengerjaan" };
             let id = run.id.clone();
             let when = text::when(run.finished_at_ms.unwrap_or(run.queued_at_ms));
             let reviewed = run.review.as_ref().map(|review| {
@@ -1100,7 +1118,7 @@ impl Shell {
             div()
                 .id(("pengerjaan", index))
                 .role(Role::Group)
-                .aria_label(format!("Pengerjaan {number}"))
+                .aria_label(format!("{kind} {number}"))
                 .flex()
                 .items_center()
                 .gap_3()
@@ -1117,7 +1135,7 @@ impl Shell {
                                 .flex_wrap()
                                 .items_center()
                                 .gap_3()
-                                .child(line("nomor", format!("Pengerjaan {number}")))
+                                .child(line("nomor", format!("{kind} {number}")))
                                 .child(chip("status", &text::run_status(run.status)))
                                 .child(muted("waktu", when))
                                 .child(muted("pemakaian", usage_of(run))),
@@ -1129,7 +1147,11 @@ impl Shell {
                     row.child(
                         button(
                             format!("hasil-{number}"),
-                            if run.result.is_some() { "Lihat hasil" } else { "Lihat yang diterima" },
+                            match (run.is_check, run.result.is_some()) {
+                                (true, _) => "Lihat catatan",
+                                (false, true) => "Lihat hasil",
+                                (false, false) => "Lihat yang diterima",
+                            },
                             Look::Plain,
                             true,
                             cx.listener(move |shell, _, _, cx| shell.show_run(id.clone(), cx)),
@@ -1188,6 +1210,32 @@ impl Shell {
 
 /// Yang semua katanya ada di judul atau instruksi. Yang belum selesai diurutkan menurut prioritas lalu tenggat, dan
 /// sisanya tetap menurut kapan dibuat.
+/// Hasilnya sudah ada, tetapi belum sampai ke tinjauan.
+fn stage_of(board: &Board) -> Option<Notice> {
+    let text = match board.detail.as_ref()?.history.first()?.reason.as_str() {
+        "work.handed" => "Hasilnya sudah ada dan menunggu diperiksa QA.",
+        "check.returned" => "QA meminta perbaikan, jadi tugas ini dikerjakan sekali lagi.",
+        _ => return None,
+    };
+    Some(Notice::new(Tone::Info, text))
+}
+
+/// Kata QA tentang hasil pengerjaan ini. Yang diperiksa selalu hasil terakhir sebelum pemeriksaannya.
+fn check_of(runs: &[Run], index: usize) -> Option<Notice> {
+    let is_work = |run: &&Run| !run.is_check && run.result.is_some();
+    if !is_work(&runs.get(index)?) {
+        return None;
+    }
+    let after = runs[..index].iter().rev().take_while(|run| !is_work(run));
+    let words = after.filter(|run| run.is_check).find_map(|run| run.result.as_deref())?;
+    Some(match verdict(words) {
+        Verdict::Good => Notice::new(Tone::Good, "Sudah diperiksa QA: layak."),
+        Verdict::Fix(notes) | Verdict::Unclear(notes) => {
+            Notice::new(Tone::Attention, format!("Catatan QA: {}", shown(notes)))
+        }
+    })
+}
+
 fn found<'a>(tasks: &'a [Task], query: &str) -> Vec<&'a Task> {
     let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
     let is_meant = |task: &&Task| {

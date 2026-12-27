@@ -6,14 +6,15 @@ use cosmus_app_core::{
     BackupState, Board, Confirmation, OpenedWorkspace, Outcome, is_strong, rules::Ability,
 };
 use cosmus_presence::{Act, Purpose, Reason};
-use gpui::{Context, Div, Focusable, Role, Window, div, prelude::*, px};
+use gpui::{Context, Div, Focusable, FontWeight, Role, Window, div, prelude::*, px};
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::{
     feed::Feed,
     shell::{Goal, Page, Shell},
     text::{self, Notice, Tone},
-    widgets::{Look, button, chip, line, muted, notice, panel, section},
+    theme,
+    widgets::{Icon, Look, button, chip, icon, line, muted, notice, panel, section},
 };
 
 const MADE: &str =
@@ -106,7 +107,7 @@ impl Shell {
         if board.backup != BackupState::None || !self.may(Ability::Backup) {
             return None;
         }
-        let offer = panel().px_4().py_3().flex().flex_wrap().items_center().gap_3();
+        let palette = theme::now();
         let make = button(
             "ke-cadangan",
             "Buat cadangan",
@@ -118,6 +119,7 @@ impl Shell {
                 shell.scroll.follow_focus();
             }),
         );
+        // Pilihannya disimpan dan tawarannya tidak kembali, jadi tombolnya tidak menjanjikan pengingat.
         let decline = button(
             "tanpa-cadangan",
             "Tanpa cadangan",
@@ -125,15 +127,36 @@ impl Shell {
             self.busy.is_none(),
             cx.listener(|shell, _, window, cx| shell.decline_backup(window, cx)),
         );
-        let text = line(
-            "tawaran",
-            "Ruang kerja ini belum punya cadangan. Bila perangkat ini rusak atau hilang, isinya ikut hilang.",
-        );
+        let why = muted("tawaran-sebab", "Bila perangkat ini rusak, isinya ikut hilang.");
+        let words = div()
+            .flex_1()
+            .min_w(px(180.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x_3()
+            .child(line("tawaran", "Cadangan belum dibuat").font_weight(FontWeight::MEDIUM))
+            .child(why.text_size(px(13.)).line_height(px(18.)));
         // Kedua tombol turun bersama di jendela sempit.
         Some(
-            offer
-                .child(div().flex_1().min_w(px(280.)).child(text))
-                .child(div().flex().flex_wrap().gap_3().child(make).child(decline)),
+            panel()
+                .py(px(8.))
+                .pl_4()
+                .pr(px(8.))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .child(icon(Icon::Archive, 20., palette.focus))
+                .child(words)
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(decline.h(px(36.)))
+                        .child(make.h(px(36.)).text_color(palette.focus)),
+                ),
         )
     }
 

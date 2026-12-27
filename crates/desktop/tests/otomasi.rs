@@ -174,6 +174,25 @@ fn the_stop_is_always_in_reach_and_only_a_present_person_releases_it(cx: &mut Te
     assert!(window.back.app.automation_stop().is_engaged);
 }
 
+/// Sesudah berhenti, tombol penggantinya berada di tempat yang sama. Klik kedua yang tergesa tidak boleh memintanya
+/// berjalan lagi.
+#[gpui::test]
+fn a_hurried_second_click_never_asks_to_run_again(cx: &mut TestAppContext) {
+    let mut window = workflows(cx);
+    window.click("lepas-otomasi");
+    window.wait_for("Otomasi siap");
+    let before = asked(&window).len();
+    window.double_click("hentikan-otomasi");
+    window.wait_for("Otomasi berhenti");
+    window.settle();
+    assert!(window.back.app.automation_stop().is_engaged);
+    assert_eq!(asked(&window).len(), before, "tidak ada permintaan izin berjalan");
+    // Satu klik yang sengaja tetap memintanya.
+    window.click("izinkan-berjalan");
+    window.wait_for("Otomasi siap");
+    assert_eq!(asked(&window).last(), Some(&Purpose::ReleaseStop.into()));
+}
+
 /// Kunci menghentikan sementara. Orang yang menghentikan tidak disamakan dengan itu.
 #[gpui::test]
 fn a_lock_is_not_called_a_stop_by_the_person(cx: &mut TestAppContext) {
@@ -431,7 +450,7 @@ fn a_version_from_elsewhere_is_labelled_until_someone_activates_it(cx: &mut Test
                'model_suggestion', definition_json, definition_digest, created_at_ms FROM workflow_versions;";
     storage(&window).connection().execute_batch(sql).unwrap();
     window.click("menu-kantor");
-    window.click("tutup");
+    window.leave();
     window.click("buka-0");
     window.wait(Screen::Workspace);
     window.click("menu-tugas");
@@ -620,7 +639,14 @@ fn closing_the_sheet_answers_nothing_and_refusing_ends_the_run(cx: &mut TestAppC
     window.wait_for("Risiko");
     window.click("menu-kantor");
     window.settle();
-    // Dari halaman mana pun, header membawa ke yang menunggu.
+    // Di Kantor kartunya sendiri yang membukanya, dan dari halaman lain lewat header.
+    assert!(!window.has("persetujuan"), "satu permintaan, satu tombol");
+    window.wait_for("Tinjau tindakan: Isi laporan");
+    window.wait_for("Editor kerja");
+    window.click("antrean-otomasi-0");
+    window.wait_for("Risiko");
+    window.click("menu-tugas");
+    window.settle();
     window.click("persetujuan");
     window.wait_for("Risiko");
     window.click("kunci");
@@ -688,7 +714,7 @@ fn text_that_was_removed_is_said_to_be_removed(cx: &mut TestAppContext) {
     let later = window.back.app.now_ms() + cosmus_domain::automation::SEEN_TEXT_MS + 1;
     storage(&window).purge_seen_text(later).unwrap();
     window.click("menu-kantor");
-    window.click("tutup");
+    window.leave();
     window.click("buka-0");
     window.wait(Screen::Workspace);
     window.click("menu-tugas");
@@ -837,7 +863,7 @@ fn each_role_sees_only_the_controls_it_may_use(cx: &mut TestAppContext) {
                UPDATE workspace_members SET role = 'operator' WHERE principal_id <> 'lain';";
     storage(&window).connection().execute_batch(sql).unwrap();
     window.click("menu-kantor");
-    window.click("tutup");
+    window.leave();
     window.click("buka-0");
     window.wait(Screen::Workspace);
     window.click("menu-tugas");

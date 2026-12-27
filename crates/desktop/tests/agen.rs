@@ -71,7 +71,7 @@ fn an_agent_is_added_with_a_new_role_and_a_chosen_character(cx: &mut TestAppCont
     window.click("menu-kantor");
     window.wait_for("11 agen");
     window.wait_for("Wulan, Penulis konten");
-    window.wait_for("Menambah agen");
+    window.wait_for("menambah agen");
 }
 
 #[gpui::test]
@@ -173,27 +173,118 @@ fn history_is_filtered_paged_and_opens_its_task(cx: &mut TestAppContext) {
     window.wait(Screen::Tasks);
 }
 
-/// Dua pertiga untuk agen dan sepertiga untuk antrean dan monitoring. Tanpa panel itu, kantornya memenuhi halaman.
+/// Dua kolom yang bertumpuk sendiri-sendiri. Aktivitas tidak menunggu denahnya selesai.
 #[gpui::test]
 fn the_office_grid_follows_the_window(cx: &mut TestAppContext) {
     let mut window = office(cx);
-    window.cx.simulate_resize(size(px(1440.), px(900.)));
-    let (main, side) = (place(&mut window, "kantor"), place(&mut window, "monitoring"));
-    let share = main.size.width / (main.size.width + side.size.width);
-    assert!((0.64..0.69).contains(&share), "{share}");
-    assert!(side.left() > main.right());
-    assert!(place(&mut window, "aktivitas").top() > main.bottom());
-    window.click("monitoring-tampil");
+    window.click("persiapan-nanti");
+    for (width, height) in [(1024., 768.), (1280., 800.), (1440., 900.), (1920., 1080.)] {
+        window.cx.simulate_resize(size(px(width), px(height)));
+        let [main, queue, watch, recent] =
+            ["kantor", "antrean", "monitoring", "aktivitas"].map(|id| place(&mut window, id));
+        let share = main.size.width / (main.size.width + watch.size.width);
+        assert!((0.62..0.69).contains(&share), "{width}: {share}");
+        assert!(queue.left() > main.right() && queue.top() == main.top(), "{width}: {queue:?} {main:?}");
+        assert!(watch.top() > queue.bottom() && recent.top() > watch.bottom(), "{width}");
+        assert_eq!([watch.left(), recent.left()], [queue.left(); 2]);
+        // Judulnya terlihat tanpa menggulir, dan mulai jendela standar juga baris pertamanya. Huruf uji lebih lebar
+        // daripada huruf sistem, jadi di sini lebih banyak baris yang terlipat.
+        let seen = px(if width < 1280. { 42. } else { 96. });
+        assert!(recent.top() + seen < px(height), "{width}×{height}: aktivitas mulai di {:?}", recent.top());
+    }
+
+    window.cx.simulate_resize(size(px(1280.), px(800.)));
+    let before = place(&mut window, "aktivitas");
+    window.click("tampil-daftar");
     window.settle();
-    assert!(!window.has("monitoring") && !window.has("antrean"));
-    let alone = place(&mut window, "kantor");
-    assert!(alone.size.width > main.size.width + side.size.width);
-    window.click("monitoring-tampil");
-    window.settle();
+    assert_eq!(place(&mut window, "aktivitas").origin, before.origin, "tinggi denah tidak ikut menentukan");
 
     window.cx.simulate_resize(size(px(720.), px(560.)));
     let order = ["kantor", "antrean", "monitoring", "aktivitas"].map(|id| place(&mut window, id));
     assert!(order.windows(2).all(|pair| pair[0].bottom() <= pair[1].top()), "{order:?}");
+}
+
+/// Melipat Monitoring hanya melipat Monitoring, dan aktivitas langsung mengisi tempatnya.
+#[gpui::test]
+fn folding_the_monitor_lets_the_activity_move_up(cx: &mut TestAppContext) {
+    let mut window = office(cx);
+    window.back.pass(1_000);
+    window.wait_for("RAM perangkat: ");
+    let (watch, recent) = (place(&mut window, "monitoring"), place(&mut window, "aktivitas"));
+    window.click("monitoring-tampil");
+    window.settle();
+    window.assert_hidden("RAM perangkat: ");
+    assert!(window.has("antrean"), "antreannya tidak ikut terlipat");
+    let (folded, moved) = (place(&mut window, "monitoring"), place(&mut window, "aktivitas"));
+    assert_eq!(folded.top(), watch.top());
+    assert!(folded.size.height < px(90.), "{folded:?}");
+    assert!(recent.top() - moved.top() > px(100.), "{recent:?} menjadi {moved:?}");
+    window.click("monitoring-tampil");
+    window.wait_for("RAM perangkat: ");
+}
+
+/// Permintaan yang menunggu bisa ditemukan dan dibuka dari kartunya sendiri, di jendela mana pun.
+#[gpui::test]
+fn a_waiting_result_is_reviewed_from_its_own_card(cx: &mut TestAppContext) {
+    let mut window = crew(cx);
+    let first = board(&window).tasks[0].clone();
+    window.back.app.start_task(&first.id, first.version, None, &[], &new_id()).unwrap();
+    until("hasil siap ditinjau", || board(&window).tasks[0].status == TaskStatus::Review);
+    window.click("menu-kantor");
+    window.wait(Screen::Workspace);
+    window.wait_for("1 menunggu");
+    window.wait_for("Hasil dari Raka");
+    window.wait_for("Tinjau hasil: Brief promosi");
+    window.click("persiapan-nanti");
+    for (width, height) in [(720., 560.), (960., 640.), (1024., 768.), (1280., 800.), (1440., 900.)] {
+        window.cx.simulate_resize(size(px(width), px(height)));
+        let (card, review) = (place(&mut window, "antrean"), place(&mut window, "antrean-hasil-0"));
+        assert!(
+            card.contains(&review.origin) && card.contains(&review.bottom_right()),
+            "{width}: {review:?}"
+        );
+        assert!(review.bottom() <= px(height), "{width}×{height}: tombol tinjau di {review:?}");
+        let office = place(&mut window, "kantor");
+        assert!(card.left() > office.right() || card.bottom() <= office.top(), "{width}: di dekat header");
+    }
+    // Permintaan yang sama tidak punya tombol utama kedua di ringkasan agennya.
+    window.click("agen-raka");
+    window.wait_for("Agen terpilih: Raka");
+    assert!(!window.has("buka-tugas") && !window.has("beri-tugas"));
+    window.click("antrean-hasil-0");
+    window.wait(Screen::Tasks);
+    window.wait_for("Tugas terpilih: Brief promosi");
+    assert!(window.has("setujui"), "kliknya membuka rincian, bukan menyetujui");
+    assert_eq!(board(&window).tasks[0].status, TaskStatus::Review);
+}
+
+/// Tidak ada yang melewati tepi jendela, juga dengan nama yang panjang dan agen yang banyak.
+#[gpui::test]
+fn long_names_and_many_agents_stay_inside(cx: &mut TestAppContext) {
+    let mut window = Window::signed_in(cx);
+    window
+        .create("Kampanye kopi susu gula aren untuk seluruh gerai di Jawa Timur dan Bali sampai akhir tahun");
+    let app = window.back.app.clone();
+    let role = opened(&window).office.agents[0].role_key.clone();
+    for sprite in ["tessa", "bayu", "luma", "raka", "mira"] {
+        let name = "Wulandari Kusumaningrum Prawirodirdjo";
+        app.create_agent(&AgentDraft { name, role_key: &role, sprite }, &new_id()).unwrap();
+    }
+    window.wait_for("15 agen");
+    for (width, height) in [(720., 560.), (1024., 768.), (1280., 800.), (1440., 900.)] {
+        window.cx.simulate_resize(size(px(width), px(height)));
+        for view in ["tampil-daftar", "tampil-denah"] {
+            window.click(view);
+            window.settle();
+            for id in ["menu-ruang", "kantor", "antrean", "monitoring", "aktivitas", "inspektur", "jeda"] {
+                let found = place(&mut window, id);
+                assert!(
+                    found.left() >= px(80.) && found.right() <= px(width),
+                    "{id} pada {width}: {found:?}"
+                );
+            }
+        }
+    }
 }
 
 #[gpui::test]
@@ -205,15 +296,19 @@ fn monitoring_names_its_units_and_admits_what_it_cannot_read(cx: &mut TestAppCon
     window.wait_for("Disk tersedia untuk ruang kerja: ");
     // Baru satu cuplikan, jadi bagian CPU belum bisa dihitung.
     window.wait_for("CPU COSMUS: Mengukur…");
+    // Yang berjalan di ruang kerja dan yang bekerja di perangkat disebut dengan cakupannya.
+    window.wait_for("Eksekusi, tugas dan otomasi ruang kerja ini: 0 berjalan, 0 antre");
+    window.wait_for("Pekerja latar, layanan COSMUS di perangkat ini: ");
+    window.wait_for("Token kerja, sejak ruang kerja dibuat: 0");
     window.back.pass(20_000);
     if cfg!(not(target_os = "macos")) {
         // Bebannya belum bisa dibaca di sini, dan layarnya harus mengatakannya.
-        return window.wait_for("CPU COSMUS: Tidak tersedia");
+        return window.wait_for("CPU COSMUS: Data belum tersedia");
     }
     window.wait_for("CPU COSMUS: ");
     until("bagian CPU terbaca", || {
         let seen = window.seen();
-        !seen.contains("CPU COSMUS: Mengukur…") && !seen.contains("CPU COSMUS: Tidak tersedia")
+        !seen.contains("CPU COSMUS: Mengukur…") && !seen.contains("CPU COSMUS: Data belum tersedia")
     });
 }
 

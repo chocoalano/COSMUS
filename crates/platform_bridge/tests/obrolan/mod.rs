@@ -1,5 +1,5 @@
 //! Jendela tiruan yang ditata seperti aplikasi obrolan sungguhan: bilah ikon, daftar sempit dengan gambar, cuplikan, dan
-//! waktu, serta tema gelap. Bisa tampil di proses tesnya, atau sebagai program terpisah yang disuruh lewat masukannya.
+//! waktu, serta tema gelap. Enter di kolom pesannya mengirim ke percakapan yang terbuka. Bisa tampil di proses tesnya, atau sebagai program terpisah yang disuruh lewat masukannya.
 #![allow(dead_code, reason = "tiap pemakai memakai sebagian")]
 
 use std::{
@@ -21,9 +21,10 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBox, NSBoxType, NSButton,
-    NSClickGestureRecognizer, NSColor, NSFont, NSLineBreakMode, NSScreen, NSScrollView, NSTextAlignment,
-    NSTextField, NSTitlePosition, NSView, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSAccessibility, NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBox, NSBoxType,
+    NSButton, NSClickGestureRecognizer, NSColor, NSFont, NSLineBreakMode, NSScreen, NSScrollView,
+    NSTextAlignment, NSTextField, NSTitlePosition, NSView, NSWindow, NSWindowStyleMask,
+    NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString};
 
@@ -80,10 +81,14 @@ struct Board {
     list: Retained<NSScrollView>,
     rows: RefCell<Vec<Row>>,
     clicked: RefCell<Vec<usize>>,
+    composer: Retained<NSTextField>,
+    chosen: Cell<usize>,
+    sent: RefCell<Vec<(usize, String)>>,
 }
 
 impl Board {
     fn show(&self, chosen: usize) {
+        self.chosen.set(chosen);
         self.heading.setStringValue(&NSString::from_str(CHATS[chosen].0));
         self.members.setStringValue(&NSString::from_str("Ani, Budi, Dedi, Sari, Anda"));
         for (index, row) in self.rows.borrow().iter().enumerate() {
@@ -91,11 +96,26 @@ impl Board {
         }
         let pages = self.talk.documentView().expect("isi percakapannya ada");
         pages.setSubviews(&NSArray::new());
-        for (index, text) in messages(chosen).iter().enumerate() {
-            bubble(&pages, index, text);
+        let mut texts: Vec<_> =
+            messages(chosen).into_iter().enumerate().map(|(index, text)| (text, index % 5 == 4)).collect();
+        texts.extend(
+            self.sent.borrow().iter().filter(|(to, _)| *to == chosen).map(|(_, text)| (text.clone(), true)),
+        );
+        let older = texts.len() - MESSAGES;
+        for (index, (text, is_ours)) in texts[older..].iter().enumerate() {
+            bubble(&pages, index, text, *is_ours);
         }
         // Pesan terbaru ada di bawah.
         scroll_to(&self.talk, 0.);
+    }
+
+    fn send(&self) {
+        let text = self.composer.stringValue().to_string();
+        if !text.is_empty() {
+            self.composer.setStringValue(&NSString::new());
+            self.sent.borrow_mut().push((self.chosen.get(), text));
+            self.show(self.chosen.get());
+        }
     }
 
     fn click(&self, index: usize) {
@@ -119,6 +139,11 @@ define_class!(
         fn open(&self, button: &NSButton) {
             let index = self.ivars().rows.borrow().iter().position(|row| *row.button == *button);
             self.ivars().click(index.expect("tombolnya milik sebuah baris"));
+        }
+
+        #[unsafe(method(send:))]
+        fn send(&self, _: &NSTextField) {
+            self.ivars().send();
         }
 
         #[unsafe(method(tap:))]
@@ -210,9 +235,8 @@ pub fn messages(chat: usize) -> Vec<String> {
     (0..MESSAGES).map(|n| format!("{} {}", WORDS[n % WORDS.len()], (chat + 1) * 100 + n)).collect()
 }
 
-fn bubble(pages: &NSView, index: usize, text: &str) {
+fn bubble(pages: &NSView, index: usize, text: &str, is_ours: bool) {
     let top = index as f64 * BUBBLE + pages.bounds().size.height - MESSAGES as f64 * BUBBLE;
-    let is_ours = index % 5 == 4;
     let (x, fill) = if is_ours { (pages.bounds().size.width - 460., OURS) } else { (24., THEIRS) };
     paint(pages, frame(pages, x, top, 420., BUBBLE - 6.), fill, 8.);
     if !is_ours {
@@ -317,7 +341,18 @@ pub fn run(work: fn()) {
     let heading = write(&content, "", frame(&content, right + 68., 11., 400., 21.), 16., BRIGHT);
     let members = write(&content, "", frame(&content, right + 68., 33., 400., 17.), 13., DIM);
     paint(&content, frame(&content, right, size.height - 58., wide, 58.), THEIRS, 0.);
-    write(&content, "Ketik pesan", frame(&content, right + 60., size.height - 39., 200., 20.), 15., DIM);
+    let composer = NSTextField::new(mtm);
+    composer.setFrame(frame(&content, right + 60., size.height - 40., wide - 120., 22.));
+    composer.setBezeled(false);
+    composer.setDrawsBackground(false);
+    composer.setFont(Some(&NSFont::systemFontOfSize(15.)));
+    composer.setTextColor(Some(&color(BRIGHT)));
+    composer.setPlaceholderString(Some(&NSString::from_str("Ketik pesan")));
+    if let Some(cell) = composer.cell() {
+        // Hanya Enter yang mengirim, bukan pindah ke percakapan lain.
+        cell.setSendsActionOnEndEditing(false);
+    }
+    content.addSubview(&composer);
     let talk_frame = frame(&content, right, HEAD, wide, size.height - HEAD - 58.);
     let talk = pane(&content, talk_frame, MESSAGES as f64 * BUBBLE, BACK);
     let list_frame = frame(&content, BAR, 146., LIST, size.height - 146.);
@@ -330,11 +365,20 @@ pub fn run(work: fn()) {
         list: list.clone(),
         rows: RefCell::default(),
         clicked: RefCell::default(),
+        composer,
+        chosen: Cell::new(0),
+        sent: RefCell::default(),
     };
     let clicks = Clicks::alloc(mtm).set_ivars(board);
     // SAFETY: `init` milik NSObject dan ivar-nya sudah diisi.
     #[expect(unsafe_code)]
     let clicks: Retained<Clicks> = unsafe { msg_send![super(clicks), init] };
+    // SAFETY: selector-nya ada pada `clicks`, yang hidup selama proses ini berjalan.
+    #[expect(unsafe_code)]
+    unsafe {
+        clicks.ivars().composer.setTarget(Some(&clicks));
+        clicks.ivars().composer.setAction(Some(sel!(send:)));
+    }
     let pages = list.documentView().unwrap();
     let rows = (0..CHATS.len()).map(|index| row(&pages, index, &clicks)).collect();
     *clicks.ivars().rows.borrow_mut() = rows;
@@ -346,7 +390,21 @@ pub fn run(work: fn()) {
     ns_app.run();
 }
 
+/// `klik`, `terkirim`, dan `kolom` menjawab yang sudah terjadi. `kolom <isi>` menulis di kolom pesannya, dan `tombol`
+/// atau `polos` memulai dari awal.
 pub fn answer(question: &str) -> String {
+    if let Some(text) = question.strip_prefix("kolom ") {
+        let text = text.to_owned();
+        on_board(move |board| board.composer.setStringValue(&NSString::from_str(&text)));
+        return "siap".to_owned();
+    }
+    if question == "kolom" {
+        return on_board(|board| board.composer.stringValue().to_string());
+    }
+    if question == "terkirim" {
+        let sent = on_board(|board| board.sent.borrow().clone());
+        return sent.iter().map(|(chat, text)| format!("{chat}: {text}")).collect::<Vec<_>>().join(" | ");
+    }
     if question == "klik" {
         let clicked = on_board(|board| board.clicked.borrow().clone());
         return clicked.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ");
@@ -356,6 +414,11 @@ pub fn answer(question: &str) -> String {
         for row in board.rows.borrow().iter() {
             row.button.setHidden(!are_buttons);
         }
+        // WhatsApp menamai kolomnya, tetapi itu tidak boleh menjadi syarat.
+        let name = if are_buttons { "" } else { "ChatBar_ComposerTextView" };
+        board.composer.setAccessibilityIdentifier(Some(&NSString::from_str(name)));
+        board.composer.setStringValue(&NSString::new());
+        board.sent.borrow_mut().clear();
         board.show(CHATS.len() - 1);
         board.clicked.borrow_mut().clear();
         let tall = CHATS.len() as f64 * ROW;

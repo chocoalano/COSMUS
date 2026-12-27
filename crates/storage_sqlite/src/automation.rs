@@ -21,6 +21,7 @@ use crate::{
     chat::managing,
     inbox::HAS_LATER,
     orders::is_ordered,
+    replies::is_reply,
     telegram::own_chat,
     word,
     work::{journal, open_project, title},
@@ -680,10 +681,10 @@ impl Workspace {
         (code, epoch): (&str, i64),
         now_ms: i64,
     ) -> Result<(), StoreError> {
-        let is_ordered = is_ordered(tx, run_id)?;
+        let is_from_chat = is_ordered(tx, run_id)? || is_reply(tx, run_id)?;
         self.end_flow(tx, None, run_id, (FlowStatus::Blocked, Some(code)), now_ms)?;
-        // Perintahnya sendiri yang mengulang pembacaannya, jadi sisanya tidak ditanyakan.
-        if is_ordered {
+        // Perintahnya sendiri yang mengulang pembacaannya, dan balasan ditawarkan lagi dengan tombol baru.
+        if is_from_chat {
             return Ok(());
         }
         let flow = self.flow(run_id)?.ok_or(StoreError::Missing)?;
@@ -1152,15 +1153,15 @@ impl Workspace {
 
     /// Mengikuti penghentian. Yang diajukan sebelum `called`, yaitu epoch terakhir ketika orang menghentikan otomasi,
     /// diakhiri. Sesudah itu, penghentian karena aplikasi terkunci atau baru dibuka mengakhiri run yang sudah
-    /// disetujui dan menyimpan sisanya sebagai usulan. Persetujuan lama tidak hidup lagi pada keduanya. Pembacaan yang
-    /// diperintahkan dari chat hanya mengikuti orangnya.
+    /// disetujui dan menyimpan sisanya sebagai usulan. Persetujuan lama tidak hidup lagi pada keduanya. Pembacaan dan
+    /// balasan yang diperintahkan dari chat hanya mengikuti orangnya.
     pub fn halt_flows(&self, epoch: i64, called: i64, now_ms: i64) -> Result<usize, StoreError> {
         let tx = self.conn.unchecked_transaction()?;
         let ended = unfinished(&tx, "(kill_switch_epoch < ?1 OR kill_switch_epoch > ?2)", [called, epoch])?;
         for id in &ended {
             self.end_flow(&tx, None, id, (FlowStatus::Blocked, Some(Denied::Stopped.as_str())), now_ms)?;
         }
-        let own = "id NOT IN (SELECT run_id FROM ordered_reads)";
+        let own = "id NOT IN (SELECT run_id FROM ordered_runs)";
         let paused = format!("kill_switch_epoch <> ?1 AND started_at_ms IS NOT NULL AND {own}");
         let paused = unfinished(&tx, &paused, [epoch])?;
         for id in &paused {
@@ -1201,7 +1202,8 @@ impl Workspace {
         let busy = "active_since_ms IS NOT NULL AND active_ms + (?1 - active_since_ms) > ?2 AND NOT EXISTS ( \
                     SELECT 1 FROM workflow_step_runs s \
                     WHERE s.workflow_run_id = workflow_runs.id AND s.status = 'dispatching')";
-        let ended = self.end_all(busy, [now_ms, RUN_MS], Denied::BudgetExceeded.as_str(), now_ms)?;
+        let ended = self.end_all(busy, [now_ms, RUN_MS], Denied::BudgetExceeded.as_str(), now_ms)?
+            + self.expire_replies(now_ms)?;
         let waiting = "status = 'pending_approval' AND coalesce(waiting_since_ms, created_at_ms) < ?1";
         Ok(ended + self.end_all(waiting, [now_ms - WAIT_MS], "waited_too_long", now_ms)?)
     }
@@ -1439,7 +1441,7 @@ impl Workspace {
         self.note(tx, by, now_ms, "flow.end", ("flow", run_id), details)
     }
 
-    fn end_all(
+    pub(crate) fn end_all(
         &self,
         filter: &str,
         values: impl rusqlite::Params,
@@ -1879,7 +1881,10 @@ fn read_chars(tx: &Connection, step_id: &str) -> Result<usize, StoreError> {
 /// membuka percakapan dikenali dari kelas risikonya: hanya itu 'ui.read' yang bukan 'read_only'.
 const fn surface(action: &Action) -> &'static str {
     match action {
-        Action::ScreenRead { .. } | Action::ScreenType { .. } | Action::ScreenPress { .. } => "screen",
+        Action::ScreenRead { .. }
+        | Action::ScreenType { .. }
+        | Action::ScreenPress { .. }
+        | Action::ScreenReply { .. } => "screen",
         _ => "ui",
     }
 }
@@ -1890,7 +1895,7 @@ const fn stored_key(action: &Action) -> &'static str {
         Action::ScreenRead { .. } | Action::ScreenScroll { .. } | Action::ScreenTour { .. } => {
             ActionKey::Read.as_str()
         }
-        Action::ScreenType { .. } => ActionKey::SetText.as_str(),
+        Action::ScreenType { .. } | Action::ScreenReply { .. } => ActionKey::SetText.as_str(),
         Action::ScreenPress { .. } => ActionKey::Invoke.as_str(),
         _ => action.key().as_str(),
     }

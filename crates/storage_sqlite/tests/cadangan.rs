@@ -400,7 +400,19 @@ fn nothing_that_was_allowed_is_still_allowed_after_a_restore() {
         d3 = d("3"),
         d4 = d("4"),
     );
-    studio.ws.connection().execute_batch(&sql).unwrap();
+    let conn = studio.ws.connection();
+    conn.execute_batch(&sql).unwrap();
+    // Syarat sebuah tekanan diuji di skema.rs. Di sini cukup barisnya ada, lalu syaratnya dipasang lagi.
+    let mut guards = Vec::new();
+    for name in ["chat_replies_come_from_a_press", "chat_replies_answer_an_order"] {
+        let query = "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?1";
+        guards.push(conn.query_row(query, [name], |row| row.get::<_, String>(0)).unwrap());
+        conn.execute_batch(&format!("DROP TRIGGER {name}")).unwrap();
+    }
+    conn.execute_batch("INSERT INTO chat_replies VALUES ('wr','rc','tp','pm',1000003)").unwrap();
+    for guard in guards {
+        conn.execute_batch(&guard).unwrap();
+    }
     let powers = [
         "workspace_preferences WHERE egress_mode <> 'local_only' OR cloud_proof_id IS NOT NULL",
         "model_profiles WHERE route = 'cloud' AND active = 1",
@@ -421,6 +433,7 @@ fn nothing_that_was_allowed_is_still_allowed_after_a_restore() {
         "telegram_callback_grants",
         "chat_managers",
         "chat_buttons",
+        "chat_replies",
         "telegram_outbox WHERE status IN ('queued','sending')",
         "task_runs WHERE status IN ('queued','running')",
         "egress_approvals WHERE revoked_at_ms IS NULL",

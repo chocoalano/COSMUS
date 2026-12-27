@@ -1,15 +1,16 @@
 //! Warna dan ukuran dari SSO-AUTH, `resources/css/app.css`. Nilainya ditulis sama seperti di sana, dalam oklch.
 //!
-//! [`LIGHT`] dan [`DARK`] adalah token itu sendiri, dan dipakai utuh saat jendelanya solid. Di atas jendela tembus
-//! pandang dipakai [`GLASS_LIGHT`] dan [`GLASS_DARK`], yang kepekatannya dipilih supaya teksnya tetap terbaca di atas
-//! wallpaper hitam maupun putih. `tests/tema.rs` menghitungnya.
+//! [`LIGHT`] dan [`DARK`] adalah token itu sendiri. Area kerja yang terang memakai [`SOLID_LIGHT`]: bidang mint dan biru
+//! pucat dengan aksen hijau kebiruan, dipilih pengguna pada 27 Desember 2026. Di atas jendela tembus pandang dipakai
+//! [`GLASS_LIGHT`] dan [`GLASS_DARK`], yang kepekatannya dipilih supaya teksnya tetap terbaca di atas wallpaper hitam
+//! maupun putih. `tests/tema.rs` menghitungnya.
 //!
 //! Profil uji coba memakai [`PILOT_DARK`] dan [`PILOT_LIGHT`], yang diturunkan dari layar perkenalan.
 
 use std::{cell::Cell, sync::LazyLock};
 
 use cosmus_app_core::Theme;
-use gpui::{BoxShadow, Hsla, Rgba, WindowAppearance, px};
+use gpui::{Background, BoxShadow, Hsla, Rgba, WindowAppearance, linear_color_stop, linear_gradient, px};
 
 /// Tombol dan kolom isian, `--radius-md`.
 pub const RADIUS_BUTTON: f32 = 12.;
@@ -17,6 +18,8 @@ pub const RADIUS_BUTTON: f32 = 12.;
 pub const RADIUS_INSET: f32 = 14.;
 /// Kartu, `--radius-xl`.
 pub const RADIUS_PANEL: f32 = 18.;
+/// Bilah atas dan sidebar yang mengambang.
+pub const RADIUS_BAR: f32 = 20.;
 
 #[cfg(target_os = "macos")]
 pub const MONO: &str = "Menlo";
@@ -46,7 +49,14 @@ pub struct Palette {
     pub destructive: Rgba,
     pub border: Rgba,
     pub input: Rgba,
+    /// Warna awal latar jendela. Warna akhirnya `page`.
     pub sidebar: Rgba,
+    /// Bilah atas, sidebar, dan kontrol segmen.
+    pub bar: Rgba,
+    /// Bidang pilihan yang sedang berlaku, dan latar status yang baik.
+    pub tint: Rgba,
+    /// Latar yang menunggu keputusan pengguna.
+    pub caution: Rgba,
     /// `sidebar-primary`. Token `ring` terlalu pucat untuk satu-satunya penanda fokus.
     pub focus: Rgba,
     /// `emerald-600` dan `emerald-500` dari Tailwind.
@@ -55,7 +65,7 @@ pub struct Palette {
     pub warning: Rgba,
     /// Latar tombol dan baris saat disentuh.
     pub hovered: Rgba,
-    /// Lembar isi halaman, di atas `sidebar` yang melapisi seluruh jendela.
+    /// Warna akhir latar jendela, di belakang isi halaman.
     pub page: Rgba,
     /// Selalu solid. Untuk yang melayang di atas isi lain, karena GPUI tidak bisa mengaburkan yang di bawahnya.
     pub raised: Rgba,
@@ -92,6 +102,9 @@ pub static LIGHT: LazyLock<Palette> = LazyLock::new(|| Palette {
     border: oklch(0.922, 0., 0., 1.),
     input: oklch(0.922, 0., 0., 1.),
     sidebar: oklch(0.985, 0., 0., 1.),
+    bar: oklch(1., 0., 0., 1.),
+    tint: oklch(0.984, 0.016, 166.113, 1.),
+    caution: oklch(0.987, 0.022, 95.277, 1.),
     focus: oklch(0.596, 0.145, 163.225, 1.),
     success: oklch(0.596, 0.145, 163.225, 1.),
     warning: oklch(0.666, 0.179, 58.318, 1.),
@@ -119,6 +132,9 @@ pub static DARK: LazyLock<Palette> = LazyLock::new(|| Palette {
     border: oklch(1., 0., 0., 0.1),
     input: oklch(1., 0., 0., 0.15),
     sidebar: oklch(0.205, 0., 0., 1.),
+    bar: oklch(0.205, 0., 0., 1.),
+    tint: oklch(0.262, 0.051, 172.552, 1.),
+    caution: oklch(0.272, 0.042, 62., 1.),
     focus: oklch(0.696, 0.17, 162.48, 1.),
     success: oklch(0.696, 0.17, 162.48, 1.),
     warning: oklch(0.769, 0.188, 70.08, 1.),
@@ -130,27 +146,56 @@ pub static DARK: LazyLock<Palette> = LazyLock::new(|| Palette {
     aurora: CLEAR,
 });
 
-/// Teks dan penandanya lebih gelap daripada di [`LIGHT`], karena wallpaper gelap ikut terlihat di belakangnya.
-/// Nilainya dari Tailwind: `neutral-700`, `emerald-800`, `amber-800`, dan `red-700`.
+const fn teal(alpha: f32) -> Rgba {
+    Rgba { r: 15. / 255., g: 107. / 255., b: 96. / 255., a: alpha }
+}
+
+/// Area kerja yang terang, tanpa tembus pandang. Juga dipakai lembar persetujuan.
+pub static SOLID_LIGHT: LazyLock<Palette> = LazyLock::new(|| Palette {
+    primary: teal(1.),
+    primary_hover: solid(0x0A5249),
+    primary_foreground: solid(0xF3FBF9),
+    muted: solid(0xF0F5F4),
+    muted_foreground: solid(0x4A5A57),
+    border: teal(0.13),
+    input: teal(0.24),
+    sidebar: solid(0xE4F2EC),
+    page: solid(0xEDF2FA),
+    bar: solid(0xF8FCFB),
+    tint: solid(0xCFEBE0),
+    caution: solid(0xFEF6E2),
+    focus: teal(1.),
+    success: solid(0x0B7F62),
+    warning: solid(0xB45309),
+    hovered: solid(0xE2F0EB),
+    rim: white(0.9),
+    shade: Rgba { a: 0.09, ..solid(0x0F3C33) },
+    aurora: Rgba { a: 0.5, ..solid(0xC2E8DA) },
+    ..*LIGHT
+});
+
+/// Desktop terlihat samar di balik latarnya. Bilah atas dan sidebar berupa lapisan putih di atasnya, sedangkan kartu
+/// yang harus dibaca hampir pekat. Penandanya satu tingkat lebih gelap daripada di [`SOLID_LIGHT`], karena wallpaper
+/// gelap ikut terlihat.
 pub static GLASS_LIGHT: LazyLock<Palette> = LazyLock::new(|| Palette {
     is_solid: false,
-    background: white(0.6),
-    card: white(0.58),
-    muted: black(0.045),
-    muted_foreground: oklch(0.371, 0., 0., 1.),
+    background: white(0.85),
+    card: white(0.92),
+    muted: teal(0.06),
+    muted_foreground: solid(0x3A4946),
+    border: teal(0.14),
+    input: teal(0.24),
+    sidebar: Rgba { a: 0.8, ..solid(0xE4F2EC) },
+    page: Rgba { a: 0.8, ..solid(0xEDF2FA) },
+    bar: white(0.78),
+    tint: Rgba { a: 0.9, ..solid(0xCFEBE0) },
+    caution: Rgba { a: 0.92, ..solid(0xFEF6E2) },
+    focus: solid(0x0A5249),
+    success: solid(0x0A6B53),
+    warning: solid(0x92400E),
     destructive: oklch(0.505, 0.213, 27.518, 1.),
-    border: black(0.09),
-    input: black(0.13),
-    sidebar: oklch(0.985, 0., 0., 0.76),
-    focus: oklch(0.432, 0.095, 166.913, 1.),
-    success: oklch(0.432, 0.095, 166.913, 1.),
-    warning: oklch(0.473, 0.137, 46.201, 1.),
-    hovered: black(0.08),
-    page: white(0.46),
-    rim: white(0.9),
-    shade: black(0.05),
-    aurora: oklch(0.596, 0.145, 163.225, 0.1),
-    ..*LIGHT
+    hovered: teal(0.1),
+    ..*SOLID_LIGHT
 });
 
 /// `neutral-300`, `emerald-400`, `amber-400`, dan `red-300`.
@@ -163,12 +208,15 @@ pub static GLASS_DARK: LazyLock<Palette> = LazyLock::new(|| Palette {
     destructive: oklch(0.808, 0.114, 19.571, 1.),
     border: white(0.1),
     input: white(0.16),
-    sidebar: oklch(0.175, 0., 0., 0.78),
+    sidebar: oklch(0.205, 0., 0., 0.84),
+    bar: white(0.06),
+    tint: Rgba { a: 0.55, ..DARK.tint },
+    caution: Rgba { a: 0.55, ..DARK.caution },
     focus: oklch(0.765, 0.177, 163.223, 1.),
     success: oklch(0.765, 0.177, 163.223, 1.),
     warning: oklch(0.828, 0.189, 84.429, 1.),
     hovered: white(0.13),
-    page: oklch(0.145, 0., 0., 0.5),
+    page: oklch(0.145, 0., 0., 0.84),
     rim: white(0.14),
     shade: black(0.22),
     aurora: oklch(0.696, 0.17, 162.48, 0.1),
@@ -192,6 +240,9 @@ pub static NEON: LazyLock<Palette> = LazyLock::new(|| {
         border: Rgba { a: 0.3, ..green },
         input: white(0.14),
         sidebar: deep,
+        bar: white(0.05),
+        tint: Rgba { a: 0.16, ..green },
+        caution: Rgba { r: 0.2, g: 0.15, b: 0.02, a: 1. },
         focus: green,
         success: green,
         hovered: white(0.1),
@@ -217,6 +268,9 @@ pub static PILOT_DARK: LazyLock<Palette> = LazyLock::new(|| Palette {
     hovered: solid(0x173021),
     page: solid(0x050505),
     sidebar: solid(0x060B08),
+    bar: solid(0x0A140E),
+    tint: solid(0x12301C),
+    caution: solid(0x2A2208),
     raised: solid(0x0A140E),
     rim: CLEAR,
     shade: Rgba { a: 0.05, ..NEON.focus },
@@ -234,11 +288,15 @@ pub static PILOT_LIGHT: LazyLock<Palette> = LazyLock::new(|| Palette {
     muted_foreground: solid(0x46604F),
     border: Rgba { a: 0.2, ..solid(0x007A2B) },
     input: Rgba { a: 0.32, ..solid(0x007A2B) },
-    sidebar: solid(0xF1F8F3),
+    sidebar: solid(0xEAF5ED),
+    bar: solid(0xFFFFFF),
+    tint: solid(0xD3EBDA),
+    caution: solid(0xFEF6E2),
+    warning: solid(0xB45309),
     focus: solid(0x00862F),
     success: solid(0x00862F),
     hovered: solid(0xDDEEE2),
-    page: solid(0xFAFDFB),
+    page: solid(0xF6FBF8),
     shade: Rgba { a: 0.05, ..solid(0x007A2B) },
     aurora: CLEAR,
     ..*LIGHT
@@ -272,7 +330,7 @@ pub fn palette(choice: Theme, system: WindowAppearance, is_glass: bool) -> &'sta
         return if is_dark { &PILOT_DARK } else { &PILOT_LIGHT };
     }
     match (is_dark, is_glass) {
-        (false, false) => &LIGHT,
+        (false, false) => &SOLID_LIGHT,
         (true, false) => &DARK,
         (false, true) => &GLASS_LIGHT,
         (true, true) => &GLASS_DARK,
@@ -285,17 +343,31 @@ pub fn solidly<T>(draw: impl FnOnce() -> T) -> T {
     if before.is_solid {
         return draw();
     }
-    apply(if before.is_dark { &DARK } else { &LIGHT });
+    apply(if before.is_dark { &DARK } else { &SOLID_LIGHT });
     let drawn = draw();
     apply(&before);
     drawn
 }
 
+/// Warna yang sama tanpa tembus pandang, untuk yang melayang di atas denah.
+pub fn opaque(color: Rgba) -> Rgba {
+    Rgba { a: 1., ..color }
+}
+
+/// Latar jendela: dua warna pucat yang memudar menjadi satu.
+pub fn wash() -> Background {
+    let palette = now();
+    linear_gradient(135., linear_color_stop(palette.sidebar, 0.), linear_color_stop(palette.page, 1.))
+}
+
 /// Bayangan lembut di bawah kaca, dan pantulan cahaya di tepi atasnya.
 pub fn lift(drop: f32) -> Vec<BoxShadow> {
-    let palette = now();
-    let shade = BoxShadow::new(px(0.), px(drop / 3.), palette.shade.into()).blur_radius(px(drop));
-    vec![shade, BoxShadow::new(px(0.), px(2.), palette.rim.into()).inset()]
+    vec![shade(drop), BoxShadow::new(px(0.), px(2.), now().rim.into()).inset()]
+}
+
+/// Bayangan saja, untuk yang berwarna pekat. Pantulan putih di tepinya akan tampak seperti takik.
+pub fn shade(drop: f32) -> BoxShadow {
+    BoxShadow::new(px(0.), px(drop / 3.), now().shade.into()).blur_radius(px(drop))
 }
 
 pub fn glow(color: Rgba, alpha: f32, blur: f32) -> BoxShadow {

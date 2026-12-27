@@ -119,7 +119,7 @@ fn a_participant_reaches_the_office_without_an_account(cx: &mut TestAppContext) 
     let code = window.back.issue("LIC-1", 14);
     activate(&mut window, &code);
     window.wait(Screen::Workspace);
-    window.wait_for("Kantor virtual");
+    window.wait_for("Denah kantor");
     window.wait_for("Berlaku sampai");
     window.wait_for("Uji coba · sisa 14 hari");
     assert!(has_license(&window));
@@ -267,7 +267,7 @@ fn the_trial_ends_while_the_office_is_open(cx: &mut TestAppContext) {
     window.wait_for("Dihapus ");
     window.wait_for("dukungan@contoh.id");
     assert!(!has_license(&window));
-    window.assert_hidden("Kantor virtual");
+    window.assert_hidden("Denah kantor");
 
     // Lisensi yang sama tidak bisa dipakai lagi, dan yang baru membuka Kantor yang sama.
     let code = window.back.issue("LIC-2", 7);

@@ -148,8 +148,9 @@ impl TaskStatus {
         use TaskStatus::{Approved, Archived, Draft, Queued, Ready, Review, RevisionRequested, Running};
         match self {
             Draft => matches!(next, Ready | Archived),
-            Ready => matches!(next, Draft | Queued | Archived),
-            Queued => matches!(next, Running | Ready | RevisionRequested),
+            // `Review` hanya untuk hasil yang sudah ada dan tidak sempat diperiksa. Database memeriksanya juga.
+            Ready => matches!(next, Draft | Queued | Review | Archived),
+            Queued => matches!(next, Running | Ready | Review | RevisionRequested),
             Running => matches!(next, Review | Ready | RevisionRequested),
             Review => matches!(next, Approved | RevisionRequested | Archived),
             RevisionRequested => matches!(next, Queued | Archived),

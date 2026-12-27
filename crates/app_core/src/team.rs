@@ -2,34 +2,42 @@
 //! Aturannya di `docs/06-security.md` bagian "Mengelola tim dari Telegram".
 //!
 //! Tugas boleh dimulai selagi aplikasinya terkunci, karena hanya memakai aturan dan model di perangkat ini. Pengiriman
-//! ke cloud dan langkah di aplikasi lain menunggu tombol, dan tombolnya hanya berlaku selagi tidak terkunci. Pembacaan
-//! yang boleh langsung berjalan ada di `orders`.
+//! ke cloud dan balasan yang ditampilkan lengkap menunggu tombol, yang berlaku selama komputernya terbuka. Langkah lain
+//! di aplikasi lain juga menunggu tombol, dan hanya berlaku selagi COSMUS tidak terkunci. Pembacaan yang boleh langsung
+//! berjalan ada di `orders`.
 
+use cosmus_approval::Denied;
 use cosmus_domain::{
+    automation::WorkflowState,
     crew::{addressed, orders},
-    errand::wants_reading,
+    errand::{wants_reading, wants_reply},
     new_id,
     work::{Ability, Decision, Priority, Role, TaskStatus, Template},
 };
+use cosmus_platform_bridge::OsSession;
 use cosmus_storage_sqlite::{
     Actor, Agent, FoundTask, Lack, ModelProfile, NewReview, RunRequest, StoreError, TaskDraft, Terms,
     Workspace,
 };
 use cosmus_telegram_bridge::{
-    Command, Report, Team, Why,
+    Command, Report, Team, Why, reference,
     team::{Act, CloudQuestion, FlowEvent, OfficeEvent, TaskEvent},
 };
+use cosmus_workflow_engine::{Definition, StepDraft};
 
 use crate::{
     AppError, AppService,
     cloud::{CloudPreview, must_allow_cloud},
-    errand::TITLE_CHARS,
+    errand::{TITLE_CHARS, ready_workflow},
+    flows::{active, plan_of},
     scope::Part,
-    telegram::{Reply, Served},
+    telegram::{Reply, Said, Served},
 };
 
 /// Proyek untuk tugas yang diberikan lewat chat.
 const PROJECT: &str = "Dari Telegram";
+/// Sesudah ini tombol pengirimannya sudah tidak berlaku, jadi hasilnya tidak ditahan lebih lama.
+const STAGE_WAIT_MS: i64 = 5 * 60 * 1000;
 
 /// Tugas yang melanjutkan sebuah hasil yang disetujui.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,15 +164,46 @@ impl Served<'_> {
                 };
             }
         }
+        if may(Ability::ChangeWork) {
+            has_news |= self.move_on(workspace).unwrap_or(false);
+        }
+        if may(Ability::Review) {
+            // Kabar terkirimnya sudah diantrekan di atas, jadi penutupannya tidak diceritakan dua kali.
+            has_news |= workspace.close_replies(&self.by).unwrap_or(false);
+            for draft in workspace.unoffered_drafts().unwrap_or_default() {
+                has_news |= draft.is_allowed && workspace.offer_draft(&self.by, &draft).unwrap_or(false);
+            }
+        }
         if may(Ability::ChangeWork) && app.local_models().is_empty() {
             for task in workspace.unoffered_tasks(&self.by).unwrap_or_default() {
-                // Selagi terkunci hanya diberitahukan. Pertanyaannya menyusul begitu kuncinya dibuka.
-                let kind = if self.is_locked { "locked" } else { "offer" };
+                // Selagi komputernya terkunci hanya diberitahukan. Pertanyaannya menyusul begitu dibuka.
+                let kind = if self.is_out_of_reach() { "locked" } else { "offer" };
                 let key = format!("{kind}:{}:{}", task.id, task.version);
                 has_news |= self.ask_cloud(workspace, &task, &key).unwrap_or(false);
             }
         }
         has_news
+    }
+
+    /// Meneruskan hasil kerja ke pemeriksanya, atau mengembalikannya ke pelaksananya. Dengan model di perangkat ini
+    /// langsung dikerjakan. Selain itu `brief` menanyakan pengirimannya, dan hasil yang pertanyaannya tidak dijawab
+    /// tetap sampai ke orangnya dengan keterangan belum diperiksa.
+    fn move_on(&self, workspace: &Workspace) -> Result<bool, StoreError> {
+        let has_model = !self.app.local_models().is_empty();
+        let mut has_moved = false;
+        for task in workspace.between_stages(&self.by)? {
+            let key = format!("stage:{}:{}", task.id, task.version);
+            has_moved |= if has_model {
+                self.app.start_here(workspace, &self.by, &task, &key)?
+            } else if cloud_profile(workspace)?.is_none() || !self.app.offers(Part::Cloud) {
+                workspace.skip_check(&self.by, &task.id)?
+            } else {
+                workspace.is_offer_over(&self.by, &task, STAGE_WAIT_MS)?
+                    && workspace.skip_check(&self.by, &task.id)?
+            };
+        }
+        // Yang baru diteruskan langsung diceritakan.
+        Ok(has_moved && workspace.tell_team(self.by.now_ms)?)
     }
 
     /// Terkunci, dihentikan orangnya, atau diizinkan lagi. Satu kali untuk tiap perubahan, dan hanya yang terakhir.
@@ -199,8 +238,9 @@ impl Served<'_> {
         &self,
         workspace: &Workspace,
         command: Command,
-        update_id: i64,
+        said: &Said<'_>,
     ) -> Result<Reply, StoreError> {
+        let update_id = said.update_id;
         let team = |about| Ok(Reply::done(Report::Team { about }));
         match command {
             Command::Agents => team(Team::Agents),
@@ -213,12 +253,21 @@ impl Served<'_> {
                 Ok(Reply::silent())
             }
             Command::Accept(code) => {
-                self.review(workspace, &code, Decision::Approved, "").map(|reviewed| match reviewed {
+                let task = workspace.task_by_reference(&code)?;
+                self.review(workspace, task, Decision::Approved, "").map(|reviewed| match reviewed {
                     Ok(_) => Reply::silent(),
                     Err(why) => why.into(),
                 })
             }
-            Command::Revise { task, note } => self.revise(workspace, &task, &note, update_id),
+            Command::Revise { task: Some(code), note } => {
+                let task = workspace.task_by_reference(&code)?;
+                self.revise(workspace, task, &note, update_id)
+            }
+            Command::Revise { task: None, note } => match self.meant(workspace, said, None)? {
+                Some(task) => self.revise(workspace, Some(task), &note, update_id),
+                None => Ok(Why::ReviseUsage.into()),
+            },
+            Command::Say(text) => self.say(workspace, &text, said),
             Command::Work { task, is_cloud } => {
                 if let Some(why) = self.is_entitled(workspace, Ability::ChangeWork, "telegram.work")? {
                     return Ok(why.into());
@@ -238,6 +287,53 @@ impl Served<'_> {
         }
     }
 
+    /// Tugas yang dimaksud sebuah kalimat tanpa kode: yang pesannya dibalas, atau yang terakhir menunggu kata-kata
+    /// orangnya. Tidak ada yang ditebak di luar itu.
+    fn meant(
+        &self,
+        workspace: &Workspace,
+        said: &Said<'_>,
+        agent_id: Option<&str>,
+    ) -> Result<Option<FoundTask>, StoreError> {
+        let replied = match said.reply_to {
+            Some(message_id) => workspace.task_of_message(&self.by, message_id)?,
+            None => None,
+        };
+        if replied.is_some() { Ok(replied) } else { workspace.waiting_for_words(&self.by, agent_id) }
+    }
+
+    /// Kalimat biasa: jawaban untuk sebuah tugas, atau tugas baru bila diawali nama agen.
+    fn say(&self, workspace: &Workspace, text: &str, said: &Said<'_>) -> Result<Reply, StoreError> {
+        let agents = workspace.agents()?;
+        let names: Vec<&str> = agents.iter().map(|agent| agent.name.as_str()).collect();
+        let spoken = addressed(text, &names);
+        let agent_id = spoken.map(|(index, _)| agents[index].id.as_str());
+        let Some(task) = self.meant(workspace, said, agent_id)? else {
+            return if spoken.is_some() {
+                self.assign(workspace, text, said.update_id)
+            } else {
+                Ok(Why::NobodyWaits.into())
+            };
+        };
+        let words = spoken.map_or(text, |(_, rest)| rest);
+        if !task.is_stuck && is_only_a_verdict(words) {
+            return Ok(Why::UseButton.into());
+        }
+        match task.status {
+            TaskStatus::Review => self.revise(workspace, Some(task), words, said.update_id),
+            // Perintahnya masih menunggu, misalnya karena percakapannya belum jelas.
+            TaskStatus::Ready | TaskStatus::RevisionRequested if workspace.lack_of(&task.id)?.is_some() => {
+                if let Some(why) = self.is_entitled(workspace, Ability::ChangeWork, "telegram.say")? {
+                    return Ok(why.into());
+                }
+                workspace.add_to_task(&self.by, &task.id, words)?;
+                self.order(workspace, &task.id)
+            }
+            TaskStatus::Approved => Ok(Why::AlreadyDone.into()),
+            _ => Ok(Why::NoResultYet.into()),
+        }
+    }
+
     fn assign(&self, workspace: &Workspace, text: &str, update_id: i64) -> Result<Reply, StoreError> {
         if let Some(why) = self.is_entitled(workspace, Ability::ChangeWork, "telegram.task")? {
             return Ok(why.into());
@@ -249,7 +345,7 @@ impl Served<'_> {
         if !agent.is_active {
             return Ok(Why::AgentInactive.into());
         }
-        if wants_reading(order) {
+        if wants_reading(order) || wants_reply(order) {
             // Tugasnya langsung ada, dan perintahnya menunggu di sana sampai aplikasinya terbaca.
             return match self.new_task(workspace, &agent.id, order, false, update_id)? {
                 Ok(task) => self.order(workspace, &task.id),
@@ -333,6 +429,7 @@ impl Served<'_> {
             terms: Terms { starts_itself, due_on: None, priority: Priority::Normal },
         };
         let id = workspace.create_task(&self.by, &project, &draft, &key)?;
+        workspace.staff_task(&self.by, &id)?;
         Ok(Ok(workspace.found_task(&id)?.ok_or(StoreError::Missing)?))
     }
 
@@ -354,11 +451,11 @@ impl Served<'_> {
     fn revise(
         &self,
         workspace: &Workspace,
-        code: &str,
+        task: Option<FoundTask>,
         note: &str,
         update_id: i64,
     ) -> Result<Reply, StoreError> {
-        let task = match self.review(workspace, code, Decision::RevisionRequested, note)? {
+        let task = match self.review(workspace, task, Decision::RevisionRequested, note)? {
             Ok(task) => task,
             Err(why) => return Ok(why.into()),
         };
@@ -372,14 +469,14 @@ impl Served<'_> {
     fn review(
         &self,
         workspace: &Workspace,
-        code: &str,
+        task: Option<FoundTask>,
         decision: Decision,
         note: &str,
     ) -> Result<Result<FoundTask, Why>, StoreError> {
         if let Some(why) = self.is_entitled(workspace, Ability::Review, "telegram.review")? {
             return Ok(Err(why));
         }
-        let Some(task) = workspace.task_by_reference(code)? else { return Ok(Err(Why::NoTask)) };
+        let Some(task) = task else { return Ok(Err(Why::NoTask)) };
         let Some(run_id) = task.result_of.as_deref().filter(|_| task.status == TaskStatus::Review) else {
             return Ok(Err(Why::WrongStage));
         };
@@ -398,7 +495,7 @@ impl Served<'_> {
         };
         let about = match cloud_profile(workspace)?.filter(|_| self.app.offers(Part::Cloud)) {
             None => news(TaskEvent::NoModel, None),
-            Some(_) if self.is_locked => news(TaskEvent::Locked, None),
+            Some(_) if self.is_out_of_reach() => news(TaskEvent::Locked, None),
             Some(profile) => {
                 let blank = CloudPreview::blank(
                     new_id(),
@@ -417,6 +514,12 @@ impl Served<'_> {
         workspace.tell_chat(key, about, self.by.now_ms)
     }
 
+    /// COSMUS dan komputernya sama-sama terkunci, jadi tidak ada yang boleh keluar. Selama komputernya terbuka, tombol di
+    /// chat cukup untuk pengiriman yang ditanyakan satu per satu.
+    pub(crate) fn is_out_of_reach(&self) -> bool {
+        self.is_locked && self.app.desktop.session() != OsSession::Interactive
+    }
+
     /// Menekan tombol kerja.
     pub(crate) fn press(
         &self,
@@ -429,6 +532,8 @@ impl Served<'_> {
             Act::SendCloud | Act::DeclineCloud | Act::ShowResult => &[Ability::ChangeWork],
             Act::AcceptResult | Act::AcceptAndDelegate => &[Ability::Review],
             Act::AcceptAndGoOn | Act::ReadAndGoOn => &[Ability::Review, Ability::ChangeWork],
+            Act::SendReply => &[Ability::Review, Ability::Approve, Ability::Automate],
+            Act::DropReply => &[Ability::Review],
         };
         for ability in needed {
             if let Some(why) = self.is_entitled(workspace, *ability, "telegram.press")? {
@@ -439,10 +544,23 @@ impl Served<'_> {
             Some(Team::Cloud(question)) => Some(question),
             _ => None,
         };
+        let result = match asked.team() {
+            Some(Team::Result { run_id, .. }) => Some(run_id.as_str()),
+            _ => None,
+        };
         match (act, question) {
+            (Act::SendReply, _) => self.send_reply(workspace, data, result.unwrap_or_default()),
+            (Act::DropReply, _) => {
+                let Some(draft) = workspace.draft(result.unwrap_or_default())? else {
+                    return Ok(Why::OldButton.into());
+                };
+                workspace.press(&self.by, data)?;
+                let news = Team::Task { task_id: draft.task_id, event: TaskEvent::Unwanted, code: None };
+                Ok(Reply::done(Report::Team { about: news }))
+            }
             // Isi aplikasi lain tidak keluar selagi terkunci. Tombolnya tidak terpakai, jadi bisa ditekan lagi.
             (Act::ShowResult, _) if self.is_locked => Ok(Why::Locked.into()),
-            (Act::SendCloud, Some(question)) if self.is_locked => {
+            (Act::SendCloud, Some(question)) if self.is_out_of_reach() => {
                 let news =
                     Team::Task { task_id: question.task_id.clone(), event: TaskEvent::Locked, code: None };
                 Ok(Reply::done(Report::Team { about: news }))
@@ -451,6 +569,10 @@ impl Served<'_> {
             (Act::SendCloud, None) => Ok(Why::Expired.into()),
             (Act::DeclineCloud, Some(question)) => {
                 workspace.press(&self.by, data)?;
+                // Yang tidak jadi dikirim hanya pemeriksaannya. Hasil kerjanya sudah ada dan disampaikan `brief`.
+                if workspace.skip_check(&self.by, &question.task_id)? {
+                    return Ok(Reply::silent());
+                }
                 let news =
                     Team::Task { task_id: question.task_id.clone(), event: TaskEvent::Declined, code: None };
                 Ok(Reply::done(Report::Team { about: news }))
@@ -463,6 +585,45 @@ impl Served<'_> {
                     }
                 }
                 Ok(Reply::silent())
+            }
+        }
+    }
+
+    /// Mengirim balasan yang tampil di pesan itu. Tombolnya baru terpakai bila semuanya siap, jadi yang tertahan bisa
+    /// ditekan lagi. Database menolak bila isinya, penerimanya, atau aplikasinya bukan yang tampil.
+    fn send_reply(&self, workspace: &Workspace, data: &str, result: &str) -> Result<Reply, StoreError> {
+        if self.app.desktop.session() != OsSession::Interactive {
+            return Ok(Why::Asleep.into());
+        }
+        if self.app.is_called_off() {
+            return Ok(Why::Stopped.into());
+        }
+        let Some(draft) = workspace.draft(result)? else { return Ok(Why::OldButton.into()) };
+        if !draft.is_allowed || !self.app.offers(Part::Apps) {
+            return Ok(Why::AppNotReady.into());
+        }
+        let definition = Definition::new(vec![StepDraft::new(&draft.target_id, draft.action())]);
+        let title = format!("Balasan untuk tugas {}", reference(&draft.task_id));
+        let place = (draft.project_id.as_str(), title.as_str());
+        let id = ready_workflow(workspace, &self.by, place, &definition, &new_id())?;
+        let workflow = active(workspace, |workflow| workflow.id == id)?;
+        let sent = plan_of(workspace, &workflow, |_| Some(Vec::new()))?
+            .map_err(|_| StoreError::Denied(Denied::PlanChanged))
+            .and_then(|plan| workspace.send_reply(&self.by, data, &plan, self.app.automation_stop().epoch));
+        match sent {
+            Ok(_) => {
+                self.app.wake_flow.notify_one();
+                Ok(Reply::silent())
+            }
+            Err(error) => {
+                // Workflow yang tidak jadi dipakai tidak ditinggalkan di daftarnya.
+                workspace.set_workflow_state(&self.by, &id, workflow.version, WorkflowState::Archived)?;
+                match error {
+                    StoreError::Denied(Denied::PlanChanged | Denied::StepChanged) | StoreError::Missing => {
+                        Ok(Why::OldButton.into())
+                    }
+                    error => Err(error),
+                }
             }
         }
     }
@@ -526,6 +687,36 @@ fn chat_project(workspace: &Workspace, by: &Actor<'_>, key: &str) -> Result<Stri
         Some(project) => Ok(project.id),
         None => workspace.create_project(by, PROJECT, key),
     }
+}
+
+/// Hanya setuju atau menolak, tanpa isi yang bisa dikerjakan. Itu selalu lewat tombol.
+fn is_only_a_verdict(text: &str) -> bool {
+    const VERDICTS: [&str; 22] = [
+        "ya",
+        "iya",
+        "yes",
+        "y",
+        "ok",
+        "oke",
+        "okay",
+        "sip",
+        "siap",
+        "setuju",
+        "setujui",
+        "approve",
+        "kirim",
+        "kirimkan",
+        "kirim saja",
+        "lanjut",
+        "lanjutkan",
+        "tidak",
+        "jangan",
+        "jangan kirim",
+        "batal",
+        "batalkan",
+    ];
+    let said = text.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    VERDICTS.contains(&said.as_str())
 }
 
 /// Model cloud yang terakhir dipakai, atau yang pertama. Kosong bila cloud belum diizinkan.

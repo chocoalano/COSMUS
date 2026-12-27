@@ -348,7 +348,7 @@ fn only_an_owner_or_admin_changes_the_bot(cx: &mut TestAppContext) {
                UPDATE telegram_connections SET state = 'blocked', blocked_code = 'conflict'";
     storage(&window).connection().execute_batch(sql).unwrap();
     window.click("menu-kantor");
-    window.click("tutup");
+    window.leave();
     window.click("buka-0");
     window.wait(Screen::Workspace);
     window.click("menu-pengaturan");
@@ -476,7 +476,8 @@ fn one_press_in_the_office_carries_out_what_the_chat_asked(cx: &mut TestAppConte
 
     window.click("menu-kantor");
     window.wait_for("Menunggu izin Anda");
-    window.wait_for(&format!("{agent} perlu membaca WhatsApp"));
+    // Yang disebut adalah pelaksana yang dipilih perencananya, bukan selalu agen yang diperintah.
+    window.wait_for("perlu membaca WhatsApp");
     // Belum terbuka di komputer ini.
     window.click("beri-izin-0");
     window.wait_for("WhatsApp tidak ditemukan. Buka dulu aplikasinya");

@@ -92,8 +92,12 @@ fn the_example_is_finished_from_the_screen(cx: &mut TestAppContext) {
     window.wait_for("420 masuk + 210 keluar");
 
     window.click("menu-kantor");
-    window.wait_for("Token kerja 1.600");
+    window.wait_for("Token kerja, sejak ruang kerja dibuat: 1.600");
+    // Tingkat dan XP ada di profil agennya, bukan di ringkasan Kantor.
     window.click("agen-raka");
+    window.wait_for("Agen terpilih: Raka");
+    window.assert_hidden("XP");
+    window.click("kelola-agen");
     window.wait_for("Tingkat 1 · 15 XP");
 }
 
@@ -106,7 +110,7 @@ fn an_edited_audit_is_announced(cx: &mut TestAppContext) {
     window.wait(Screen::Workspace);
     assert!(!window.has("audit-rusak"));
     let opened = window.back.app.opened().unwrap().unwrap();
-    window.click("tutup");
+    window.leave();
     window.wait(Screen::Home);
     let binding =
         Binding { workspace_id: opened.id, issuer: window.back.esas.issuer(), tenant_id: "t-1".into() };
@@ -469,7 +473,7 @@ fn a_backup_is_offered_made_and_restored(cx: &mut TestAppContext) {
     let mut window = tasks(Backstage::new(), cx);
     project(&mut window);
     window.click("menu-kantor");
-    window.wait_for("Ruang kerja ini belum punya cadangan");
+    window.wait_for("Cadangan belum dibuat");
     window.click("ke-cadangan");
     window.wait(Screen::Settings);
     let file = window.back.data.join("studio.cosmus");
@@ -501,7 +505,7 @@ fn a_backup_is_offered_made_and_restored(cx: &mut TestAppContext) {
     let id = window.back.app.opened().unwrap().unwrap().id;
     window.click("menu-kantor");
     window.assert_hidden("belum punya cadangan");
-    window.click("tutup");
+    window.leave();
     window.wait(Screen::Home);
     fs::remove_dir_all(window.back.data.join("workspaces").join(&id)).unwrap();
     window.click("pulihkan");
@@ -542,7 +546,7 @@ fn locking_forgets_a_passphrase_that_was_typed(cx: &mut TestAppContext) {
     assert!(!window.cx.did_prompt_for_new_path());
 
     window.click("menu-kantor");
-    window.click("tutup");
+    window.leave();
     window.wait(Screen::Home);
     window.click("pulihkan");
     window.fill("frasa-pulih", PHRASE);
@@ -578,8 +582,9 @@ fn without_os_verification_the_browser_confirms_a_backup(cx: &mut TestAppContext
 fn a_backup_can_be_declined_and_xp_can_be_hidden(cx: &mut TestAppContext) {
     let mut window = Window::signed_in(cx);
     window.create("Studio");
-    window.click("agen-raka");
+    window.click("menu-agen");
     window.wait_for("Tingkat 1 · 0 XP");
+    window.click("menu-kantor");
     window.click("tanpa-cadangan");
     until("tawaran hilang", || {
         window.cx.run_until_parked();
@@ -587,14 +592,17 @@ fn a_backup_can_be_declined_and_xp_can_be_hidden(cx: &mut TestAppContext) {
     });
     window.click("menu-pengaturan");
     window.wait_for("Anda memilih tanpa cadangan");
-    window.wait_for("Menunda cadangan");
+    window.wait_for("Memilih tanpa cadangan");
     window.click("tampilkan-xp");
     window.settle();
-    window.click("menu-kantor");
+    window.click("menu-agen");
+    window.wait(Screen::Crew);
     window.assert_hidden("XP");
 }
 
 const SMALL: gpui::Size<gpui::Pixels> = size(px(960.), px(640.));
+/// Tepi bawah bilah atas, bersama jaraknya ke tepi jendela.
+const HEADER: gpui::Pixels = px(62.);
 
 /// Yang difokus lewat papan ketik selalu terlihat, juga di halaman yang lebih panjang dari jendelanya.
 #[gpui::test]
@@ -608,7 +616,7 @@ fn keyboard_focus_stays_in_view(cx: &mut TestAppContext) {
         window.press(key);
         let Some((name, place)) = window.focused() else { continue };
         assert!(place.top() >= px(0.) && place.bottom() <= SMALL.height, "{name} di {place:?}");
-        let is_covered = place.left() > px(80.) && place.top() < px(56.) && place.bottom() > px(56.);
+        let is_covered = place.left() > px(80.) && place.top() < HEADER && place.bottom() > HEADER;
         assert!(!is_covered, "{name} tertutup header: {place:?}");
         names.push(name);
     }
@@ -628,7 +636,7 @@ fn the_backup_offer_leads_to_its_field(cx: &mut TestAppContext) {
     window.wait(Screen::Settings);
     let (name, place) = window.focused().expect("kolomnya difokus");
     assert_eq!(name, "Frasa sandi, minimal 12 karakter");
-    assert!(place.top() >= px(56.) && place.bottom() <= SMALL.height, "{place:?}");
+    assert!(place.top() >= HEADER && place.bottom() <= SMALL.height, "{place:?}");
 }
 
 /// Alasan penolakan terlihat walaupun halamannya sedang digulir.

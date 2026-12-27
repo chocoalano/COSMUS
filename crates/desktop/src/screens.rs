@@ -5,7 +5,7 @@ use std::time::Duration;
 use cosmus_app_core::{LockReason, OpenedWorkspace, Part, Status, WorkspaceEntry, rules::Ability};
 use cosmus_presence::PresenceError;
 use gpui::{
-    Animation, AnimationExt, AnyElement, BoxShadow, Context, Div, FontWeight, KeyBinding, MouseButton,
+    Animation, AnimationExt, AnyElement, ClickEvent, Context, Div, FontWeight, KeyBinding, MouseButton,
     MouseDownEvent, Role, SharedString, Stateful, Window, actions, div, ease_out_quint, prelude::*, px,
 };
 
@@ -16,15 +16,22 @@ use crate::{
     text::{self, Notice, Tone},
     theme,
     widgets::{
-        self, Control, Icon, Look, MARGIN, button, chip, fact, heading, icon, mono, muted, notice, panel,
-        title,
+        self, Control, Icon, Look, MARGIN, button, chip, fact, heading, icon, icon_button, mono, muted,
+        notice, panel, title,
     },
 };
 
 /// Sesudah ini layar menunggu menjelaskan kemungkinan 2FA.
 const HINT_AFTER: Duration = Duration::from_secs(60);
-pub(crate) const RAIL: f32 = 80.;
-pub(crate) const HEADER: f32 = 56.;
+/// Jarak bilah atas dan sidebar ke tepi jendela.
+const EDGE: f32 = 10.;
+const BAR: f32 = 52.;
+/// Tempat bilah atas, bersama jaraknya ke tepi jendela.
+pub(crate) const HEADER: f32 = EDGE + BAR;
+/// Di bawah lebar jendela ini sidebar memakai ikon dengan label kecil di bawahnya.
+const ROOMY: f32 = 1200.;
+/// Di bawah lebar jendela ini tombol otomasi di header memakai satu kata.
+const SNUG: f32 = 920.;
 /// Di bawah lebar jendela ini header memakai label pendek, supaya semua tombolnya tetap terlihat.
 pub(crate) const TIGHT: f32 = 1120.;
 /// Di bawah tinggi jendela ini menu di rail dirapatkan.
@@ -35,6 +42,13 @@ const LIGHTS: f32 = 84.;
 const TURN: Duration = Duration::from_millis(180);
 /// Nama akun di header. Lengkapnya ada di rincian akun.
 const NAME_CHARS: usize = 24;
+/// Nama ruang kerja di bawah judul. Lengkapnya ada di menunya.
+const PLACE_CHARS: usize = 48;
+
+/// Tempat sidebar, bersama jaraknya ke tepi jendela.
+pub(crate) fn rail(window: f32) -> f32 {
+    EDGE + if window < ROOMY { 76. } else { 152. }
+}
 
 actions!(cosmus, [NextField, PreviousField, Dismiss, StopAutomation, Quit]);
 
@@ -73,7 +87,9 @@ impl Render for Shell {
             .on_action(|_: &NextField, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousField, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(|shell, _: &Dismiss, window, cx| {
-                if shell.has_account_panel {
+                if shell.has_workspace_menu {
+                    shell.toggle_workspace_menu(window, cx);
+                } else if shell.has_account_panel {
                     shell.toggle_account(cx);
                 } else if shell.close_picker(window, cx) {
                     cx.notify();
@@ -96,7 +112,7 @@ impl Render for Shell {
             .relative()
             .flex()
             .flex_col()
-            .bg(theme::now().sidebar)
+            .bg(theme::wash())
             .text_color(theme::now().foreground)
             .text_size(px(14.))
             .child(match screen {
@@ -137,7 +153,6 @@ impl Shell {
             .items_center()
             .justify_center()
             .p_8()
-            .bg(theme::now().page)
             .child(widgets::aurora())
             .child(window_strip(cx))
             .child(
@@ -458,12 +473,11 @@ impl Shell {
             let fade = |page: Div, part| page.opacity(part);
             page.with_animation(("halaman", screen as usize), turn, fade).into_any_element()
         };
-        // Garis tipis di tepi kiri dan atas lembarnya. Bukan border, supaya lebar isinya tidak berkurang.
-        let edge = BoxShadow::new(px(1.), px(1.), theme::now().border.into()).inset();
         div()
             .size_full()
             .flex()
             .flex_col()
+            .child(widgets::aurora())
             .child(self.header(snapshot, cx))
             .child(
                 div().flex_1().min_h_0().flex().child(self.rail(snapshot, cx)).child(
@@ -474,10 +488,6 @@ impl Shell {
                         .h_full()
                         .flex()
                         .flex_col()
-                        .rounded_tl(px(theme::RADIUS_PANEL))
-                        .bg(theme::now().page)
-                        .shadow(vec![edge])
-                        .child(widgets::aurora().rounded_tl(px(theme::RADIUS_PANEL)))
                         .children(self.strip(cx))
                         // Pesan berada di luar area gulir supaya selalu terlihat. Selama rincian akun terbuka, pesannya
                         // tampil di sana.
@@ -516,10 +526,14 @@ impl Shell {
         let palette = theme::now();
         let is_open = snapshot.opened.is_some();
         let unread = snapshot.opened.as_ref().map_or(0, |opened| opened.board.inbox.unread);
-        // Terangkat dari railnya di kedua tema.
-        let chosen = if palette.is_dark { palette.muted } else { palette.background };
+        let is_roomy = self.width >= ROOMY;
         // Di jendela yang pendek semua menunya tetap terlihat tanpa menggulir.
         let is_short = self.height < SHORT;
+        let height = match (is_roomy, is_short) {
+            (true, _) => 44.,
+            (false, true) => 46.,
+            (false, false) => 56.,
+        };
         let item = |id: &'static str, mark, label: &'static str, page, cx: &mut Context<Self>| {
             let is_current = self.page == page || (page == Page::Tasks && self.page == Page::Workflows);
             let color = if is_current { palette.focus } else { palette.muted_foreground };
@@ -532,36 +546,39 @@ impl Shell {
             )
             .role(Role::Tab)
             .aria_selected(is_current)
-            .w(px(72.))
-            .h(px(if is_short { 48. } else { 56. }))
-            .px_0()
-            .flex_col_reverse()
-            .gap(px(if is_short { 2. } else { 4. }))
-            .text_size(px(11.))
+            .w_full()
+            .h(px(height))
             .text_color(palette.foreground)
-            .when(is_current, |item| item.bg(chosen).shadow(theme::lift(8.)))
+            // Ikonnya ditambahkan sesudah label, tetapi tampil lebih dulu.
+            .map(|item| {
+                if is_roomy {
+                    item.px(px(12.)).flex_row_reverse().justify_start().gap(px(12.))
+                } else {
+                    item.px_0().flex_col_reverse().gap(px(if is_short { 1. } else { 4. })).text_size(px(11.))
+                }
+            })
+            // Yang sedang terbuka ditandai bidangnya dan tebal hurufnya, bukan hanya warnanya.
+            .when(is_current, |item| item.bg(palette.tint).font_weight(FontWeight::SEMIBOLD))
             .child(icon(mark, 20., color))
         };
-        div()
+        let menus = widgets::bar()
             .id("menu")
             .role(Role::TabList)
             .aria_label("Menu utama")
-            .w(px(RAIL))
-            .h_full()
-            .flex_none()
-            .py(px(if is_short { 8. } else { 16. }))
+            .size_full()
+            .rounded(px(theme::RADIUS_BAR))
+            .p(px(if is_roomy { 8. } else { 5. }))
             .flex()
             .flex_col()
-            .items_center()
             .gap(px(if is_short { 4. } else { 8. }))
             .child(item("menu-kantor", Icon::Office, "Kantor", Page::Office, cx))
             .when(is_open, |rail| {
                 rail.child(item("menu-agen", Icon::Agents, "Agen", Page::Crew, cx))
                     .child(item("menu-tugas", Icon::Tasks, "Tugas", Page::Tasks, cx))
-                    .child(item("menu-inbox", Icon::Inbox, "Inbox", Page::Inbox, cx).when(
+                    .child(item("menu-inbox", Icon::Inbox, "Kotak masuk", Page::Inbox, cx).when(
                         unread > 0,
                         |item| {
-                            item.aria_label(format!("Inbox, {} belum dibaca", text::count(unread)))
+                            item.aria_label(format!("Kotak masuk, {} belum dibaca", text::count(unread)))
                                 .child(badge(unread))
                         },
                     ))
@@ -570,43 +587,61 @@ impl Shell {
                     .child(item("menu-pemakaian", Icon::Usage, "Pemakaian", Page::Usage, cx))
                     .child(item("menu-model", Icon::Models, "Model AI", Page::Models, cx))
             })
-            .child(item("menu-pengaturan", Icon::Settings, "Pengaturan", Page::Settings, cx))
+            .child(item("menu-pengaturan", Icon::Settings, "Pengaturan", Page::Settings, cx));
+        div().w(px(rail(self.width))).h_full().flex_none().pl(px(EDGE)).pt(px(EDGE)).pb(px(EDGE)).child(menus)
+    }
+
+    /// Tombol akun hanya menyebut sesinya bila ada yang perlu diketahui. Lengkapnya selalu dibacakan.
+    fn account_words(&self, name: &str, status: &Notice, is_tight: bool) -> String {
+        let limit = if is_tight { NAME_CHARS / 2 } else { NAME_CHARS };
+        let short = if name.chars().count() > limit {
+            format!("{}…", name.chars().take(limit).collect::<String>().trim_end())
+        } else {
+            name.to_owned()
+        };
+        if cfg!(not(feature = "pilot")) && status.tone == Tone::Good {
+            short
+        } else if is_tight {
+            status.text.clone()
+        } else {
+            format!("{short} · {}", status.text)
+        }
     }
 
     fn header(&self, snapshot: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {
         let status = self.session_label();
         let name = snapshot.status.account.as_ref().map(|account| account.name.clone()).unwrap_or_default();
-        let is_tight = self.width < TIGHT;
+        let (is_tight, is_snug) = (self.width < TIGHT, self.width < SNUG);
         let is_stopped = snapshot.automation.is_stopped;
         let has_automation = self.offers(Part::Apps);
-        // Di samping tombol berhenti, bukan menggantikannya, supaya menekan berhenti dua kali tidak meminta izin berjalan.
-        let can_release = has_automation && is_stopped && self.may(Ability::ReleaseStop);
-        let release = can_release.then(|| {
+        // Satu tombol, sesuai keadaannya. Klik kedua dari klik ganda pada tombol berhenti jatuh di tombol ini, dan tidak
+        // boleh meminta izin berjalan.
+        let release = (has_automation && is_stopped && self.may(Ability::ReleaseStop)).then(|| {
             button(
                 "izinkan-berjalan",
-                if is_tight { "Izinkan" } else { "Izinkan berjalan" },
+                if is_snug { "Aktifkan" } else { "Aktifkan otomasi" },
                 Look::Secondary,
                 self.busy.is_none(),
-                cx.listener(|shell, _, window, cx| shell.release_automation(window, cx)),
+                cx.listener(|shell, event: &ClickEvent, window, cx| {
+                    if event.click_count() < 2 {
+                        shell.release_automation(window, cx);
+                    }
+                }),
             )
-            .aria_label("Otomasi berhenti. Izinkan berjalan")
+            .aria_label("Otomasi berhenti. Aktifkan otomasi")
             .h(px(36.))
         });
-        // Di jendela sempit, tombol yang hidup sudah mengatakan apakah otomasinya berhenti.
-        let automation = (has_automation && (!is_tight || is_stopped && !can_release))
+        let stop = if is_snug { "Hentikan" } else { "Hentikan otomasi" };
+        let stop = (has_automation && !is_stopped).then(|| self.stop_button(stop, true, cx));
+        // Di jendela sempit, tombolnya sudah mengatakan apakah otomasinya berhenti.
+        let automation = (has_automation && (!is_snug || release.is_none() && stop.is_none()))
             .then(|| text::automation(is_stopped, snapshot.automation.readiness));
-        let stop = if is_tight { "Hentikan" } else { "Hentikan otomasi" };
         let full = format!("{name} · {}", status.text);
-        let account = if is_tight {
-            status.text.clone()
-        } else if name.chars().count() > NAME_CHARS {
-            format!("{}… · {}", name.chars().take(NAME_CHARS).collect::<String>().trim_end(), status.text)
-        } else {
-            full.clone()
-        };
+        let account = self.account_words(&name, &status, is_tight);
         let waiting = self.waiting_flows().count();
+        // Di Kantor, antreannya sendiri yang punya tombolnya.
         let first = self.waiting_flows().next().map(|flow| flow.id.clone());
-        let approvals = first.map(|run_id| {
+        let approvals = first.filter(|_| self.screen() != Screen::Workspace).map(|run_id| {
             button(
                 "persetujuan",
                 format!("Persetujuan · {waiting}"),
@@ -616,23 +651,24 @@ impl Shell {
             )
             .h(px(36.))
         });
-        div()
-            .h(px(HEADER))
-            .flex_none()
-            .px(px(if is_tight { 16. } else { MARGIN }))
-            .when(self.has_lights, |header| header.pl(px(LIGHTS)))
+        let bar = widgets::bar()
+            .size_full()
+            .rounded(px(theme::RADIUS_BAR))
+            .pl(px(if self.has_lights { LIGHTS } else { 20. }))
+            .pr(px(8.))
             .flex()
             .items_center()
-            .gap(px(if is_tight { 8. } else { 16. }))
+            .gap(px(if is_tight { 8. } else { 12. }))
             // Di jendela sempit, tempatnya dipakai tombol jendela macOS.
-            .when(!(is_tight && self.has_lights), |header| {
+            .when(!(is_snug && self.has_lights), |header| {
                 header.child(
                     window_drag(div().id("merek-area"), cx)
                         .h_full()
                         .flex()
                         .items_center()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(15.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(18.))
+                        .text_color(theme::now().focus)
                         .child(widgets::text("merek", "COSMUS")),
                 )
             })
@@ -644,12 +680,12 @@ impl Shell {
             .children(automation.map(|automation| {
                 div()
                     .flex_none()
-                    .text_size(px(13.))
+                    .text_size(px(14.))
                     .text_color(theme::now().muted_foreground)
                     .child(widgets::text("otomasi", automation))
             }))
             .children(release)
-            .when(has_automation, |header| header.child(self.stop_button(stop, !is_stopped, cx)))
+            .children(stop)
             .child(
                 button(
                     "akun",
@@ -667,15 +703,17 @@ impl Shell {
                 .child(div().size(px(8.)).flex_none().rounded_full().bg(status.tone.color())),
             )
             .child(
-                button(
+                icon_button(
                     "kunci",
+                    Icon::Lock,
                     "Kunci",
                     Look::Secondary,
                     true,
                     cx.listener(|shell, _, window, cx| shell.lock(window, cx)),
                 )
                 .h(px(36.)),
-            )
+            );
+        div().h(px(HEADER)).flex_none().px(px(EDGE)).pt(px(EDGE)).child(bar)
     }
 
     fn account_panel(&self, snapshot: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {
@@ -692,8 +730,8 @@ impl Shell {
             .aria_label("Rincian akun")
             .occlude()
             .absolute()
-            .top(px(64.))
-            .right_6()
+            .top(px(HEADER + 8.))
+            .right(px(EDGE))
             .w(px(340.))
             .p_4()
             .bg(theme::now().raised)
@@ -877,73 +915,141 @@ impl Shell {
         )
     }
 
-    /// Area agen di dua pertiga lebar, dan sisanya untuk antrean dan monitoring. Di jendela sempit semuanya bertumpuk.
+    /// Kantor di delapan dari dua belas kolom, dan antrean, monitoring, serta aktivitas di sisanya. Tiap kolom bertumpuk
+    /// sendiri, jadi aktivitas tidak menunggu denahnya selesai. Di jendela sempit semuanya satu kolom, dan yang menunggu
+    /// keputusan naik ke dekat header.
     fn office_grid(&self, opened: &OpenedWorkspace, cx: &mut Context<Self>) -> Div {
         let office = self.office.as_ref().map(|office| office.panel.clone());
-        if self.hides_watch {
-            return div().children(office);
-        }
-        let cards = self.watch_cards(opened, cx);
-        let grid = div().w_full().flex().gap(px(GAP));
+        let setup = self.setup_card(opened, cx);
+        let column = || div().flex().flex_col().gap(px(GAP));
         match split(content_width(self.width)) {
-            Some((_, side)) => grid
-                .items_start()
-                .children(office)
-                .child(div().w(px(side)).flex_none().flex().flex_col().gap(px(GAP)).children(cards)),
-            None => grid.flex_col().children(office).children(cards),
+            Some((main, side)) => {
+                let (queue, watch, recent) = self.watch_cards(opened, side, cx);
+                div()
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .gap(px(GAP))
+                    .child(column().w(px(main)).flex_none().children(setup).children(office))
+                    .child(column().w(px(side)).flex_none().child(queue).child(watch).child(recent))
+            }
+            None => {
+                let (queue, watch, recent) = self.watch_cards(opened, content_width(self.width), cx);
+                let is_waiting = self.waits_for_me(opened) > 0;
+                let (above, below) = if is_waiting { (Some(queue), None) } else { (None, Some(queue)) };
+                let page = column().w_full().children(above).children(setup).children(office);
+                page.children(below).child(watch).child(recent)
+            }
         }
     }
 
+    /// Nama ruang kerja dan peran penggunanya. Yang jarang dipakai ada di menunya.
+    #[cfg(not(feature = "pilot"))]
+    fn workspace_menu(&self, opened: &OpenedWorkspace, cx: &mut Context<Self>) -> Div {
+        let palette = theme::now();
+        let place = place(&opened.title, &opened.role);
+        let menu = || {
+            panel()
+                .id("menu-ruang-isi")
+                .role(Role::Group)
+                .aria_label("Menu ruang kerja")
+                .occlude()
+                .absolute()
+                .top(px(34.))
+                .left_0()
+                .w(px(300.))
+                .p_3()
+                .bg(palette.raised)
+                .shadow(theme::lift(36.))
+                .flex()
+                .flex_col()
+                .gap_2()
+                // Klik di luar hanya menutup menunya, tidak menekan yang ada di bawahnya.
+                .on_mouse_down_out(cx.listener(|shell, _, window, cx| {
+                    shell.toggle_workspace_menu(window, cx);
+                    cx.stop_propagation();
+                }))
+                .child(widgets::line("ruang-nama", opened.title.clone()).font_weight(FontWeight::SEMIBOLD))
+                .child(muted("milik", format!("{} · peran Anda {}", opened.tenant_name, role(&opened.role))))
+                .child(
+                    icon_button(
+                        "tutup",
+                        Icon::Close,
+                        "Tutup ruang kerja",
+                        Look::Secondary,
+                        self.busy.is_none(),
+                        cx.listener(|shell, _, window, cx| shell.close(window, cx)),
+                    )
+                    .focused_by(&self.menu_choice)
+                    .w_full(),
+                )
+        };
+        let trigger = button(
+            "menu-ruang",
+            place,
+            Look::Plain,
+            true,
+            cx.listener(|shell, _, window, cx| shell.toggle_workspace_menu(window, cx)),
+        )
+        .focused_by(&self.menu_button)
+        .aria_label(format!("Ruang kerja {} · {}", opened.title, office_role(&opened.role)))
+        .aria_expanded(self.has_workspace_menu)
+        .h(px(28.))
+        .px_2()
+        .gap_1()
+        .text_size(px(15.))
+        .text_color(palette.focus)
+        .child(icon(if self.has_workspace_menu { Icon::Up } else { Icon::Down }, 16., palette.focus));
+        div()
+            .relative()
+            .flex()
+            // Tulisannya sejajar dengan judul di atasnya.
+            .ml(px(-8.))
+            .child(trigger)
+            .when(self.has_workspace_menu, |area| area.child(gpui::deferred(menu())))
+    }
+
+    /// Uji coba hanya punya satu ruang kerja, jadi tidak ada tempat lain untuk dituju.
+    #[cfg(feature = "pilot")]
+    fn workspace_menu(&self, opened: &OpenedWorkspace, _: &mut Context<Self>) -> Div {
+        muted("menu-ruang", place(&opened.title, &opened.role))
+            .text_size(px(15.))
+            .text_color(theme::now().focus)
+    }
+
     fn workspace(&self, opened: &OpenedWorkspace, cx: &mut Context<Self>) -> AnyElement {
-        let owner = format!("{} · peran Anda {}", opened.tenant_name, role(&opened.role));
         self.scroll
             .body()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap(px(GAP))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                title("judul", opened.title.clone())
-                                    .text_size(px(22.))
-                                    .line_height(px(28.))
-                                    .truncate(),
-                            )
-                            .child(muted("milik", owner).truncate()),
-                    )
-                    .child(button(
-                        "monitoring-tampil",
-                        if self.hides_watch { "Tampilkan monitoring" } else { "Sembunyikan monitoring" },
-                        Look::Plain,
-                        true,
-                        cx.listener(|shell, _, window, cx| shell.toggle_watch(window, cx)),
-                    ))
-                    // Uji coba hanya punya satu ruang kerja, jadi tidak ada tempat lain untuk dituju.
-                    .when(!cfg!(feature = "pilot"), |actions| {
-                        actions.child(button(
-                            "tutup",
-                            "Tutup ruang kerja",
-                            Look::Secondary,
-                            self.busy.is_none(),
-                            cx.listener(|shell, _, window, cx| shell.close(window, cx)),
-                        ))
-                    }),
+                    .child(title("judul", "Kantor").text_size(px(30.)).line_height(px(36.)))
+                    .child(self.workspace_menu(opened, cx)),
             )
             .children(Self::audit_warning(&opened.board))
             .children(self.bot_warning(&opened.board, cx))
-            .children(self.setup_card(opened, cx))
             .children(self.backup_offer(&opened.board, cx))
             .child(self.office_grid(opened, cx))
-            .child(self.recent_card(&opened.board, cx))
             .into_any_element()
     }
+}
+
+/// `Rencana kuartal pertama · Pemilik`, dipendekkan supaya tidak pernah lebih lebar dari jendelanya.
+fn place(title: &str, role: &str) -> String {
+    let title = if title.chars().count() > PLACE_CHARS {
+        format!("{}…", title.chars().take(PLACE_CHARS).collect::<String>().trim_end())
+    } else {
+        title.to_owned()
+    };
+    format!("{title} · {}", office_role(role))
+}
+
+/// Peran dengan huruf besar di depannya.
+fn office_role(name: &str) -> String {
+    let mut letters = role(name).chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
 /// Memudar masuk sambil naik sedikit. Saat gerakan dikurangi, GPUI langsung memakai akhirnya.

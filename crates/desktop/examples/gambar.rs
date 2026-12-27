@@ -22,7 +22,7 @@ use common::{
     tenants, until,
 };
 use cosmus_app_core::{
-    Action, AgendaAccess, AppService, Confirmation, ControlKind, Definition, Delivery, Device,
+    Action, AgendaAccess, AgentDraft, AppService, Confirmation, ControlKind, Definition, Delivery, Device,
     DeviceSettings, Expect, NewModel, NewReview, OfficeView, PlanRequest, ReportPolicy, RuleAction,
     RuleDraft, RuleFilter, Source, SourceKey, SourcePolicy, StepDraft, TaskDraft, Terms, Theme, View,
     automation::ActionKey,
@@ -43,8 +43,11 @@ use secrecy::SecretString;
 /// Izinkan atau hentikan. Profil uji coba tidak punya keduanya.
 const AUTOMATION: usize = if cfg!(feature = "pilot") { 0 } else { 1 };
 
-/// Tab sampai tombol izin pertama di Kantor, sesudah header, rail, dan dua tombol judulnya.
-const WAITED_PERMISSION: usize = AUTOMATION + 14;
+/// Tab sampai tombol izin pertama di Kantor, sesudah header, rail, dan menu ruang kerjanya.
+const WAITED_PERMISSION: usize = AUTOMATION + 13;
+
+/// Tab sampai "Nanti saja" di kartu persiapan.
+const LATER: usize = WAITED_PERMISSION;
 
 struct Camera {
     cx: VisualTestAppContext,
@@ -100,6 +103,13 @@ impl Camera {
         self.tab(window, before + index + 3);
         self.press(window, "enter");
         self.wait(window, screen);
+    }
+
+    /// Membuka persetujuan yang pertama menunggu lewat tombol di header, yang tidak ada di Kantor.
+    fn review(&mut self, window: WindowHandle<Shell>) {
+        self.turn_to(window, Screen::Crew);
+        self.press(window, "tab enter");
+        self.wait(window, Screen::Workflows);
     }
 
     fn tab(&mut self, window: WindowHandle<Shell>, times: usize) {
@@ -467,8 +477,7 @@ fn flows(camera: &mut Camera) {
     let ask = |camera: &mut Camera, area, name: &str| {
         let window = camera.open(&back, area);
         std::thread::sleep(Duration::from_millis(100));
-        camera.press(window, "tab enter");
-        camera.wait(window, Screen::Workflows);
+        camera.review(window);
         std::thread::sleep(Duration::from_millis(300));
         camera.shoot(window, name);
         window
@@ -588,6 +597,109 @@ fn crew(camera: &mut Camera) {
     camera.shoot_later(window, "34-kantor-gelap");
 }
 
+/// Halaman Kantor pada tiap ukuran jendela yang dijanjikan, dengan satu hasil yang menunggu dan riwayat yang berisi.
+fn office(camera: &mut Camera, part: &str) {
+    let back = Backstage::new();
+    back.sign_in(|a| a.userinfo["tenants"] = tenants(&["Alfa Sentosa"]));
+    let app = &back.app;
+    let id = app.create_workspace("Alfa Sentosa", "Rencana kuartal pertama", &new_id()).unwrap();
+    app.open_workspace(&id).unwrap();
+    // Pekerja latarnya ikut jendela pertama.
+    let window = camera.open(&back, wide());
+    camera.wait(window, Screen::Workspace);
+    if part == "kantor" {
+        camera.shoot_later(window, "40-kantor-baru");
+    }
+    app.create_example(&new_id()).unwrap();
+    let board = || app.opened().unwrap().unwrap().board;
+    let run = |index: usize| {
+        let wanted = board().tasks[index].clone();
+        app.start_task(&wanted.id, wanted.version, None, &[], &new_id()).unwrap();
+        until("hasil siap ditinjau", || board().tasks[index].status == TaskStatus::Review);
+        app.look(View { task_id: Some(wanted.id), ..board().view.clone() }).unwrap();
+    };
+    let answer = |index: usize, decision, note| {
+        let run_id = board().detail.as_ref().unwrap().runs[0].id.clone();
+        let expected_version = board().tasks[index].version;
+        app.review(&NewReview { run_id: &run_id, expected_version, decision, note }).unwrap();
+    };
+    run(0);
+    answer(0, Decision::RevisionRequested, "Sebutkan juga gerainya.");
+    run(0);
+    answer(0, Decision::Approved, "");
+    run(1);
+    app.decline_backup().unwrap();
+    let shoot = |camera: &mut Camera, (width, height): (f32, f32), name: String| {
+        let window = camera.open(&back, size(px(width), px(height)));
+        camera.wait(window, Screen::Workspace);
+        // "Nanti saja" di kartu persiapan. Di jendela sempit ada satu tombol di depannya, dan di satu kolom antreannya
+        // juga di depannya.
+        camera.tab(window, LATER + usize::from(width < 1120.) + usize::from(width < 978.));
+        camera.press(window, "enter");
+        // Bagian CPU baru terbaca pada cuplikan kedua.
+        for _ in 0..2 {
+            back.pass(150_000);
+            std::thread::sleep(Duration::from_millis(1100));
+        }
+        camera.shoot(window, &name);
+    };
+    match part {
+        "kantor" => {
+            for area in [(720., 560.), (1024., 768.), (1280., 800.), (1440., 900.), (1920., 1080.)] {
+                shoot(camera, area, format!("41-kantor-{}", area.0));
+            }
+        }
+        "kantor-penuh" => {
+            shoot(camera, (720., 1900.), "41b-kantor-720-penuh".into());
+            shoot(camera, (1024., 1700.), "41b-kantor-1024-penuh".into());
+            app.show_office_as(OfficeView::List, false).unwrap();
+            shoot(camera, (1280., 800.), "41c-kantor-daftar".into());
+        }
+        "kantor-tema" => {
+            for is_glass in [false, true] {
+                back.os.is_glass.store(is_glass, SeqCst);
+                for (theme, name) in [(Theme::Dark, "gelap"), (Theme::Light, "terang")] {
+                    let settings = DeviceSettings { theme, ..DeviceSettings::default() };
+                    app.change_device_settings(&settings).unwrap();
+                    let name = format!("42-kantor-{name}{}", if is_glass { "-kaca" } else { "" });
+                    shoot(camera, (1280., 800.), name);
+                }
+            }
+        }
+        _ => crowded(camera, &back, shoot),
+    }
+}
+
+/// Nama yang panjang, lima belas agen, dan lebih banyak permintaan daripada yang muat di antreannya.
+fn crowded(camera: &mut Camera, back: &Backstage, shoot: impl Fn(&mut Camera, (f32, f32), String)) {
+    let app = &back.app;
+    let opened = || app.opened().unwrap().unwrap();
+    let role = opened().office.agents[0].role_key.clone();
+    let name = "Wulandari Kusumaningrum Prawirodirdjo";
+    let project_id = opened().board.view.project_id.clone().unwrap();
+    for (index, sprite) in ["tessa", "bayu", "luma", "raka", "mira"].into_iter().enumerate() {
+        let id = app.create_agent(&AgentDraft { name, role_key: &role, sprite }, &new_id()).unwrap();
+        let title = format!(
+            "Susun rencana promosi kopi susu gula aren untuk {} gerai di Jawa Timur dan Bali sampai akhir tahun",
+            index + 3
+        );
+        let draft = TaskDraft {
+            title: &title,
+            instructions: "Tulis singkat.",
+            agent_id: Some(&id),
+            template: Template::Brief,
+            waits_for: &[],
+            terms: Terms::default(),
+        };
+        app.create_task(&project_id, &draft, &new_id()).unwrap();
+        let task = || opened().board.tasks.iter().find(|task| task.title == title).unwrap().clone();
+        app.start_task(&task().id, task().version, None, &[], &new_id()).unwrap();
+        until("hasil siap ditinjau", || task().status == TaskStatus::Review);
+    }
+    shoot(camera, (1280., 1000.), "43-kantor-ramai".into());
+    shoot(camera, (1024., 1000.), "43-kantor-ramai-1024".into());
+}
+
 /// Aplikasi yang tidak menyebutkan kontrolnya, jadi dibaca dan ditekan lewat layar.
 fn on_screen(camera: &mut Camera) {
     let tall = size(px(1280.), px(1400.));
@@ -612,7 +724,7 @@ fn on_screen(camera: &mut Camera) {
     // Sampai tombol Workflow aplikasi, lalu `tabs` lagi dari awal layar itu.
     let enter = |camera: &mut Camera, area, tabs: usize| {
         let window = camera.open(&back, area);
-        camera.turn_past(window, 1, Screen::Tasks);
+        camera.turn_to(window, Screen::Tasks);
         camera.tab(window, 1 + 10);
         camera.press(window, "enter");
         camera.wait(window, Screen::Workflows);
@@ -663,8 +775,7 @@ fn on_screen(camera: &mut Camera) {
         for (area, name) in [(wide(), name.to_owned()), (size(px(720.), px(560.)), format!("{name}-720"))] {
             let window = camera.open(&back, area);
             std::thread::sleep(Duration::from_millis(100));
-            camera.press(window, "tab enter");
-            camera.wait(window, Screen::Workflows);
+            camera.review(window);
             std::thread::sleep(Duration::from_millis(300));
             camera.shoot(window, &name);
         }
@@ -683,7 +794,7 @@ fn on_screen(camera: &mut Camera) {
     app.start_task(&task_id, task().version, None, &[], &new_id()).unwrap();
     until("usulannya siap", || task().status == TaskStatus::Review);
     let window = camera.open(&back, tall);
-    camera.turn_past(window, 1, Screen::Tasks);
+    camera.turn_to(window, Screen::Tasks);
     camera.shoot_later(window, "23e-tugas-rencana");
     let run_id = board().detail.as_ref().unwrap().runs[0].id.clone();
     app.accept_plan(&run_id).unwrap();
@@ -811,7 +922,7 @@ fn material(camera: &mut Camera) {
             (size(px(720.), px(1500.)), format!("{name}-720")),
         ] {
             let window = camera.open(&back, area);
-            camera.turn_past(window, 1, Screen::Tasks);
+            camera.turn_to(window, Screen::Tasks);
             camera.shoot_later(window, &name);
         }
     };
@@ -1047,6 +1158,11 @@ fn main() {
     }
     if wants("agen") {
         crew(&mut camera);
+    }
+    for part in ["kantor", "kantor-penuh", "kantor-tema", "kantor-ramai"] {
+        if wants(part) {
+            office(&mut camera, part);
+        }
     }
     if wants("cloud") {
         cloud(&mut camera);

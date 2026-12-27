@@ -394,7 +394,7 @@ impl Shell {
         }
         let id = id.to_owned();
         let help = "Perubahan sesudah tanggal data ini tidak ada di dalamnya. Izin aplikasi, model cloud, aturan \
-                    Inbox, dan chat Telegram di dalamnya dimatikan dulu, karena mungkin sudah pernah dicabut.";
+                    kotak masuk, dan chat Telegram di dalamnya dimatikan dulu, karena mungkin sudah pernah dicabut.";
         offer.child(notice("buka-lama-bantuan", &Notice::new(Tone::Attention, help))).child(self.yes_or_no(
             "ya-buka-lama",
             "Ya, buka data ini",

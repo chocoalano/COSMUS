@@ -91,7 +91,7 @@ fn behind(window: &mut Window, sql: &str) {
     let storage = Workspace::open(&window.back.data, &*window.back.vault, &binding).unwrap();
     storage.connection().execute_batch(sql).unwrap();
     window.click("menu-kantor");
-    window.click("tutup");
+    window.leave();
     window.click("buka-0");
     window.wait(Screen::Workspace);
 }

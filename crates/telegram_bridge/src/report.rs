@@ -91,6 +91,20 @@ cosmus_domain::keyed! {
         NoResult = "no_result",
         /// Tombol kerja yang sudah dipakai, kedaluwarsa, atau diganti.
         OldButton = "old_button",
+        /// Kalimat biasa, dan tidak ada tugas yang menunggunya.
+        NobodyWaits = "nobody_waits",
+        /// Tugas yang dijawab masih dikerjakan atau masih menunggu bahannya.
+        NoResultYet = "no_result_yet",
+        /// Tugas yang dijawab sudah disetujui.
+        AlreadyDone = "already_done",
+        /// Terlalu panjang, atau memuat karakter yang tidak terlihat.
+        BadText = "bad_text",
+        /// Kalimat yang hanya setuju atau menolak. Itu selalu lewat tombol.
+        UseButton = "use_button",
+        /// Perintah membalas tanpa nama percakapan yang dikenal.
+        WhichChat = "which_chat",
+        /// Lebih dari satu percakapan cocok dengan yang ditulis orangnya.
+        ManyChats = "many_chats",
     }
 }
 
@@ -483,7 +497,9 @@ pub(crate) const fn refusal(why: Why) -> &'static str {
         }
         Why::CodeUsage => "Tulis perintahnya lalu delapan karakter kode tugas. Lihat kodenya dengan /tasks.",
         Why::ReviseUsage => {
-            "Tulis /revise lalu kode tugas dan catatannya, misalnya /revise 1a2b3c4d tambahkan angka tiap toko."
+            "Tulis catatannya sesudah /revise, misalnya /revise tambahkan angka tiap toko. Atau cukup balas pesan \
+             tugasnya dengan kalimat biasa. Kode tugas, misalnya /revise 1a2b3c4d catatannya, hanya perlu untuk tugas \
+             yang lebih lama."
         }
         Why::NoAgent => "Tidak ada agen dengan nama itu. Lihat namanya dengan /agents.",
         Why::AgentInactive => "Agen itu sedang nonaktif. Pilih agen lain, atau aktifkan di komputer.",
@@ -501,12 +517,33 @@ pub(crate) const fn refusal(why: Why) -> &'static str {
         Why::AppChanged => "Aplikasinya baru diperbarui atau diganti.",
         Why::NeedsControls => "COSMUS belum mendapat izin Aksesibilitas di komputer.",
         Why::NeedsScreen => "COSMUS belum mendapat izin Perekaman Layar di komputer.",
-        Why::Asleep => "Komputernya terkunci atau sedang tidur.",
+        Why::Asleep => "Komputernya terkunci atau sedang tidur. Buka dulu, lalu ulangi.",
         Why::NoResult => "Tugas itu belum punya hasil.",
         Why::OldButton => {
             "Tombol ini tidak berlaku lagi. Minta lagi persetujuannya dengan /approvals, hasilnya dengan /result, atau \
              pengirimannya ke cloud dengan /work."
         }
+        Why::NobodyWaits => {
+            "Belum ada tugas yang menunggu jawaban Anda, jadi kalimat ini tidak dikerjakan. Balas pesan sebuah tugas \
+             untuk menjawabnya, atau awali dengan nama agen untuk memberi tugas baru, misalnya: Mira rangkum laporan \
+             minggu ini. Lihat namanya dengan /agents."
+        }
+        Why::NoResultYet => {
+            "Tugas itu belum sampai ke hasilnya. Tunggu jawaban agennya di sini, lalu balas pesan itu."
+        }
+        Why::AlreadyDone => {
+            "Tugas itu sudah selesai dan disetujui. Untuk pekerjaan baru, awali pesan Anda dengan nama agennya."
+        }
+        Why::UseButton => {
+            "Kalimat biasa tidak pernah menyetujui atau menolak. Tekan tombol di bawah pesannya, atau tulis apa yang \
+             perlu diubah."
+        }
+        Why::BadText => {
+            "Teksnya terlalu panjang atau memuat karakter yang tidak terlihat. Tulis ulang lebih singkat, tanpa emoji \
+             gabungan."
+        }
+        Why::WhichChat => "Belum jelas percakapan mana yang harus dibalas.",
+        Why::ManyChats => "Lebih dari satu percakapan cocok dengan nama itu.",
         Why::NoTalks => "Daftar percakapannya tidak terbaca.",
         Why::NoReader => "Pembaca layar di komputer sedang tidak bekerja.",
     }

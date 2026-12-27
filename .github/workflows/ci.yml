@@ -53,6 +53,9 @@ jobs:
       - name: Perl untuk OpenSSL
         if: runner.os == 'Windows'
         run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
+      - name: Jendela obrolan untuk tes rantai
+        if: runner.os == 'macOS'
+        run: cargo build --locked -p cosmus-platform-bridge --example obrolan
       - run: scripts/check.sh code
         env:
           # Mesin ini tidak dipakai orang, jadi aplikasi lain boleh sungguh diklik dan diketik.

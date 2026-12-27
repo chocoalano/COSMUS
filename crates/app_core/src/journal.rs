@@ -63,6 +63,7 @@ pub const EVENTS: &[&str] = &[
     "order.failed",
     "run.unsaved",
     "step.unsaved",
+    "report.unsaved",
     "copy.made",
     "copy.failed",
     "anchor.failed",
@@ -199,6 +200,32 @@ mod tests {
         assert!(!text.contains("Budi"), "{text}");
         assert!(text.contains("0198f3a0-0000-7000-8000-000000000001") && text.contains("MODEL_TIMEOUT"));
         assert_eq!(journal.recent()[0].at_ms, 2, "yang terbaru lebih dulu");
+    }
+
+    /// Nama yang belum terdaftar menghentikan pekerja yang mencatatnya, tepat saat ada yang gagal.
+    #[test]
+    fn every_name_that_is_written_is_known() {
+        let mut names = Vec::new();
+        let mut paths = vec![PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+        while let Some(path) = paths.pop() {
+            if path.is_dir() {
+                paths.extend(fs::read_dir(path).unwrap().map(|entry| entry.unwrap().path()));
+                continue;
+            }
+            let source = fs::read_to_string(path).unwrap();
+            let calls = source.split("journal.").skip(1);
+            for call in
+                calls.filter(|call| ["note(", "failure(", "run("].iter().any(|kind| call.starts_with(kind)))
+            {
+                let name = call.split('"').nth(1).unwrap().to_owned();
+                assert!(EVENTS.contains(&name.as_str()), "{name} belum ada di EVENTS");
+                names.push(name);
+            }
+        }
+        // Yang ini dicatat lewat `crash`.
+        for name in EVENTS.iter().filter(|name| **name != "part.crashed") {
+            assert!(names.iter().any(|written| written == name), "{name} tidak pernah dicatat");
+        }
     }
 
     #[test]

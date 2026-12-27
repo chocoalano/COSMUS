@@ -108,6 +108,14 @@ mod macos {
                 desktop.input_permission()
             );
             has_passed &= check_on("program lain", &other);
+            let replies: [Check; 4] = [
+                ("sends_exactly_what_was_shown", |stage| sends_a_reply(stage, true)),
+                ("sends_to_a_field_the_app_names", |stage| sends_a_reply(stage, false)),
+                ("leaves_what_the_person_was_writing", leaves_what_the_person_was_writing),
+                ("sends_nothing_to_a_name_that_is_not_there", sends_nothing_to_a_name_that_is_not_there),
+            ];
+            has_passed &=
+                replies.map(|check| passes(check, "program lain", &other)).into_iter().all(|is_ok| is_ok);
         }
         // Sesudah ini pembaca cadangannya tetap dipakai.
         Stage::Own.desktop().prefer_quick_reader();
@@ -158,6 +166,42 @@ mod macos {
         let found: Vec<_> = names.iter().map(|name| chat_of(name)).collect();
         assert!(found.len() >= IN_VIEW, "yang ditemukan {names:?}");
         assert_eq!(found, (0..found.len()).map(Some).collect::<Vec<_>>(), "{names:?}");
+    }
+
+    const REPLY: &str = "Baik, stok kopinya saya cek sore ini.";
+
+    fn reply(stage: &Stage, name: &str) -> Outcome {
+        let reply = Action::ScreenReply { window: None, name: name.into(), value: REPLY.into() };
+        stage.desktop().perform(World::of(reply).authorize().unwrap(), &|| true)
+    }
+
+    /// Hanya di program lain, di mesin yang tidak dipakai orang: ketikannya sungguhan.
+    fn sends_a_reply(stage: &Stage, are_buttons: bool) {
+        stage.start(are_buttons);
+        let outcome = reply(stage, "Tim Gudang Surabaya");
+        let sent = stage.ask("terkirim");
+        assert_eq!(
+            (outcome, sent),
+            (Outcome::Verified, format!("1: {REPLY}")),
+            "kolom {}",
+            stage.ask("kolom")
+        );
+        assert_eq!(stage.ask("kolom"), "");
+    }
+
+    fn leaves_what_the_person_was_writing(stage: &Stage) {
+        stage.start(true);
+        assert_eq!(stage.ask("kolom sebentar ya, saya"), "siap");
+        let outcome = reply(stage, "Tim Gudang Surabaya");
+        assert_eq!(outcome, Outcome::NotDone(BridgeError::Occupied));
+        assert_eq!((stage.ask("terkirim"), stage.ask("kolom")), (String::new(), "sebentar ya, saya".into()));
+    }
+
+    fn sends_nothing_to_a_name_that_is_not_there(stage: &Stage) {
+        stage.start(true);
+        let outcome = reply(stage, "Tim Gudang Malang");
+        assert!(matches!(outcome, Outcome::NotDone(_)), "{outcome:?}");
+        assert_eq!((stage.ask("terkirim"), stage.ask("kolom")), (String::new(), String::new()));
     }
 
     /// Pembaca cadangan sering salah huruf di layar biasa, termasuk di judul yang membuktikan percakapannya terbuka. Yang

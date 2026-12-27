@@ -94,6 +94,7 @@ objc2-app-kit = { workspace = true, features = [
   "NSApplication",
   "NSBox",
   "NSButton",
+  "NSCell",
   "NSClickGestureRecognizer",
   "NSColor",
   "NSControl",

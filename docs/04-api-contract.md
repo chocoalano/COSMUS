@@ -220,6 +220,7 @@ Satu run berisi paling banyak 20 langkah dan bekerja paling lama 10 menit. Waktu
 | `screen.press` | `target_id, mark` dan tulisan yang diharapkan baru muncul | `external_send`, apa pun tulisannya. |
 | `screen.scroll` | `target_id, window?, pane, way, pages` | `ui_write`. Membaca sambil menggulir 2 sampai 10 layar di satu bagian jendela. |
 | `screen.tour` | `target_id, window?, names[], way, pages` | `external_send`. Membuka 1 sampai 10 percakapan yang namanya tertulis di sini, lalu membaca 1 sampai 5 layar dari masing-masing. |
+| `screen.reply` | `target_id, window?, name` dan isi balasan | `external_send`. Membuka satu percakapan dengan nama persis itu, menulis di kolom pesannya yang kosong, lalu menekan Enter satu kali. Hanya dibuat dari tombol **Kirim** di chat, dan tidak bisa ditulis di workflow. |
 | `task.run_model` | `task_id, model_profile_id, context[]` dan limits | Snapshot run model. Rute cloud termasuk `external_send` dan disetujui per run. Belum didukung, dan rencana yang memuatnya ditolak. |
 
 Pembayaran, transfer, penghapusan, login, dan pemberian izin tidak pernah ditekan, apa pun persetujuannya, dan diserahkan kepada pengguna. Yang dinilai adalah nama tombol, jenis kontrol, jendela, dan tulisan di sekitarnya. **OK** pada dialog penghapusan karena itu ditolak, sedangkan baris **Sales Order** di daftar menu boleh dibuka. Bila akibatnya tidak bisa dinilai, langkahnya ditahan dengan `impact_unknown`. Tombol tanpa tanda selesai selalu berakhir `needs_confirmation`, karena COSMUS tidak bisa membuktikan akibatnya.
@@ -262,6 +263,9 @@ Run yang tidak selesai menyimpan alasannya di `workflow_runs.error_code` dengan 
 | `run_active`, `budget_exceeded` | `INVALID_STATE` |
 | `rejected` | — Orang menolak rencana atau langkahnya. |
 | `not_done` | — Aplikasi menolak aksinya. Pasti tidak ada efek. |
+| `field_occupied` | — Kolom pesannya sudah berisi tulisan. Tidak ada yang diketik. |
+| `text_altered` | — Tulisan di kolom pesan berbeda dari yang disetujui, jadi ditarik lagi dan tidak dikirim. |
+| `not_sent` | — Aplikasinya tidak menerima Enter. Tulisannya ditarik lagi. |
 | `uncertain` | — Efeknya mungkin terjadi, dan orang harus memastikannya. |
 | `partial` | — Ketikannya berhenti di tengah, dan orang harus memeriksa isi kolomnya. |
 | `paused`, `restarted` | — COSMUS terkunci atau tertutup di sela langkah. Run bisa dilanjutkan. |
@@ -316,14 +320,14 @@ Perintah berikut hanya dilayani untuk chat yang mengelola tim. Kode tugas adalah
 | Input Bot | Penerjemahan |
 | --- | --- |
 | `/agents` | Semua agen, perannya, tugas yang sedang dikerjakan, dan jumlah yang menunggu. |
-| `/task <agen> <tugas>` atau `@agen tugas` | Buat tugas di proyek **Dari Telegram** dan kerjakan di perangkat ini. Tanpa model lokal, pengirimannya ke cloud ditanyakan. Bila tugasnya menyebut aplikasi sebagai sumbernya, tugasnya menunggu sampai aplikasinya dibaca. Dengan **Langsung baca** semuanya berjalan tanpa pertanyaan. Tanpa itu, pembacaannya ditanyakan. Izin yang belum ada disebut satu kali, dan tugasnya berlanjut sendiri sesudahnya, paling lama 24 jam. |
+| `/task <agen> <tugas>` atau `@agen tugas` | Buat tugas di proyek **Dari Telegram** dan kerjakan di perangkat ini. Tanpa model lokal, pengirimannya ke cloud ditanyakan. Bila tugasnya menyebut aplikasi sebagai sumbernya, tugasnya menunggu sampai aplikasinya dibaca. Dengan **Langsung baca** semuanya berjalan tanpa pertanyaan. Tanpa itu, pembacaannya ditanyakan. Perencana menerima tugasnya, pelaksana mengerjakan, dan pemeriksa memeriksa sebelum hasilnya dikirim. Permintaan membalas percakapan berakhir dengan balasan bertombol **Kirim**. Izin yang belum ada disebut satu kali, dan tugasnya berlanjut sendiri sesudahnya, paling lama 24 jam. |
 | `/tasks` | Tugas yang belum selesai, dengan agen dan kodenya. |
 | `/result <kode>` | Kirim lagi hasil terakhirnya. |
 | `/revise <kode> <catatan>` | Minta revisi dan langsung kerjakan lagi. Bila bahannya belum ada, aplikasinya dibaca dulu. |
 | `/accept <kode>` | Setujui hasilnya. |
 | `/work <kode> [cloud]` | Kerjakan tugas yang siap. Bila bahannya belum ada, aplikasinya dibaca dulu. |
 | `/approvals` | Tanyakan lagi semua yang menunggu, dengan nilai lengkapnya. |
-| Tombol kerja | **Setujui**, **Setujui dan kerjakan**, **Setujui dan tugaskan**, **Baca aplikasinya dan lanjutkan**, **Kirim isi**, **Kirim ke cloud**, dan **Jangan kirim**. Terikat pada pesan yang memuatnya. Tombol cloud berlaku lima menit, yang lain 24 jam. **Kirim isi** dan **Kirim ke cloud** ditolak selama aplikasi terkunci, dan tombolnya belum terpakai. **Baca aplikasinya dan lanjutkan** mencatat perintah membaca, yang menunggu bila belum bisa dikerjakan. Jawaban yang diawali **BELUM BISA:** hanya punya **Baca aplikasinya dan lanjutkan**, dan hanya bila aplikasinya bisa dibaca. |
+| Tombol kerja | **Setujui**, **Setujui dan kerjakan**, **Setujui dan tugaskan**, **Baca aplikasinya dan lanjutkan**, **Kirim isi**, **Kirim ke cloud**, **Kirim**, dan **Jangan kirim**. Terikat pada pesan yang memuatnya. Tombol cloud berlaku lima menit, yang lain 24 jam. **Kirim isi** ditolak selama aplikasi terkunci, dan tombolnya belum terpakai. **Kirim ke cloud** dan **Kirim** tetap berlaku selama komputernya sendiri tidak terkunci. **Kirim** mengirim satu balasan percakapan persis seperti yang tampil. **Baca aplikasinya dan lanjutkan** mencatat perintah membaca, yang menunggu bila belum bisa dikerjakan. Jawaban yang diawali **BELUM BISA:** hanya punya **Baca aplikasinya dan lanjutkan**, dan hanya bila aplikasinya bisa dibaca. |
 
 Kabar yang datang tanpa diminta: tugas diterima, dimulai, selesai, gagal, dihentikan, disetujui, direvisi, diubah, dan diarsipkan; langkah dan akhir tiap run; pertanyaan persetujuan; COSMUS terkunci, otomasi dihentikan atau diizinkan lagi; agen bergabung, dinonaktifkan, aktif lagi, atau keluar; dan jadwal yang tidak berjalan pada waktunya. Tiap perubahan dikabarkan satu kali.
 

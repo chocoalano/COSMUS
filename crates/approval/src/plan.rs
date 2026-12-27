@@ -15,7 +15,7 @@ use thiserror::Error;
 
 use crate::{
     Digest, Standing, canonical, is_prohibited,
-    risk::{looks_same, stays_local, words},
+    risk::{looks_same, plain, stays_local, words},
     standing,
 };
 
@@ -273,6 +273,15 @@ pub enum Action {
         /// Layar yang dibaca dari tiap percakapan.
         pages: u8,
     },
+    /// Membuka percakapan `name`, menulis tepat `value` di kolom pesannya, lalu menekan Enter sekali. Tidak dikirim bila
+    /// judul percakapan atau isi kolomnya tidak persis seperti ini.
+    #[serde(rename = "screen.reply")]
+    ScreenReply {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<String>,
+        name: String,
+        value: String,
+    },
 }
 
 impl Action {
@@ -288,6 +297,7 @@ impl Action {
             Self::ScreenPress { .. } => ActionKey::ScreenPress,
             Self::ScreenScroll { .. } => ActionKey::ScreenScroll,
             Self::ScreenTour { .. } => ActionKey::ScreenTour,
+            Self::ScreenReply { .. } => ActionKey::ScreenReply,
         }
     }
 
@@ -322,6 +332,7 @@ impl Action {
                 | Self::ScreenPress { .. }
                 | Self::ScreenScroll { .. }
                 | Self::ScreenTour { .. }
+                | Self::ScreenReply { .. }
         )
     }
 
@@ -346,6 +357,7 @@ impl Action {
                 | Self::ScreenPress { .. }
                 | Self::ScreenScroll { .. }
                 | Self::ScreenTour { .. }
+                | Self::ScreenReply { .. }
         )
     }
 
@@ -362,11 +374,14 @@ impl Action {
     /// Teks yang akan ditulis ke aplikasinya.
     pub const fn value(&self) -> Option<&String> {
         match self {
-            Self::SetText { value, .. } | Self::ScreenType { value, .. } => Some(value),
+            Self::SetText { value, .. }
+            | Self::ScreenType { value, .. }
+            | Self::ScreenReply { value, .. } => Some(value),
             _ => None,
         }
     }
 
+    /// Balasan tidak ikut, karena isinya harus tetap seperti yang diperiksa dan ditunjukkan.
     pub const fn value_mut(&mut self) -> Option<&mut String> {
         match self {
             Self::SetText { value, .. } | Self::ScreenType { value, .. } => Some(value),
@@ -388,7 +403,8 @@ impl Action {
             Self::Invoke { .. }
             | Self::ScreenType { .. }
             | Self::ScreenPress { .. }
-            | Self::ScreenTour { .. } => Risk::ExternalSend,
+            | Self::ScreenTour { .. }
+            | Self::ScreenReply { .. } => Risk::ExternalSend,
         }
     }
 
@@ -409,7 +425,11 @@ impl Action {
                     PlanError::BadPages
                 });
             }
+            Self::ScreenReply { name, value, .. } if !is_whole_name(name) || !is_typable(value) => {
+                return Err(if is_typable(value) { PlanError::BadName } else { PlanError::BadValue });
+            }
             Self::ScreenTour { window, .. }
+            | Self::ScreenReply { window, .. }
             | Self::Focus { window }
             | Self::ScreenRead { window }
             | Self::ScreenScroll { window, .. } => {
@@ -453,6 +473,12 @@ fn are_distinct(names: &[String]) -> bool {
     (1..=TOUR_NAMES).contains(&names.len())
         && names.iter().all(is_clear)
         && names.iter().enumerate().all(|(at, name)| !names[..at].iter().any(|other| looks_same(name, other)))
+}
+
+/// Nama yang terpotong bisa milik beberapa orang, dan yang tanpa huruf atau angka cocok dengan apa saja.
+fn is_whole_name(name: &str) -> bool {
+    let is_cut = name.trim_end().ends_with('…') || name.trim_end().ends_with("..");
+    !is_cut && is_readable(name, LABEL_CHARS) && plain(name).contains(char::is_alphanumeric)
 }
 
 impl Expect {
@@ -581,6 +607,8 @@ pub enum PlanError {
     BadPages,
     #[error("sebutkan 1 sampai 10 nama percakapan yang berbeda")]
     BadNames,
+    #[error("nama penerimanya terpotong atau tidak terbaca")]
+    BadName,
 }
 
 impl Plan {
@@ -610,7 +638,8 @@ impl Plan {
             let is_from_before = |taken: &Taken| {
                 (1..self.number(index + 1)).contains(&taken.number) && is_readable(&taken.name, LABEL_CHARS)
             };
-            if taken.as_ref().is_some_and(|taken| action.value().is_none() || !is_from_before(taken)) {
+            let may_take = action.value().is_some() && action.key() != ActionKey::ScreenReply;
+            if taken.as_ref().is_some_and(|taken| !may_take || !is_from_before(taken)) {
                 return Err(PlanError::BadValue);
             }
             if wait_s.is_some_and(|seconds| !(1..=LONGEST_APPEAR_SECONDS).contains(&seconds)) {
@@ -706,6 +735,11 @@ impl Plan {
                 scope["names"] = json!(names);
                 scope["way"] = to_value(way);
                 scope["pages"] = json!(pages);
+            }
+            Action::ScreenReply { window, name, value } => {
+                scope["window"] = json!(window);
+                scope["name"] = json!(name);
+                scope["value"] = json!(Digest::of_text(value).to_string());
             }
             Action::ScreenType { mark, place, value } => {
                 scope["mark"] = to_value(mark);

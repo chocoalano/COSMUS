@@ -127,10 +127,10 @@ fn the_first_source_is_switched_on_by_a_person(cx: &mut TestAppContext) {
     let app = window.back.app.clone();
     let task = app.create_task(&board(&window).projects[0].id, &draft, &new_id()).unwrap();
     app.start_task(&task, 1, None, &[], &new_id()).unwrap();
-    window.wait_for("Inbox, 1 belum dibaca");
+    window.wait_for("Kotak masuk, 1 belum dibaca");
     window.click("notif-0");
     window.wait_for("Hasil siap ditinjau");
-    window.assert_hidden("Inbox, 1");
+    window.assert_hidden("Kotak masuk, 1");
     assert_eq!(board(&window).inbox.notifications[0].state, NoticeState::Read);
     // Judulnya tidak disimpan kecuali diminta.
     window.wait_for("Judulnya tidak disimpan");
@@ -416,7 +416,7 @@ fn what_is_dismissed_or_emptied_stays_away(cx: &mut TestAppContext) {
     event(&mut window, "a", "Rapat");
     window.click("notif-0");
     window.click("belum-dibaca");
-    window.wait_for("Inbox, 1 belum dibaca");
+    window.wait_for("Kotak masuk, 1 belum dibaca");
     window.click("abaikan");
     window.wait_for("Diabaikan");
     assert_eq!(board(&window).inbox.unread, 0);
@@ -463,7 +463,7 @@ fn each_role_sees_only_the_controls_it_may_use(cx: &mut TestAppContext) {
         let sql = format!("UPDATE workspace_members SET role = '{role}' WHERE principal_id <> 'lain'");
         storage(&window).connection().execute_batch(&sql).unwrap();
         window.click("menu-kantor");
-        window.click("tutup");
+        window.leave();
         window.click("buka-0");
         window.wait(Screen::Workspace);
         window.click("menu-inbox");

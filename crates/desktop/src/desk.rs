@@ -5,7 +5,7 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use cosmus_app_core::{
     AppError, AppGrant, AppService, Board, Continued, Errand, HandedOut, Hit, Model, ModelProfile, NewReview,
-    OpenedWorkspace, PAGE_CHARS, Part, Source, SuggestError, Task, TaskDraft, Terms, UsedSource, View,
+    OpenedWorkspace, PAGE_CHARS, Part, Run, Source, SuggestError, Task, TaskDraft, Terms, UsedSource, View,
     app_to_read, is_date, new_id,
     rules::{
         Ability, Decision, INSTRUCTION_CHARS, NOTE_CHARS, Priority, Role, Route, TITLE_CHARS, TaskStatus,
@@ -770,7 +770,8 @@ impl Shell {
         let Some(task) = self.chosen_task() else { return Vec::new() };
         let picked = self.desk.as_ref().and_then(|desk| desk.picked.get(&task.id)).cloned();
         picked.unwrap_or_else(|| {
-            let last = self.board().and_then(|board| board.detail.as_ref()?.runs.first());
+            let last =
+                self.board().and_then(|board| board.detail.as_ref()?.runs.iter().find(|run| !run.is_check));
             let last = last.map(|run| run.sources.clone()).unwrap_or_default();
             last.into_iter().filter(|source| !source.is_gone).collect()
         })
@@ -973,7 +974,12 @@ impl Shell {
     }
 }
 
-/// Hasil bisa ditinjau hanya untuk pengerjaan terbaru yang berhasil.
-pub(crate) fn is_reviewable(task: &Task, index: usize) -> bool {
-    task.status == TaskStatus::Review && index == 0
+/// Hasil bisa ditinjau hanya untuk pengerjaan terbaru yang berhasil. Pemeriksaan QA bukan hasil.
+pub(crate) fn is_reviewable(task: &Task, runs: &[Run], index: usize) -> bool {
+    task.status == TaskStatus::Review && latest_work(runs) == Some(index)
+}
+
+/// Pengerjaan terbaru yang berhasil, tanpa pemeriksaannya.
+fn latest_work(runs: &[Run]) -> Option<usize> {
+    runs.iter().position(|run| run.result.is_some() && !run.is_check)
 }

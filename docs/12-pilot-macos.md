@@ -70,7 +70,7 @@ Batasnya: lisensi diperiksa di perangkat, tanpa server. Pemilik produk tidak bis
 | Bagian | Uji coba | Alasannya |
 | --- | --- | --- |
 | Kantor, agen, peran, tugas, pengetahuan, hasil, riwayat, pemakaian, cadangan | Aktif | Lulus tes, dan alurnya diuji di macOS |
-| Aturan Inbox dari ruang kerja sendiri: menandai, membuat draf tugas | Aktif | Hanya membaca data lokal, dan drafnya menunggu orang |
+| Aturan Kotak masuk dari ruang kerja sendiri: menandai, membuat draf tugas | Aktif | Hanya membaca data lokal, dan drafnya menunggu orang |
 | Jadwal, tenggat, dan prioritas tugas | Aktif | Hanya membuat dan mengerjakan tugas di perangkat ini, berhenti saat lisensinya habis, dan hasilnya menunggu tinjauan. Menjadwalkan workflow aplikasi ikut ditahan |
 | Model lokal | Aktif | Diunduh dari Hugging Face, diperiksa hash-nya, dan dijalankan sungguhan di sandbox |
 | Membaca dan mengendalikan aplikasi lain, termasuk lewat layar | **Ditahan** | Klik dan ketikan ke aplikasi di proses lain belum pernah dibuktikan |

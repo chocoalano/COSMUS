@@ -42,6 +42,9 @@ keyed! {
         ScreenScroll = "screen.scroll",
         /// Membuka percakapan yang namanya disebut satu per satu, lalu membacanya seperti `ScreenScroll`.
         ScreenTour = "screen.tour",
+        /// Membuka satu percakapan, menulis di kolom pesannya, lalu mengirimnya. Hanya ditawarkan COSMUS sebagai jawaban
+        /// atas perintah membalas, jadi tidak bisa ditulis di workflow buatan orang atau usulan model.
+        ScreenReply = "screen.reply",
         /// Ada di skema, tetapi belum bisa direncanakan.
         RunModel = "task.run_model",
     }
@@ -132,7 +135,7 @@ keyed! {
 }
 
 impl ActionKey {
-    /// Yang bisa ditulis di workflow dan diizinkan pada sebuah aplikasi.
+    /// Yang bisa diizinkan pada sebuah aplikasi. Semuanya kecuali [`Self::ScreenReply`] juga bisa ditulis di workflow.
     pub const PLANNABLE: &'static [Self] = &[
         Self::Launch,
         Self::Focus,
@@ -144,6 +147,7 @@ impl ActionKey {
         Self::ScreenPress,
         Self::ScreenScroll,
         Self::ScreenTour,
+        Self::ScreenReply,
     ];
     /// Yang tidak mengubah apa pun di aplikasinya.
     pub const READING: &'static [Self] = &[Self::Read, Self::ScreenRead];

@@ -5,7 +5,7 @@ use cosmus_approval::Denied;
 use cosmus_domain::work::{Ability, Role};
 use cosmus_platform_bridge::OsSession;
 use cosmus_sso_client::Need;
-use cosmus_storage_sqlite::{Order, StoreError, Workspace};
+use cosmus_storage_sqlite::{Draft, Order, StoreError, Workspace};
 use cosmus_telegram_bridge::Why;
 
 use crate::{
@@ -50,9 +50,16 @@ pub enum Needed {
     App,
     Controls,
     Screen,
+    /// Balasannya sudah ditulis, tetapi mengirimnya belum diizinkan.
+    Sending,
 }
 
 impl Unmet {
+    pub(crate) fn to_send(draft: Draft) -> Self {
+        let Draft { app, target_id, agent_id, .. } = draft;
+        Self { needed: Needed::Sending, app: Some(app), target_id: Some(target_id), agent_id }
+    }
+
     fn of(order: &Order, why: Why) -> Option<Self> {
         let needed = match why {
             Why::AppNotReady => Needed::App,
@@ -71,6 +78,11 @@ impl Unmet {
 }
 
 impl Held {
+    /// Mencoba lagi pada putaran berikutnya.
+    pub(crate) const fn hurry(&mut self) {
+        self.again_at_ms = 0;
+    }
+
     fn after(before: Option<&Self>, order: &Order, why: Why, now_ms: i64) -> Self {
         let tries = before.filter(|before| before.why == why).map_or(0, |before| before.tries + 1);
         let grown = FIRST_WAIT_MS << tries.min(7);
@@ -109,7 +121,7 @@ impl AppService {
     /// Mencoba semua perintah yang tertahan sekarang juga, karena izinnya baru berubah.
     pub(crate) fn retry_orders(&self) {
         if let Some(open) = self.open().as_mut() {
-            open.line.held.values_mut().for_each(|held| held.again_at_ms = 0);
+            open.line.held.values_mut().for_each(Held::hurry);
         }
         self.wake_flow.notify_one();
     }
@@ -212,8 +224,8 @@ impl AppService {
         why
     }
 
-    /// Menjalankan pembacaan yang diperintahkan dari chat, untuk aplikasi yang boleh langsung dibaca. `true` bila ada
-    /// yang maju.
+    /// Menjalankan yang diperintahkan dari chat: pembacaan aplikasi yang boleh langsung dibaca, dan balasan yang tombol
+    /// Kirim-nya ditekan. `true` bila ada yang maju.
     pub(crate) fn go_ahead(&self) -> bool {
         if self.is_called_off() || self.desktop.session() != OsSession::Interactive {
             return false;
@@ -276,6 +288,8 @@ impl Served<'_> {
 fn why_unread(error: &AppError) -> Why {
     match error {
         AppError::NoTalks => Why::NoTalks,
+        AppError::WhichChat => Why::WhichChat,
+        AppError::ManyChats => Why::ManyChats,
         AppError::Forbidden => Why::Role,
         AppError::Session(SessionError::Refused(_)) => Why::Locked,
         AppError::NothingToPoint => Why::AppNotOpen,

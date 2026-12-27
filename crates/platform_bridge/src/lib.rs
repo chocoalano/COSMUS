@@ -93,6 +93,12 @@ pub enum BridgeError {
     Moved,
     #[error("kolom tujuannya tidak bisa dipastikan")]
     Unproven,
+    #[error("kolom pesannya sudah berisi tulisan lain")]
+    Occupied,
+    #[error("aplikasinya mengubah tulisan yang diketik, jadi tidak dikirim")]
+    Altered,
+    #[error("pesannya sudah diketik tetapi belum dikirim")]
+    Unsent,
     #[error("OS tidak bisa membaca tulisan di layar")]
     Unreadable,
     #[error("aplikasi target tidak menjawab")]

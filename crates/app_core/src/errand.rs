@@ -4,13 +4,13 @@
 use cosmus_approval::{Action, Denied, Pane, Way};
 use cosmus_domain::{
     automation::{ActionKey, TOUR_NAMES},
-    errand::{is_about_talks, mentions, talk_app, wants_reading},
+    errand::{Addressee, addressee, is_about_talks, mentions, talk_app, wants_reply},
     plain,
     work::Ability,
 };
 use cosmus_platform_bridge::Permission;
 use cosmus_sso_client::Need;
-use cosmus_storage_sqlite::{AppGrant, Lack, StoreError};
+use cosmus_storage_sqlite::{Actor, AppGrant, Lack, StoreError, Workspace};
 use cosmus_telegram_bridge::reference;
 use cosmus_workflow_engine::{Definition, Report, StepDraft};
 
@@ -38,9 +38,19 @@ pub struct Errand {
     pub task_id: Option<String>,
 }
 
-/// Aplikasi terdaftar yang harus dibaca untuk tugas ini.
-pub fn app_to_read<'a>(text: &str, apps: &'a [AppGrant]) -> Option<&'a AppGrant> {
-    apps.iter().filter(|_| wants_reading(text)).find(|grant| mentions(text, &grant.name))
+/// Workflow aktif dengan satu versi yang sudah siap diajukan. Hasilnya ID-nya.
+pub(crate) fn ready_workflow(
+    workspace: &Workspace,
+    by: &Actor<'_>,
+    (project_id, title): (&str, &str),
+    definition: &Definition,
+    request_key: &str,
+) -> Result<String, StoreError> {
+    let id = workspace.create_workflow(by, project_id, title, request_key)?;
+    let version = || active(workspace, |workflow| workflow.id == id).map(|found| found.version);
+    let saved = workspace.save_workflow_version(by, &id, version()?, &definition.to_json())?;
+    workspace.activate_workflow(by, &id, version()?, &saved)?;
+    Ok(id)
 }
 
 impl AppService {
@@ -132,12 +142,7 @@ impl AppService {
         definition.check()?;
         let title: String = title;
         self.change_with(need, Ability::Automate, "workflow.activate", |workspace, by| {
-            let id = workspace.create_workflow(by, &errand.project_id, &title, request_key)?;
-            let version =
-                |id: &str| active(workspace, |workflow| workflow.id == id).map(|found| found.version);
-            let saved = workspace.save_workflow_version(by, &id, version(&id)?, &definition.to_json())?;
-            workspace.activate_workflow(by, &id, version(&id)?, &saved)?;
-            Ok(id)
+            ready_workflow(workspace, by, (&errand.project_id, &title), &definition, request_key)
         })
     }
 
@@ -149,7 +154,9 @@ impl AppService {
     ) -> Result<Vec<StepDraft>, AppError> {
         let may = |key| grant.is_enabled && grant.allowed.contains(&key);
         let (may_tour, may_scroll) = (may(ActionKey::ScreenTour), may(ActionKey::ScreenScroll));
-        let is_enough = may_tour || !is_about_talks(text) && (may_scroll || may(ActionKey::ScreenRead));
+        let is_reply = wants_reply(text);
+        let is_about_talks = is_reply || is_about_talks(text);
+        let is_enough = may_tour || !is_about_talks && (may_scroll || may(ActionKey::ScreenRead));
         if !is_enough {
             return Err(Denied::TargetDisabled.into());
         }
@@ -178,7 +185,7 @@ impl AppService {
         })?;
         let step = |action| StepDraft::new(&grant.id, action);
         if talks.is_empty() {
-            if is_about_talks(text) {
+            if is_about_talks {
                 return Err(AppError::NoTalks);
             }
             // Jendela yang paling depan ditulis lebih dulu.
@@ -192,8 +199,16 @@ impl AppService {
         }
         let window = talks[0].window.clone();
         let mut names: Vec<_> = talks.into_iter().map(|mark| mark.text).collect();
+        if is_reply {
+            // Penerimanya hanya dari kata-kata orangnya, dan hanya satu.
+            names = match addressee(text, &names) {
+                Addressee::One(name) => vec![name],
+                Addressee::Several => return Err(AppError::ManyChats),
+                Addressee::Nobody => return Err(AppError::WhichChat),
+            };
+        }
         // Yang disebut namanya di tugas saja, bila ada.
-        if names.iter().any(|name| mentions(text, name)) {
+        if !is_reply && names.iter().any(|name| mentions(text, name)) {
             names.retain(|name| mentions(text, name));
         }
         names.truncate(TALKS);

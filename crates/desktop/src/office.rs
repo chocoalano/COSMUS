@@ -10,41 +10,43 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cosmus_app_core::{
-    Agent, Assignment, Board, OfficePreferences, OfficeView, OpenedWorkspace,
-    rules::{TaskStatus, level},
-};
+use cosmus_app_core::{Agent, Assignment, Board, OfficePreferences, OfficeView, OpenedWorkspace};
 use cosmus_office_sim::{Activity, AgentView, Facing, Layout, Motion, Office};
 use gpui::{
-    AnyElement, Context, Div, EventEmitter, FocusHandle, Image, ImageFormat, KeyBinding, Role, Stateful,
-    Task, Window, actions, div, img, prelude::*, px,
+    AnyElement, Bounds, Context, Corners, Div, EventEmitter, FocusHandle, Image, ImageFormat, KeyBinding,
+    Role, Stateful, Task, Window, actions, canvas, div, img, point, prelude::*, px, size,
 };
 
 use crate::{
-    screens::{HEADER, RAIL},
+    screens::{HEADER, rail},
     sprites::{self, Look, sprite},
-    text, theme,
-    widgets::{self, Icon, Look as Button, MARGIN, button, icon_button, muted, panel, ring},
+    text::{self, Notice, Tone},
+    theme,
+    widgets::{self, Icon, Look as Button, MARGIN, button, icon, icon_button, muted, panel, pill, ring},
 };
 
 /// Paling banyak 30 gambar per detik, dan hanya selama ada yang berjalan di denah yang terlihat.
 const FRAME: Duration = Duration::from_millis(33);
 /// Jeda yang lebih panjang, misalnya setelah perangkat tidur, tidak dikejar.
 const LONGEST_STEP: Duration = Duration::from_secs(60);
-/// Balon selain milik agen terpilih.
+/// Balon selain milik agen terpilih, untuk yang membutuhkan perhatian.
 const BALLOONS: usize = 3;
 const BALLOON_WIDTH: f32 = 180.;
 /// Sasaran klik terkecil.
 const TARGET: f32 = 40.;
 /// Besar satu kotak kisi karakter, dalam piksel denah.
 const GRID: f32 = 3.;
+/// Bingkai gelap di tepi gambar denah, dalam piksel denah. Tidak ikut digambar.
+const FRAME_EDGE: f32 = 24.;
 /// Jarak antara area agen dan panel di sampingnya.
 pub(crate) const GAP: f32 = 16.;
 /// Di bawah lebar isi ini keduanya bertumpuk.
 const SIDE_BY_SIDE: f32 = 860.;
-const TAG_WIDTH: f32 = 84.;
-/// Tinggi judul ruang kerja di atas kantor, bersama jaraknya.
-const TITLE: f32 = 60.;
+/// Lebar terkecil kolom di samping kantor, supaya angka Monitoring tetap satu baris.
+const SIDE: f32 = 320.;
+const TAG_WIDTH: f32 = 96.;
+/// Tinggi judul halaman di atas kantor, bersama jaraknya.
+const TITLE: f32 = 80.;
 
 static LAYOUT: LazyLock<Arc<Layout>> = LazyLock::new(|| {
     let plan = include_str!("../../../assets/office/studio.json");
@@ -126,6 +128,29 @@ pub(crate) fn scene(office: &Office, motion: Motion, width: f32, pixel: f32) -> 
         .children(balloons)
 }
 
+/// Gambar denah tanpa bingkai luarnya, dengan sudut membulat. Ukurannya mengikuti `scale`, jadi rasionya tetap.
+fn plan(image: Arc<Image>, [width, height]: [f32; 2], scale: f32) -> impl IntoElement {
+    canvas(
+        move |_, window, cx| image.use_render_image(window, cx),
+        move |bounds, image, window, _| {
+            let Some(image) = image else { return };
+            let edge = px(FRAME_EDGE * scale);
+            let whole =
+                Bounds::new(bounds.origin - point(edge, edge), size(px(width * scale), px(height * scale)));
+            let corners = Corners::all(px(theme::RADIUS_BUTTON));
+            // Denah yang gagal digambar hanya meninggalkan latarnya. Agen dan daftarnya tetap bisa dipakai.
+            _ = window.paint_image(bounds, whole, corners, image, 0, false);
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+/// Titik di denah menjadi titik di gambarnya, sesudah bingkainya dipotong.
+fn on_plan([x, y]: [f32; 2], scale: f32) -> [f32; 2] {
+    [(x - FRAME_EDGE) * scale, (y - FRAME_EDGE) * scale]
+}
+
 actions!(kantor, [NextAgent, PreviousAgent, FirstAgent, LastAgent]);
 
 pub fn bind_keys(cx: &mut gpui::App) {
@@ -169,8 +194,8 @@ pub struct OfficePanel {
     /// Halaman kantor sedang tampil, dan jendelanya terlihat.
     is_shown: bool,
     is_visible: bool,
-    /// Monitoring dan antrean persetujuan tampil di sampingnya.
-    has_side: bool,
+    /// Agen yang permintaannya ada di antrean persetujuan pengguna ini, beserta keadaannya.
+    waiting: HashMap<String, Notice>,
     last_tick: Instant,
     ticker: Option<Task<()>>,
     _visibility: gpui::Subscription,
@@ -196,7 +221,7 @@ impl OfficePanel {
             is_paused: false,
             is_shown: false,
             is_visible: window.is_visible(),
-            has_side: true,
+            waiting: HashMap::new(),
             last_tick: cx.background_executor().now(),
             ticker: None,
             _visibility: visibility,
@@ -209,15 +234,15 @@ impl OfficePanel {
         opened: &OpenedWorkspace,
         os_reduces_motion: bool,
         is_shown: bool,
-        has_side: bool,
+        waiting: HashMap<String, Notice>,
         cx: &mut Context<Self>,
     ) {
         let active = opened.office.agents.iter().filter(|agent| agent.is_active);
         if !active.eq(&self.agents) {
             self.replace_crew(&opened.office.agents, cx);
         }
-        if self.has_side != has_side {
-            self.has_side = has_side;
+        if self.waiting != waiting {
+            self.waiting = waiting;
             cx.notify();
         }
         if self.board != opened.board {
@@ -340,11 +365,17 @@ impl OfficePanel {
         self.board.assignments.get(&self.agents[index].id)
     }
 
-    /// Kerja nyata didahulukan dari kegiatan di denah.
+    /// Permintaannya di antrean persetujuan.
+    fn wants(&self, index: usize) -> Option<&Notice> {
+        self.waiting.get(&self.agents[index].id)
+    }
+
+    /// Permintaan dan kerja nyata didahulukan dari kegiatan di denah.
     fn doing(&self, index: usize, view: &AgentView) -> (String, &str) {
         let (activity, room) = self.activity_of(view);
-        let work = self.work_of(index).and_then(text::work);
-        (work.map_or(activity, str::to_owned), room)
+        let wants = self.wants(index).map(|notice| notice.text.clone());
+        let work = || self.work_of(index).and_then(text::work).map(str::to_owned);
+        (wants.or_else(work).unwrap_or(activity), room)
     }
 
     /// Yang dibacakan untuk satu agen. Sama di denah dan di daftar.
@@ -387,7 +418,8 @@ impl OfficePanel {
     // Gambar
 
     fn map(&self, width: f32, pixel: f32, cx: &mut Context<Self>) -> AnyElement {
-        let [plan_width, plan_height] = self.office.layout().size();
+        let whole = self.office.layout().size();
+        let [plan_width, plan_height] = whole.map(|side| side - 2. * FRAME_EDGE);
         let scale = width / plan_width;
         // Satu kotak kisi selalu genap piksel layar, supaya karakternya tidak buram.
         let unit = (GRID * scale / pixel).round().max(1.) * pixel;
@@ -398,21 +430,18 @@ impl OfficePanel {
 
         let pins =
             order.iter().map(|(index, view)| self.pin(*index, view, scale, unit, cx)).collect::<Vec<_>>();
-        let tags = order.iter().map(|(index, view)| self.tag(*index, view, scale, unit, width));
-        let tags: Vec<_> = tags.collect();
-        let is_working = |index| self.work_of(index).is_some_and(|work| text::work(work).is_some());
-        let mut talking: Vec<&(usize, AgentView)> = order
-            .iter()
-            .filter(|(index, view)| {
-                *index != self.selected && (is_working(*index) || matches!(view.activity, Activity::To(_)))
-            })
-            .collect();
-        talking.sort_by_key(|(index, view)| (!is_working(*index), view.since, *index));
-        talking.truncate(BALLOONS);
-        talking.extend(order.iter().find(|(index, _)| *index == self.selected));
-        let balloons = talking.into_iter().map(|(index, view)| {
-            let is_selected = *index == self.selected;
-            self.balloon(self.doing(*index, view).0, view, is_selected, scale, unit, width)
+        // Yang butuh perhatian dan yang terpilih digambar terakhir, supaya namanya tidak tertutup nama lain.
+        let (chosen, others): (Vec<_>, Vec<_>) = order.iter().partition(|(index, _)| *index == self.selected);
+        let (calling, others): (Vec<_>, Vec<_>) =
+            others.into_iter().partition(|(index, _)| self.wants(*index).is_some());
+        let named = others.iter().chain(&calling).chain(&chosen);
+        let area = [width, plan_height * scale];
+        let tags: Vec<_> = named.map(|(index, view)| self.tag(*index, view, scale, unit, area)).collect();
+        // Keterangan perjalanan hanya milik agen terpilih, yang juga memegang fokus. Selain itu hanya yang butuh
+        // perhatian.
+        let balloons = calling.iter().take(BALLOONS).chain(&chosen).map(|(index, view)| {
+            let text = self.doing(*index, view).0;
+            self.balloon(text, view, self.wants(*index).is_some(), scale, unit, width)
         });
         let balloons: Vec<_> = balloons.collect();
         self.options("Denah kantor", cx)
@@ -422,7 +451,7 @@ impl OfficePanel {
             .h(px(plan_height * scale))
             .rounded(px(theme::RADIUS_BUTTON))
             .overflow_hidden()
-            .child(img(backdrop(&theme::now())).absolute().size_full())
+            .child(plan(backdrop(&theme::now()), whole, scale))
             .children(pins)
             .children(tags)
             .children(balloons)
@@ -439,7 +468,7 @@ impl OfficePanel {
     ) -> impl IntoElement + use<> {
         let look = Look::of(&self.agents[index].sprite);
         let (width, height) = (sprites::WIDTH * unit, sprites::HEIGHT * unit);
-        let [left, top] = [view.at[0] * scale, view.at[1] * scale];
+        let [left, top] = on_plan(view.at, scale);
         let (hit_width, hit_height) = (width.max(TARGET), height.max(TARGET));
         self.option(index, cx)
             .absolute()
@@ -479,26 +508,43 @@ impl OfficePanel {
             .child(sprite(look, view.facing, view.step, unit))
     }
 
-    /// Nama di bawah kaki, dengan titik menurut tugasnya yang sebenarnya.
-    fn tag(&self, index: usize, view: &AgentView, scale: f32, unit: f32, width: f32) -> Div {
+    /// Nama di bawah kaki. Yang terpilih berlatar warna utama, dan yang butuh perhatian bertanda segitiga. Selain itu
+    /// titiknya menurut tugasnya yang sebenarnya.
+    fn tag(&self, index: usize, view: &AgentView, scale: f32, unit: f32, [width, height]: [f32; 2]) -> Div {
+        const LINE: f32 = 15.;
         let palette = theme::now();
-        let left = (view.at[0] * scale - TAG_WIDTH / 2.).clamp(0., (width - TAG_WIDTH).max(0.));
-        let top = view.at[1] * scale + (sprites::HEIGHT - sprites::FEET) * unit;
-        let work = self.work_of(index).map(|work| text::task_status(work.status).tone.color());
+        let [x, y] = on_plan(view.at, scale);
+        let left = (x - TAG_WIDTH / 2.).clamp(0., (width - TAG_WIDTH).max(0.));
+        // Di tepi bawah denah, namanya naik ke kakinya supaya tidak terpotong.
+        let top = (y + (sprites::HEIGHT - sprites::FEET) * unit + 1.).min(height - LINE - 6.);
+        let (is_selected, is_calling) = (index == self.selected, self.wants(index).is_some());
+        let (background, color, border) = match (is_selected, is_calling) {
+            (true, _) => (palette.primary, palette.primary_foreground, palette.primary),
+            (false, true) => (theme::opaque(palette.caution), palette.foreground, palette.warning),
+            (false, false) => (palette.raised, palette.foreground, palette.border),
+        };
+        let work = self.work_of(index).filter(|_| !is_calling);
+        let work = work.map(|work| text::task_status(work.status).tone.color());
         let name = div().min_w_0().truncate().child(self.agents[index].name.clone());
         div().absolute().left(px(left)).top(px(top)).w(px(TAG_WIDTH)).flex().justify_center().child(
             div()
                 .max_w_full()
-                .px(px(5.))
+                .px(px(6.))
                 .flex()
                 .items_center()
                 .gap(px(4.))
                 .rounded_full()
-                .bg(palette.raised)
-                .text_color(palette.foreground)
-                .text_size(px(10.))
-                .line_height(px(14.))
+                .bg(background)
+                .border_1()
+                .border_color(border)
+                .text_color(color)
+                .text_size(px(11.))
+                .line_height(px(LINE))
                 .children(work.map(|color| div().size(px(6.)).flex_none().rounded_full().bg(color)))
+                .when(is_calling, |tag| {
+                    let color = if is_selected { palette.primary_foreground } else { palette.warning };
+                    tag.child(icon(Icon::Alert, 11., color))
+                })
                 .child(name),
         )
     }
@@ -507,22 +553,28 @@ impl OfficePanel {
         &self,
         activity: String,
         view: &AgentView,
-        is_selected: bool,
+        is_calling: bool,
         scale: f32,
         unit: f32,
         width: f32,
     ) -> Div {
         let palette = theme::now();
-        let left = (view.at[0] * scale - BALLOON_WIDTH / 2.).clamp(0., (width - BALLOON_WIDTH).max(0.));
-        let top = (view.at[1] * scale - sprites::FEET * unit - 24.).max(2.);
+        let [x, y] = on_plan(view.at, scale);
+        let left = (x - BALLOON_WIDTH / 2.).clamp(0., (width - BALLOON_WIDTH).max(0.));
+        let top = (y - sprites::FEET * unit - 24.).max(2.);
+        let (background, border) = if is_calling {
+            (theme::opaque(palette.caution), palette.warning)
+        } else {
+            (palette.raised, palette.focus)
+        };
         div().absolute().left(px(left)).top(px(top)).w(px(BALLOON_WIDTH)).flex().justify_center().child(
             div()
                 .px_2()
                 .py(px(2.))
                 .rounded(px(8.))
-                .bg(palette.raised)
+                .bg(background)
                 .border_1()
-                .border_color(if is_selected { palette.focus } else { palette.border })
+                .border_color(border)
                 .text_color(palette.foreground)
                 .text_size(px(12.))
                 .line_height(px(16.))
@@ -549,13 +601,15 @@ impl OfficePanel {
                 .h(px(44.))
                 .rounded(px(theme::RADIUS_BUTTON))
                 .text_size(px(14.))
-                .when(index == self.selected, |row| row.bg(palette.muted))
-                .hover(|row| row.bg(palette.muted))
+                .when(index == self.selected, |row| row.bg(palette.tint))
+                .hover(|row| row.bg(palette.hovered))
                 .child(sprite(Look::of(&agent.sprite), Facing::Down, None, 1.))
                 .child(cell(agent.name.clone()).font_weight(gpui::FontWeight::MEDIUM))
                 .child(cell(agent.role_name.clone()))
                 .child(cell(room.to_owned()))
-                .child(cell(activity))
+                .child(
+                    cell(activity).when(self.wants(index).is_some(), |cell| cell.text_color(palette.warning)),
+                )
         });
         let rows: Vec<_> = rows.collect();
         let rows = self
@@ -572,7 +626,7 @@ impl OfficePanel {
     fn toolbar(&self, cx: &mut Context<Self>) -> Div {
         let view = self.preferences.view;
         let show = |id: &'static str, label: &'static str, icon, wanted, cx: &mut Context<Self>| {
-            let look = if view == wanted { Button::Chosen } else { Button::Plain };
+            let look = if view == wanted { Button::Primary } else { Button::Plain };
             icon_button(
                 id,
                 icon,
@@ -581,28 +635,40 @@ impl OfficePanel {
                 true,
                 cx.listener(move |_, _, _, cx| cx.emit(Asked::View(wanted))),
             )
+            .h(px(34.))
+            .px(px(14.))
+            .rounded(px(11.))
             .role(Role::RadioButton)
             .aria_toggled((view == wanted).into())
         };
-        let (label, icon) = if self.is_paused { ("Lanjutkan", Icon::Play) } else { ("Jeda", Icon::Pause) };
+        let (label, icon) =
+            if self.is_paused { ("Lanjutkan animasi", Icon::Play) } else { ("Jeda animasi", Icon::Pause) };
+        let title = if view == OfficeView::Map { "Denah kantor" } else { "Daftar agen" };
+        let motion = if self.is_paused { "animasi dijeda" } else { "animasi 0 token" };
+        let count = format!("{} agen · {motion}", self.agents.len());
         div()
+            .w_full()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_2()
+            .gap_3()
             .child(
                 div()
                     .flex_1()
-                    .child(widgets::heading("kantor-judul", "Kantor virtual"))
-                    .child(muted("kantor-jumlah", format!("{} agen", self.agents.len()))),
+                    .min_w(px(170.))
+                    .child(widgets::heading("kantor-judul", title).text_size(px(20.)))
+                    .child(muted("kantor-jumlah", count).text_size(px(13.)).line_height(px(18.))),
             )
             .child(
-                div()
+                widgets::bar()
                     .id("tampilan")
                     .role(Role::RadioGroup)
                     .aria_label("Tampilan kantor")
+                    .flex_none()
+                    .rounded(px(theme::RADIUS_INSET))
+                    .p(px(2.))
                     .flex()
-                    .gap_1()
+                    .gap(px(2.))
                     .child(show("tampil-denah", "Denah", Icon::Map, OfficeView::Map, cx))
                     .child(show("tampil-daftar", "Daftar", Icon::List, OfficeView::List, cx)),
             )
@@ -617,45 +683,67 @@ impl OfficePanel {
                         panel.change(cx, |panel| panel.is_paused = !panel.is_paused);
                     }),
                 )
-                .aria_label(format!("{label} aktivitas kantor")),
+                .px(px(14.)),
             )
     }
 
-    /// Agen yang terpilih: siapa, sedang apa, dan tugasnya.
+    /// Agen yang terpilih: siapa, perannya, keadaannya, dan tugasnya. Tingkat dan XP ada di profilnya.
     fn inspector(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let agent = self.agents.get(self.selected)?;
-        let (activity, room) = self.doing(self.selected, &self.view_of(self.selected));
-        let work = self.work_of(self.selected).cloned();
-        let xp = self.board.xp.get(&agent.id).copied().unwrap_or_default();
         let palette = theme::now();
-        let part = |id: &'static str, label: &'static str, value: Div| {
-            let value = div().w_full().text_size(px(13.)).line_height(px(18.)).child(value);
-            div()
-                .id(id)
-                .flex_1()
-                .min_w(px(130.))
-                .flex()
-                .flex_col()
-                .child(muted("label", label).text_size(px(12.)).line_height(px(16.)))
-                .child(value)
-        };
-        let words = |id, words: String| div().truncate().child(widgets::text(id, words));
-        let status = work.as_ref().map(|work| text::task_status(work.status));
-        let action = match work.clone() {
+        let (activity, room) = self.activity_of(&self.view_of(self.selected));
+        let wants = self.wants(self.selected);
+        let work = self.work_of(self.selected);
+        let status = wants.cloned().unwrap_or_else(|| {
+            work.map_or_else(
+                || Notice::new(Tone::Info, "Belum ada tugas"),
+                |work| text::task_status(work.status),
+            )
+        });
+        let task = work.map_or_else(|| format!("{activity} · {room}"), |work| work.title.clone());
+        // Permintaan yang ada di antrean ditinjau dari sana. Tombol keduanya tidak diulang di sini.
+        let action = match work {
+            _ if wants.is_some() => None,
             Some(work) => {
-                let label = if work.status == TaskStatus::Review { "Tinjau hasil" } else { "Buka tugas" };
-                let asked = Asked::Task { project_id: work.project_id, task_id: work.task_id };
-                let open = cx.listener(move |_, _, _, cx| cx.emit(asked.clone()));
-                button("buka-tugas", label, Button::Primary, true, open)
+                let asked =
+                    Asked::Task { project_id: work.project_id.clone(), task_id: work.task_id.clone() };
+                Some(("buka-tugas", "Buka tugas", asked))
             }
-            None => {
-                let asked = Asked::NewTask { agent_id: agent.id.clone() };
-                let give = cx.listener(move |_, _, _, cx| cx.emit(asked.clone()));
-                button("beri-tugas", "Beri tugas", Button::Secondary, true, give)
-            }
+            None => Some(("beri-tugas", "Beri tugas", Asked::NewTask { agent_id: agent.id.clone() })),
         };
         let managed = Asked::Agent { agent_id: agent.id.clone() };
-        let manage = cx.listener(move |_, _, _, cx| cx.emit(managed.clone()));
+        let buttons = action.into_iter().chain([("kelola-agen", "Lihat agen", managed)]);
+        let buttons = buttons.map(|(id, label, asked)| {
+            let ask = cx.listener(move |_, _, _, cx| cx.emit(asked.clone()));
+            button(id, label, Button::Secondary, true, ask).h(px(36.)).px(px(13.)).text_color(palette.focus)
+        });
+        let buttons: Vec<_> = buttons.collect();
+        let who = div()
+            .flex_none()
+            .max_w(px(210.))
+            .child(widgets::heading("agen-nama", agent.name.clone()).text_size(px(16.)).truncate())
+            .child(
+                muted("agen-peran", format!("{} · Agen AI", agent.role_name))
+                    .text_size(px(13.))
+                    .line_height(px(18.))
+                    .truncate(),
+            );
+        let work = div()
+            .flex_1()
+            .min_w(px(120.))
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(3.))
+            .child(pill("agen-status", &status))
+            .child(
+                widgets::line("agen-tugas", task)
+                    .w_full()
+                    .text_size(px(13.))
+                    .line_height(px(18.))
+                    .line_clamp(2)
+                    .text_ellipsis(),
+            );
         Some(
             div()
                 .id("inspektur")
@@ -663,77 +751,28 @@ impl OfficePanel {
                 .role(Role::Group)
                 .aria_label(format!("Agen terpilih: {}", agent.name))
                 .w_full()
-                .p_3()
+                .px_3()
+                .py_3()
                 .rounded(px(theme::RADIUS_INSET))
                 .bg(palette.muted)
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap_3()
+                .gap(px(10.))
                 .child(sprite(Look::of(&agent.sprite), Facing::Down, None, 1.25))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(150.))
-                        .child(
-                            widgets::heading("agen-nama", agent.name.clone()).text_size(px(16.)).truncate(),
-                        )
-                        .child(muted("agen-peran", format!("{} · Agen AI", agent.role_name)).truncate()),
-                )
-                .child(part(
-                    "agen-aktivitas",
-                    "Aktivitas",
-                    words("agen-aktivitas-nilai", format!("{activity} · {room}")),
-                ))
-                .child(part(
-                    "agen-tugas",
-                    "Tugas",
-                    words(
-                        "agen-tugas-nilai",
-                        work.as_ref().map_or("Belum ada".to_owned(), |work| work.title.clone()),
-                    ),
-                ))
-                .children(
-                    status.map(|status| {
-                        part("agen-status", "Status", widgets::chip("agen-status-nilai", &status))
-                    }),
-                )
-                .when(self.preferences.show_xp, |strip| {
-                    let level = format!("Tingkat {} · {} XP", level(xp), text::number(xp));
-                    strip.child(part("agen-tingkat", "Tingkat", words("agen-tingkat-nilai", level)))
-                })
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(button("kelola-agen", "Kelola", Button::Plain, true, manage).h(px(36.)))
-                        .child(action.h(px(36.))),
-                ),
+                .child(who)
+                .child(div().w(px(1.)).h(px(40.)).flex_none().bg(palette.border))
+                .child(work)
+                .child(div().flex_none().flex().gap_2().children(buttons)),
         )
-    }
-
-    fn footer(&self) -> Div {
-        let (tone, status) = if self.is_paused {
-            (text::Tone::Attention, "Aktivitas kantor dijeda · 0 token")
-        } else {
-            (text::Tone::Good, "Aktivitas kantor · 0 token")
-        };
-        let work = format!("Token kerja {}", text::number(self.board.work_tokens));
-        div()
-            .flex()
-            .flex_wrap()
-            .justify_between()
-            .gap_3()
-            .child(widgets::chip("kantor-status", &text::Notice::new(tone, status)))
-            .child(muted("kantor-token", work))
     }
 
     /// Kantor dalam kotak selebar `width` dan, bila mungkin, setinggi `height`.
     fn draw(&self, width: f32, height: f32, pixel: f32, cx: &mut Context<Self>) -> Div {
         const PADDING: f32 = 16.;
-        /// Bilah alat, agen terpilih, dan keterangan di bawahnya.
-        const CONTROLS: f32 = 196.;
-        let [plan_width, plan_height] = self.office.layout().size();
+        /// Bilah alat dan agen terpilih, bersama jaraknya.
+        const CONTROLS: f32 = 160.;
+        let [plan_width, plan_height] = self.office.layout().size().map(|side| side - 2. * FRAME_EDGE);
         let widest = width - 2. * (PADDING + 1.);
         let tallest = (height - CONTROLS - 2. * PADDING) * plan_width / plan_height;
         let map_width = widest.min(tallest).max(480_f32.min(widest)).floor();
@@ -756,7 +795,6 @@ impl OfficePanel {
             .child(self.toolbar(cx))
             .child(content)
             .children(self.inspector(cx))
-            .child(self.footer())
     }
 }
 
@@ -764,20 +802,20 @@ impl Render for OfficePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let area = window.viewport_size();
         let width = content_width(area.width.into());
-        let width = split(width).filter(|_| self.has_side).map_or(width, |(main, _)| main);
+        let width = split(width).map_or(width, |(main, _)| main);
         let height = f32::from(area.height) - HEADER - 2. * MARGIN - TITLE;
         self.draw(width, height, 1. / window.scale_factor(), cx)
     }
 }
 
 pub(crate) fn content_width(window: f32) -> f32 {
-    window - RAIL - 2. * MARGIN
+    window - rail(window) - 2. * MARGIN
 }
 
-/// Lebar area agen dan panel di sampingnya, dua banding satu. `None` bila keduanya harus bertumpuk.
+/// Lebar area agen dan panel di sampingnya, kira-kira dua banding satu. `None` bila keduanya harus bertumpuk.
 pub(crate) fn split(content: f32) -> Option<(f32, f32)> {
-    let main = ((content - GAP) * 2. / 3.).floor();
-    (content >= SIDE_BY_SIDE).then_some((main, content - GAP - main))
+    let side = ((content - GAP) / 3.).floor().max(SIDE);
+    (content >= SIDE_BY_SIDE).then_some((content - GAP - side, side))
 }
 
 /// Ruang tiap agen. Yang ruangnya penuh atau tidak ada di denah ini duduk di ruang lain yang masih kosong.
@@ -811,6 +849,17 @@ mod tests {
     fn size(image: &Image) -> [f32; 2] {
         let side = |at: usize| f32::from(u16::from_le_bytes([image.bytes[at], image.bytes[at + 1]]) & 0x3fff);
         [side(26), side(28)]
+    }
+
+    #[test]
+    fn everyone_still_stands_inside_the_trimmed_plan() {
+        let office = cast();
+        let [width, height] = office.layout().size();
+        for index in 0..CAST.len() {
+            let [x, y] = on_plan(office.view(index, Motion::Full).at, 1.);
+            assert!(x > 0. && x < width - 2. * FRAME_EDGE, "{x}");
+            assert!(y > 0. && y < height - 2. * FRAME_EDGE, "{y}");
+        }
     }
 
     #[test]

@@ -32,9 +32,14 @@ use crate::{
 
 const DIRECT: &str = "Permintaan Anda dari Telegram langsung dikerjakan, juga saat COSMUS terkunci, selama komputernya \
                       sendiri terbuka. Laporannya dikirim ke chat itu, jadi siapa pun yang memegang Telegram Anda bisa \
-                      meminta isi aplikasi ini. Mengetik, menekan tombol, dan mengirim tetap ditanyakan.";
+                      meminta isi aplikasi ini. Mengetik dan menekan tombol tetap ditanyakan, dan balasan hanya dikirim bila Anda \
+                      menekan Kirim.";
 const ON_SCREEN: &str =
     "COSMUS menangkap jendelanya, membaca tulisannya di perangkat ini, dan gambarnya langsung dilepas.";
+/// Yang harus diketahui sebelum mengizinkan balasan dikirim.
+pub(crate) const REPLY_TERMS: &str = "Sesudah Anda menekan Kirim di Telegram, COSMUS membuka percakapannya, mengetik persis balasan yang tampil, lalu \
+     menekan Enter. Berlaku juga saat COSMUS terkunci, selama komputernya sendiri terbuka, jadi siapa pun yang memegang \
+     Telegram Anda bisa mengirim balasan atas nama Anda.";
 const SEEN_TALK: &str = "Percakapan yang dibuka bisa ditandai sudah dibaca.";
 const ASKED: &str = "Setiap pembacaan ditanyakan dulu, lewat aplikasi ini atau tombol di Telegram.";
 const RELEASE: &str = "mengizinkan otomasi berjalan lagi";
@@ -190,6 +195,8 @@ pub(crate) struct NewGrant {
     name: String,
     allowed: Vec<ActionKey>,
     reads_on_request: bool,
+    /// Hanya menambahkan Mengirim balasan. Izin lainnya tetap.
+    is_for_replies: bool,
 }
 
 impl NewGrant {
@@ -205,7 +212,25 @@ impl NewGrant {
             name: target.name.clone(),
             allowed: ActionKey::PLANNABLE.iter().copied().filter(is_wanted).collect(),
             reads_on_request: true,
+            is_for_replies: false,
         })
+    }
+
+    /// Menambahkan Mengirim balasan pada izin yang sudah ada. Kosong bila aplikasinya belum diizinkan.
+    pub fn to_reply(target: &AppGrant) -> Option<Self> {
+        let is_wanted = |key: &ActionKey| *key == ActionKey::ScreenReply || target.allowed.contains(key);
+        target.is_enabled.then(|| Self {
+            id: target.id.clone(),
+            version: target.version,
+            name: target.name.clone(),
+            allowed: ActionKey::PLANNABLE.iter().copied().filter(is_wanted).collect(),
+            reads_on_request: target.reads_on_request,
+            is_for_replies: true,
+        })
+    }
+
+    pub const fn label(&self) -> &'static str {
+        if self.is_for_replies { "Izinkan mengirim balasan" } else { "Izinkan dan kerjakan" }
     }
 
     pub fn target(&self) -> &str {
@@ -218,7 +243,9 @@ impl NewGrant {
 
     /// Kalimat di jendela Touch ID.
     const fn why(&self) -> &'static str {
-        if self.reads_on_request {
+        if self.is_for_replies {
+            "mengizinkan COSMUS mengirim balasan lewat satu aplikasi setiap kali Anda menekan Kirim di Telegram"
+        } else if self.reads_on_request {
             "mengizinkan COSMUS membaca satu aplikasi setiap kali Anda memintanya dari Telegram"
         } else {
             "mengizinkan COSMUS mengendalikan satu aplikasi"
@@ -241,7 +268,9 @@ pub(crate) fn grant(feed: &Feed, new: &NewGrant, proof: Confirmation) -> Said {
     let enabling = feed.app.enable_target(&new.id, new.version, allowance, proof);
     tokio::runtime::Handle::current().block_on(enabling).map_err(|error| text::app_error(&error))?;
     let name = spelled(&new.name);
-    let text = if new.reads_on_request {
+    let text = if new.is_for_replies {
+        format!("{name} boleh dikirimi balasan. Tombol Kirim menyusul di Telegram Anda.")
+    } else if new.reads_on_request {
         format!(
             "{name} diizinkan. Permintaan membaca dari Telegram Anda langsung dikerjakan, termasuk yang menunggu."
         )
@@ -433,6 +462,7 @@ impl Shell {
             name: target.name.clone(),
             allowed,
             reads_on_request,
+            is_for_replies: false,
         };
         self.permit(new, window, cx);
     }
@@ -759,7 +789,7 @@ impl Shell {
         }
         row.child(button(
             "lepas-otomasi",
-            self.busy.unwrap_or("Izinkan berjalan"),
+            self.busy.unwrap_or("Aktifkan otomasi"),
             Look::Secondary,
             self.busy.is_none(),
             cx.listener(|shell, _, window, cx| shell.release_automation(window, cx)),
@@ -1328,7 +1358,7 @@ impl Shell {
             .child(muted(
                 "ajukan-bantuan",
                 if is_stopped {
-                    "Otomasi sedang berhenti. Izinkan berjalan dulu di atas."
+                    "Otomasi sedang berhenti. Tekan Aktifkan otomasi dulu di atas."
                 } else {
                     "Sesudah diajukan, Anda meninjau rencananya. Belum ada yang dijalankan sebelum itu."
                 },
@@ -1565,6 +1595,7 @@ fn needs_screen(board: &Board) -> bool {
                 | ActionKey::ScreenPress
                 | ActionKey::ScreenScroll
                 | ActionKey::ScreenTour
+                | ActionKey::ScreenReply
         )
     };
     board.targets.iter().any(|target| target.is_enabled && target.allowed.iter().any(is_on_screen))

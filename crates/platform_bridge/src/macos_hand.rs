@@ -25,6 +25,8 @@ const REPLY: Duration = Duration::from_secs(2);
 const BETWEEN: Duration = Duration::from_millis(30);
 /// macOS memotong ketikan yang lebih panjang dari 20 satuan per kejadian.
 const UNITS: usize = 16;
+/// Kode tombol Enter di papan ketik utama, sama di semua tata letak.
+const ENTER: u16 = 36;
 /// Geseran terjauh sekali kirim, dalam titik. Penghentian diperiksa di antaranya.
 const NOTCH: i32 = 80;
 
@@ -154,16 +156,25 @@ impl Hand {
         parts(text).iter().all(|part| may_go_on() && !is_secret_input() && self.key(part))
     }
 
+    /// Menekan Enter sekali. `false` berarti tidak ada yang dikirim.
+    pub fn enter(&self) -> bool {
+        self.press(|is_down| CGEvent::new_keyboard_event(None, ENTER, is_down))
+    }
+
     fn key(&self, part: &[u16]) -> bool {
-        let event = |is_down| -> Option<CFRetained<CGEvent>> {
+        self.press(|is_down| {
             let event = CGEvent::new_keyboard_event(None, 0, is_down)?;
-            CGEvent::set_flags(Some(&event), CGEventFlags(0));
             // SAFETY: `part` hidup selama pemanggilan dan panjangnya miliknya sendiri.
             unsafe { CGEvent::keyboard_set_unicode_string(Some(&event), part.len() as _, part.as_ptr()) };
             Some(event)
-        };
+        })
+    }
+
+    fn press(&self, event: impl Fn(bool) -> Option<CFRetained<CGEvent>>) -> bool {
         let [Some(down), Some(up)] = [event(true), event(false)] else { return false };
         for event in [down, up] {
+            // Tombol yang sedang ditahan pengguna tidak ikut.
+            CGEvent::set_flags(Some(&event), CGEventFlags(0));
             note_sent();
             match self.reach {
                 Reach::Apps => CGEvent::post_to_pid(self.pid, Some(&event)),

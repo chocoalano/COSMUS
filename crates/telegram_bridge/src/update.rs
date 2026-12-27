@@ -20,7 +20,13 @@ pub struct Update {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// Diketik sendiri oleh orangnya, di chat privatnya dengan bot.
-    Message { from: Sender, text: String, at_ms: i64 },
+    Message {
+        from: Sender,
+        text: String,
+        at_ms: i64,
+        /// Nomor pesan yang dibalasnya di chat itu.
+        reply_to: Option<i64>,
+    },
     /// Tombol di pesan bot, juga di chat privat.
     Press { id: String, from: Sender, data: String },
     /// Selain itu. Dilewati tanpa dibaca.
@@ -107,7 +113,8 @@ fn read_event(update: &Value) -> Option<Event> {
         let message = Message::deserialize(message).ok()?;
         let from = message.from.as_ref()?.in_private(&message.chat)?;
         let at_ms = message.date.checked_mul(1000)?;
-        return message.is_typed().then_some(Event::Message { from, text: message.text?, at_ms });
+        let reply_to = message.reply_to_message.as_ref().and_then(|replied| replied["message_id"].as_i64());
+        return message.is_typed().then_some(Event::Message { from, text: message.text?, at_ms, reply_to });
     }
     let press = Press::deserialize(update.get("callback_query")?).ok()?;
     let from = press.from.in_private(&press.message?.chat)?;
@@ -120,6 +127,7 @@ struct Message {
     from: Option<User>,
     chat: Chat,
     text: Option<String>,
+    reply_to_message: Option<Value>,
     forward_origin: Option<Value>,
     via_bot: Option<Value>,
     sender_chat: Option<Value>,

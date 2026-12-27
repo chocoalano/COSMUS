@@ -5,8 +5,8 @@ use cosmus_domain::work::TaskStatus;
 use cosmus_telegram_bridge::{
     Command, Misread, Report, TEXT_CHARS, Team, Why,
     team::{
-        self, Act, AgentLine, Choices, CloudQuestion, ConsentFacts, FlowEvent, Missing, OfficeEvent,
-        TaskEvent, TaskFacts, TaskRow,
+        self, Act, AgentLine, Check, Choices, CloudQuestion, ConsentFacts, CrewFacts, DraftFacts, FlowEvent,
+        Missing, OfficeEvent, ReplyEvent, TaskEvent, TaskFacts, TaskRow,
     },
 };
 use proptest::prelude::*;
@@ -17,6 +17,18 @@ fn facts() -> TaskFacts {
         title: Some("Rangkum penjualan".into()),
         sign: Some("Mira · Analis".into()),
         asked_by: None,
+        crew: None,
+    }
+}
+
+fn crew() -> CrewFacts {
+    CrewFacts {
+        planner: "Raka".into(),
+        worker: "Mira".into(),
+        checker: "Sari".into(),
+        told: None,
+        reads: false,
+        is_reply: false,
     }
 }
 
@@ -38,20 +50,28 @@ fn free_text_is_only_the_content_of_a_task_or_a_note() {
     assert_eq!(
         parse("/revise 1A2B3C4D tambahkan angka tiap toko, jangan dipotong"),
         Ok(Command::Revise {
-            task: "1a2b3c4d".into(),
+            task: Some("1a2b3c4d".into()),
             note: "tambahkan angka tiap toko, jangan dipotong".into()
         })
     );
+    // Tanpa kode, yang dimaksud ditentukan dari percakapannya. Kode yang salah ketik tidak menjadi catatan.
+    assert_eq!(
+        parse("/revise perbaiki lagi"),
+        Ok(Command::Revise { task: None, note: "perbaiki lagi".into() })
+    );
+    for words in ["Mira rangkum laporan", "Tolong bilang kalo nanti magrib kita pulang"] {
+        assert_eq!(parse(words), Ok(Command::Say(words.into())));
+    }
     for (text, misread) in [
         ("/task", Misread::TaskUsage),
         ("/task   ", Misread::TaskUsage),
         ("/revise 1a2b3c4d", Misread::ReviseUsage),
-        ("/revise perbaiki lagi", Misread::ReviseUsage),
+        ("/revise", Misread::ReviseUsage),
+        ("/revise 1a2b3c perbaiki", Misread::ReviseUsage),
         ("/result", Misread::CodeUsage),
         ("/accept semua", Misread::CodeUsage),
         ("/work 1a2b3c4d awan", Misread::CodeUsage),
         ("/task@bot_lain Mira rangkum", Misread::Unknown),
-        ("Mira rangkum laporan", Misread::Unknown),
         ("/taskMira rangkum", Misread::Unknown),
     ] {
         assert_eq!(parse(text), Err(misread), "{text}");
@@ -77,6 +97,7 @@ fn question() -> CloudQuestion {
         characters: 34_000,
         input_ceiling: 41_000,
         output_tokens: 8_192,
+        is_check: false,
     }
 }
 
@@ -96,6 +117,7 @@ fn what_is_stored_holds_no_title_and_reads_back_exactly() {
         Team::AtDesk { run_id: id() },
         Team::Flow { run_id: id(), event: FlowEvent::Step, code: Some("2".into()) },
         Team::Office { event: OfficeEvent::ScheduleHeld, subject_id: Some(id()), code: Some("late".into()) },
+        Team::Reply { run_id: id(), event: ReplyEvent::Unsent, code: Some("field_occupied".into()) },
     ];
     for about in all {
         let has_buttons = matches!(about, Team::Consent { .. });
@@ -152,13 +174,53 @@ fn a_result_ends_with_what_the_person_can_do() {
     assert!(count > 2);
     let choices = Choices { orders: 2, ..Choices::default() };
     let page = |part| team::result(&facts(), &long, part, Some(&choices));
-    assert!(!page(1).unwrap().contains("/revise"));
+    assert!(!page(1).unwrap().contains("balas pesan ini"));
     let last = page(count).unwrap();
-    assert!(last.contains("/revise 1a2b3c4d") && last.contains("2 tugas untuk agen lain"), "{last}");
+    assert!(
+        last.contains("balas pesan ini dengan catatan Anda") && last.contains("2 tugas untuk agen lain"),
+        "{last}"
+    );
     assert_eq!((page(0), page(count + 1)), (None, None));
     assert!((1..=count).all(|part| units(&page(part).unwrap()) <= TEXT_CHARS));
     let old = team::result(&facts(), "Selesai", 1, None).unwrap();
-    assert!(old.contains("Selesai") && !old.contains("/revise"), "{old}");
+    assert!(old.contains("Selesai") && !old.contains("alas pesan ini"), "{old}");
+}
+
+/// Permintaan 27 Desember 2026: planner, pelaksana, QA, lalu hasil. Siapa pun yang disebut melapor ke planner dulu.
+#[test]
+fn the_planner_shares_out_the_work_and_the_checker_is_heard() {
+    let with = |crew: CrewFacts| TaskFacts { crew: Some(crew), ..facts() };
+    let given = |crew| team::task(&with(crew), TaskEvent::Given, None);
+    let plan = given(crew());
+    assert!(plan.starts_with("Raka · Planner\nMenerima “Rangkum penjualan” (1a2b3c4d)."), "{plan}");
+    let at = |part: &str| plan.find(part).unwrap_or_else(|| panic!("{part} tidak ada di {plan}"));
+    assert!(
+        at("Mira mengerjakannya") < at("Sari memeriksa hasilnya") && at("Sari") < at("Anda yang memutuskan")
+    );
+    assert!(!plan.contains("membaca aplikasinya"), "{plan}");
+    let told = given(CrewFacts { told: Some("Nara".into()), reads: true, is_reply: true, ..crew() });
+    for part in ["Nara meneruskannya kepada saya", "COSMUS membaca aplikasinya", "Mira menulis balasannya"] {
+        assert!(told.contains(part), "{part} tidak ada di {told}");
+    }
+    assert!(team::task(&with(crew()), TaskEvent::Returned, None).starts_with("Sari · QA\n"));
+
+    let said = |by: Option<&str>, is_good, notes: &str| {
+        let check = Some(Check { by: by.map(Into::into), is_good, notes: notes.into() });
+        team::result(&with(crew()), "Selesai", 1, Some(&Choices { check, ..Choices::default() })).unwrap()
+    };
+    assert!(said(Some("Sari"), true, "").contains("Sudah diperiksa Sari: layak."));
+    let noted = said(Some("Sari"), false, &"salah hitung ".repeat(200));
+    assert!(
+        noted.contains("Catatan Sari yang belum diperbaiki:\nsalah hitung") && units(&noted) < 700,
+        "{noted}"
+    );
+    let unchecked = said(None, false, "");
+    assert!(unchecked.contains("Belum diperiksa QA") && !unchecked.contains("layak"), "{unchecked}");
+
+    let asked = team::cloud(&with(crew()), &CloudQuestion { is_check: true, ..question() });
+    assert!(
+        asked.starts_with("Sari · QA\nMinta izin mengirim hasil “") && asked.contains("tanpa pemeriksaan")
+    );
 }
 
 /// T118 dan T119. Tandanya selalu ikut, dan tombolnya tidak pernah menjadi jalan buntu.
@@ -166,7 +228,14 @@ fn a_result_ends_with_what_the_person_can_do() {
 fn a_result_without_material_says_what_comes_next() {
     let missing = |is_allowed| Some(Missing { app: "WhatsApp".into(), is_allowed });
     let show = |choices: &Choices| team::result(&facts(), "Belum bisa.", 1, Some(choices)).unwrap();
-    let ready = Choices { orders: 0, can_go_on: true, missing: missing(true), is_stuck: false };
+    let ready = Choices {
+        orders: 0,
+        can_go_on: true,
+        missing: missing(true),
+        is_stuck: false,
+        check: None,
+        draft: None,
+    };
     let text = show(&ready);
     for part in ["Bahan belum ada", "WhatsApp belum dibaca", "menanyakan izin membacanya", "tugas lanjutan"] {
         assert!(text.contains(part), "{part} tidak ada di {text}");
@@ -189,15 +258,78 @@ fn a_result_without_material_says_what_comes_next() {
 }
 
 /// Yang tidak bisa diselesaikan tidak disebut hasil, dan tidak ada yang bisa disetujui darinya.
+fn reply_draft(is_allowed: bool) -> DraftFacts {
+    DraftFacts {
+        name: "Tim Gudang".into(),
+        app: "WhatsApp".into(),
+        text: "Baik, stoknya saya cek sore ini.".into(),
+        is_allowed,
+    }
+}
+
+/// T126. Penerima, aplikasi, dan seluruh isinya tampil, bersama arti tombolnya.
+#[test]
+fn a_reply_is_shown_whole_with_what_its_button_does() {
+    let shown = team::draft(&facts(), &reply_draft(true), None);
+    for part in [
+        "Balasan untuk Tim Gudang di WhatsApp (tugas 1a2b3c4d):\n\nBaik, stoknya saya cek sore ini.\n\n—",
+        "Kirim mengirim persis tulisan di atas ke Tim Gudang atas nama Anda",
+        "balas pesan ini",
+    ] {
+        assert!(shown.contains(part), "{part}\n{shown}");
+    }
+    let choices = |is_allowed| Choices { draft: Some(reply_draft(is_allowed)), ..Choices::default() };
+    assert_eq!(choices(true).acts(), [Act::SendReply, Act::DropReply]);
+
+    // Tanpa izin aplikasinya tidak ada tombol yang buntu, dan langkahnya disebut.
+    let blocked = team::draft(&facts(), &reply_draft(false), None);
+    assert!(blocked.contains("belum diizinkan mengirim lewat WhatsApp"), "{blocked}");
+    assert!(blocked.contains("Menunggu izin Anda") && !blocked.contains("Kirim mengirim"), "{blocked}");
+    assert_eq!(choices(false).acts(), []);
+}
+
+#[test]
+fn the_end_of_a_reply_says_what_to_do_next() {
+    let say = |event, code| team::reply(&facts(), ("Tim Gudang", "WhatsApp"), event, code);
+    assert!(
+        say(ReplyEvent::Sent, None)
+            .contains("Balasan terkirim ke Tim Gudang di WhatsApp. Tugas 1a2b3c4d selesai.")
+    );
+    let unsure = say(ReplyEvent::Unsure, None);
+    for part in ["mungkin sudah terkirim", "tidak mengirimnya lagi sendiri", "/accept 1a2b3c4d"] {
+        assert!(unsure.contains(part), "{part}\n{unsure}");
+    }
+    let mut reasons = Vec::new();
+    for code in [
+        "element_missing",
+        "element_ambiguous",
+        "target_moved",
+        "field_unproven",
+        "field_occupied",
+        "text_altered",
+        "not_sent",
+        "approval_expired",
+    ] {
+        let said = say(ReplyEvent::Unsent, Some(code));
+        assert!(said.contains("Balasan ke Tim Gudang tidak terkirim. ") && !said.contains(code), "{said}");
+        reasons.push(said);
+    }
+    reasons.dedup();
+    assert_eq!(reasons.len(), 8, "tiap sebab punya penjelasannya sendiri");
+}
+
 #[test]
 fn an_agent_that_is_stuck_asks_for_help_instead_of_approval() {
     let missing = |is_allowed| Some(Missing { app: "WhatsApp".into(), is_allowed });
-    let stuck = Choices { orders: 0, can_go_on: true, missing: None, is_stuck: true };
+    let stuck =
+        Choices { orders: 0, can_go_on: true, missing: None, is_stuck: true, check: None, draft: None };
     let said = |choices: &Choices| {
         team::result(&facts(), "BELUM BISA: angka bulan ini tidak ada.", 1, Some(choices)).unwrap()
     };
     let text = said(&stuck);
-    for part in ["Belum bisa mengerjakan “Rangkum penjualan”", "angka bulan ini", "/revise 1a2b3c4d"] {
+    for part in
+        ["Belum bisa mengerjakan “Rangkum penjualan”", "angka bulan ini", "Balas pesan ini", "1a2b3c4d"]
+    {
         assert!(text.contains(part), "{part} tidak ada di {text}");
     }
     assert!(!text.contains("Hasil “") && !text.contains("Setujui"), "{text}");
@@ -216,7 +348,7 @@ fn what_happens_in_the_office_is_said_in_plain_words() {
     assert!(joined.starts_with("Rani · Analis\nBergabung"), "{joined}");
     let late = say(OfficeEvent::ScheduleHeld, Some("Laporan pagi"), Some("late"));
     assert!(late.contains("Jadwal “Laporan pagi” tidak berjalan. COSMUS tertutup"), "{late}");
-    assert!(say(OfficeEvent::Stopped, None, None).contains("Izinkan berjalan"));
+    assert!(say(OfficeEvent::Stopped, None, None).contains("Aktifkan otomasi"));
     for event in OfficeEvent::ALL {
         let text = say(*event, Some(&long), Some("tidak dikenal"));
         assert!(units(&text) <= TEXT_CHARS && text.lines().count() > 1, "{text}");

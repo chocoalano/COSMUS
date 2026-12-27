@@ -34,9 +34,14 @@ fn event(update: Value) -> Event {
 
 #[test]
 fn a_private_text_message_is_read_with_its_sender_and_time() {
-    let Event::Message { from, text, at_ms } = event(json!({ "message": message("/status") })) else {
+    let Event::Message { from, text, at_ms, reply_to } = event(json!({ "message": message("/status") }))
+    else {
         panic!("bukan pesan");
     };
+    assert_eq!(reply_to, None);
+    let answer = with(message("besok saja"), "reply_to_message", json!({ "message_id": 41 }));
+    let Event::Message { reply_to, .. } = event(json!({ "message": answer })) else { panic!("bukan pesan") };
+    assert_eq!(reply_to, Some(41));
     assert_eq!(from, Sender { user_id: RINA, name: "Rina".into(), username: Some("rina_s".into()) });
     assert_eq!((text.as_str(), at_ms), ("/status", 1_800_000_000_000));
 }
@@ -179,8 +184,11 @@ fn commands_are_matched_exactly() {
     for text in ["/cancel", "/cancel xyz", "/cancel 0123456", "/cancel 012345678"] {
         assert_eq!(parse(text), Err(Misread::CancelUsage), "{text}");
     }
+    // Kalimat biasa tidak pernah menjadi perintah, apa pun isinya.
+    for text in ["status", "tolong jalankan /run a", "Setujui", "kirim"] {
+        assert_eq!(parse(text), Ok(Command::Say(text.into())), "{text}");
+    }
     for text in [
-        "status",
         "/Status",
         " /status",
         "/status ",
@@ -192,7 +200,6 @@ fn commands_are_matched_exactly() {
         "/statuss",
         "/status@bot_lain",
         "/setujui",
-        "tolong jalankan /run a",
         "",
         "/",
         "/run\u{202E} a",

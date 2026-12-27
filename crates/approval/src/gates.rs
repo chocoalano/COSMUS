@@ -27,6 +27,8 @@ const LONGEST: Duration = Duration::from_secs(40);
 const PER_NAME: Duration = Duration::from_secs(8);
 /// Batas satu langkah yang membuka beberapa percakapan. Masih muat di waktu kerja satu run.
 const LONGEST_TOUR: Duration = Duration::from_secs(240);
+/// Batas satu balasan: membuka percakapannya, mengetik, memeriksanya lagi, lalu melihat pesannya terkirim.
+const LONGEST_REPLY: Duration = Duration::from_secs(60);
 /// Selisih letak antara dua pembacaan layar yang tidak berubah.
 const JITTER: u32 = 6;
 
@@ -80,6 +82,12 @@ cosmus_domain::keyed! {
         ElementAmbiguous = "element_ambiguous",
         #[error("kolom tujuannya tidak bisa dipastikan")]
         FieldUnproven = "field_unproven",
+        #[error("kolom pesannya sudah berisi tulisan lain")]
+        FieldOccupied = "field_occupied",
+        #[error("aplikasinya mengubah tulisan yang diketik")]
+        TextAltered = "text_altered",
+        #[error("pesannya belum dikirim")]
+        NotSent = "not_sent",
         #[error("kontrol ini menyimpan rahasia")]
         SecretField = "secret_field",
         #[error("tombol ini di luar cakupan COSMUS")]
@@ -114,6 +122,9 @@ impl Denied {
             | Self::TargetMoved
             | Self::TargetCovered
             | Self::FieldUnproven
+            | Self::FieldOccupied
+            | Self::TextAltered
+            | Self::NotSent
             | Self::ElementMissing
             | Self::ElementAmbiguous => "TARGET_CHANGED",
             Self::TargetDisabled | Self::PermissionMissing | Self::ScreenPermissionMissing => {
@@ -363,10 +374,15 @@ fn time_for(action: &Action) -> Duration {
         let all = each.saturating_mul(u32::try_from(names.len()).unwrap_or(u32::MAX));
         return OPERATION.saturating_add(all).min(LONGEST_TOUR);
     }
+    let typing = |value: &str| {
+        PER_UNIT.saturating_mul(u32::try_from(value.encode_utf16().count()).unwrap_or(u32::MAX))
+    };
+    if let Action::ScreenReply { value, .. } = action {
+        let around = PER_NAME.saturating_mul(2).saturating_add(PER_PAGE.saturating_mul(3));
+        return OPERATION.saturating_add(around).saturating_add(typing(value)).min(LONGEST_REPLY);
+    }
     let more = match action {
-        Action::ScreenType { value, .. } => {
-            PER_UNIT.saturating_mul(u32::try_from(value.encode_utf16().count()).unwrap_or(u32::MAX))
-        }
+        Action::ScreenType { value, .. } => typing(value),
         Action::ScreenScroll { pages, .. } => PER_PAGE.saturating_mul((*pages).into()),
         _ => Duration::ZERO,
     };
@@ -396,19 +412,22 @@ impl Case {
         self.plan_approval.iter().chain(&self.step_approval)
     }
 
-    /// Perintah dari chat hanya berlaku bila seluruh rencananya membaca. Dihitung di sini lagi, bukan dari database.
-    pub fn only_reads_on_request(&self) -> bool {
+    /// Perintah dari chat hanya berlaku bila seluruh rencananya membaca, atau hanya mengirim satu balasan yang tombolnya
+    /// ditekan orangnya. Dihitung di sini lagi, bukan dari database.
+    pub fn follows_the_chat(&self) -> bool {
         let reads = |step: &Step| ActionKey::ON_REQUEST.contains(&step.action.key());
-        self.is_ordered && self.plan.steps.iter().all(reads)
+        let steps = self.plan.steps.as_slice();
+        let is_reply = matches!(steps, [step] if step.action.key() == ActionKey::ScreenReply);
+        self.is_ordered && (is_reply || steps.iter().all(reads))
     }
 }
 
-/// Gerbang 1. Epoch naik setiap kali otomasi dihentikan atau dilepas, jadi izin lama tidak hidup lagi. Pembacaan yang
+/// Gerbang 1. Epoch naik setiap kali otomasi dihentikan atau dilepas, jadi izin lama tidak hidup lagi. Yang
 /// diperintahkan dari chat hanya mengikuti penghentian oleh orangnya, karena berjalan juga selagi COSMUS terkunci.
 fn not_stopped(case: &Case, live: &dyn Live) -> Result<(), Denied> {
     let (stop, mut epochs) =
         (live.stop(), case.approvals().map(|approval| approval.epoch).chain([case.epoch]));
-    let is_running = if case.only_reads_on_request() {
+    let is_running = if case.follows_the_chat() {
         let call = live.call();
         !call.is_engaged && epochs.all(|epoch| (call.epoch..=stop.epoch).contains(&epoch))
     } else {
@@ -429,7 +448,7 @@ fn same_fresh_session(case: &Case, session: Option<Session>) -> Result<(), Denie
 
 /// Gerbang 3. Komputernya sendiri tidak pernah boleh terkunci.
 fn unlocked(case: &Case, lock: Lock) -> Result<(), Denied> {
-    let is_open = lock.is_app_unlocked || case.only_reads_on_request();
+    let is_open = lock.is_app_unlocked || case.follows_the_chat();
     ensure(lock.is_os_interactive && is_open, Denied::DeviceLocked)
 }
 

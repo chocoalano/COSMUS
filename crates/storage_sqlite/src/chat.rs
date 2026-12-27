@@ -4,22 +4,23 @@
 //! Antreannya hanya menyimpan ID. Judul, hasil, dan nilai langkah dibaca tepat sebelum dikirim, sehingga yang sudah
 //! dihapus atau berubah tidak ikut terkirim.
 
-use cosmus_approval::{Denied, Plan};
+use cosmus_approval::{Action, Denied, Plan};
 use cosmus_domain::{
     automation::{FlowStatus, Purpose, Risk},
     crew::{Order, orders, stuck},
+    errand::{ADDED, wants_reply},
     new_id,
     schedule::FireOutcome,
     work::{
         Decision, ExecutionKind, INSTRUCTION_CHARS, NOTE_CHARS, Priority, RunStatus, TITLE_CHARS, TaskStatus,
-        Template,
+        Template, is_note,
     },
 };
 use cosmus_telegram_bridge::{
     Report, Team, reference, steps,
     team::{
-        self, Act, AgentLine, Choices, ConsentFacts, FlowEvent, Missing, OfficeEvent, TaskEvent, TaskFacts,
-        TaskRow,
+        self, Act, AgentLine, Choices, ConsentFacts, CrewFacts, DraftFacts, FlowEvent, Missing, OfficeEvent,
+        ReplyEvent, TaskEvent, TaskFacts, TaskRow,
     },
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -29,7 +30,9 @@ use crate::{
     Actor, EgressRefusal, How, NewProof, NewReview, RunRequest, Source, StoreError, TaskDraft, Terms,
     Workspace,
     automation::{asking, write_proof},
+    crew::{BETWEEN, Checked, checked, staff},
     hex_digest,
+    replies::{Draft, draft_of, is_reply},
     reports::{lack_of, unread_source},
     telegram::{Button, connection_of, live_chat, own_chat, queue},
     word,
@@ -85,6 +88,8 @@ pub struct FoundTask {
     pub was_cloud: bool,
     /// Sumber run terakhir, supaya pengulangannya memakai bahan yang sama.
     pub sources: Vec<Source>,
+    /// Jawaban terakhirnya bukan hasil, dan agennya menunggu keterangan.
+    pub is_stuck: bool,
 }
 
 /// Isi satu pesan, dan yang diikat tombol-tombolnya.
@@ -217,6 +222,7 @@ impl Workspace {
         };
         let mut statement = self.conn.prepare_cached(
             "SELECT r.id FROM workflow_runs r WHERE r.status = 'pending_approval' \
+             AND r.id NOT IN (SELECT run_id FROM chat_replies) \
              AND NOT EXISTS (SELECT 1 FROM approval_requests a WHERE a.workflow_run_id = r.id \
                AND a.state = 'pending' AND a.expires_at_ms > ?2) \
              AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.pairing_id = ?1 \
@@ -290,8 +296,14 @@ fn tell(tx: &Connection, chat: &str, news: &News, now_ms: i64) -> Result<bool, S
                     .optional()?)
             };
             let (event, code) = match news.word("reason") {
-                "run.succeeded" if age_ms < DAY_MS => {
-                    let Some((run_id, _)) = last(RunStatus::Succeeded)? else { return Ok(false) };
+                "run.succeeded" | "check.passed" | "check.noted" | "check.skipped" | "check.failed"
+                | "check.kept"
+                    if age_ms < DAY_MS =>
+                {
+                    let work = "SELECT id FROM work_results WHERE task_id = ?1 \
+                                ORDER BY queued_at_ms DESC, id DESC LIMIT 1";
+                    let work: Option<String> = tx.query_row(work, [&id], |row| row.get(0)).optional()?;
+                    let Some(run_id) = work else { return Ok(false) };
                     return queue_result(tx, chat, &run_id, &format!("result:{run_id}"), false, now_ms);
                 }
                 "run.failed" if age_ms < DAY_MS => {
@@ -300,14 +312,20 @@ fn tell(tx: &Connection, chat: &str, news: &News, now_ms: i64) -> Result<bool, S
                 "run.interrupted" if age_ms < DAY_MS => (TaskEvent::Failed, Some("INTERRUPTED".to_owned())),
                 "task.created" | "schedule.created" if is_fresh => (TaskEvent::Given, None),
                 "run.started" if is_fresh => (TaskEvent::Started, None),
+                "work.handed" if is_fresh => (TaskEvent::Checking, None),
+                "check.returned" if is_fresh => (TaskEvent::Returned, None),
                 "run.cancelled" if is_fresh => (TaskEvent::Stopped, None),
-                "review.approved" if is_fresh => (TaskEvent::Accepted, None),
+                // Kabar terkirimnya sudah menyebut tugasnya selesai.
+                "review.approved" if is_fresh && !was_sent(tx, &id)? => (TaskEvent::Accepted, None),
                 "review.revision_requested" if is_fresh => (TaskEvent::Revising, None),
                 "task.edited" if is_fresh => (TaskEvent::Edited, None),
                 "task.archived" if is_fresh => (TaskEvent::Archived, None),
                 _ => return Ok(false),
             };
             Team::Task { task_id: id, event, code }
+        }
+        "step.dispatch" | "flow.end" if age_ms < DAY_MS && is_reply(tx, &id)? => {
+            return tell_reply(tx, chat, news, now_ms);
         }
         "step.dispatch" if is_fresh => {
             let step = "SELECT number FROM workflow_step_runs WHERE id = ?1";
@@ -351,9 +369,40 @@ fn tell(tx: &Connection, chat: &str, news: &News, now_ms: i64) -> Result<bool, S
     Ok(queue(tx, chat, &key, &about(told), now_ms)?.is_some())
 }
 
+/// Balasan yang sedang dikirim, dan satu akhir untuk tiap tekanan tombol. Yang pasti tidak terkirim langsung ditawarkan
+/// lagi dengan tombol baru.
+fn tell_reply(tx: &Connection, chat: &str, news: &News, now_ms: i64) -> Result<bool, StoreError> {
+    let run_id = news.subject_id.as_str();
+    let (event, stage) = match (news.event.as_str(), FlowStatus::parse(news.word("status"))) {
+        ("step.dispatch", _) => (ReplyEvent::Sending, "sending"),
+        (_, Some(FlowStatus::Succeeded)) => (ReplyEvent::Sent, "end"),
+        (_, Some(FlowStatus::NeedsConfirmation)) => (ReplyEvent::Unsure, "end"),
+        (_, Some(FlowStatus::Cancelled)) => (ReplyEvent::Cancelled, "end"),
+        _ => (ReplyEvent::Unsent, "end"),
+    };
+    let code = news.payload["code"].as_str().map(str::to_owned);
+    let about_it = about(Team::Reply { run_id: run_id.into(), event, code });
+    let is_new = queue(tx, chat, &format!("reply:{run_id}:{stage}"), &about_it, now_ms)?.is_some();
+    if is_new && event == ReplyEvent::Unsent {
+        let result = "SELECT result_run_id FROM chat_replies WHERE run_id = ?1";
+        let result: String = tx.query_row(result, [run_id], |row| row.get(0))?;
+        if draft_of(tx, &result)?.is_some() {
+            queue_result(tx, chat, &result, &format!("again:{run_id}"), true, now_ms)?;
+        }
+    }
+    Ok(is_new)
+}
+
+/// Tugas ini ditutup karena balasannya terkirim.
+fn was_sent(tx: &Connection, task_id: &str) -> Result<bool, StoreError> {
+    let sent = "SELECT 1 FROM chat_replies o JOIN workflow_runs r ON r.id = o.run_id AND r.status = 'succeeded' \
+                JOIN task_runs w ON w.id = o.result_run_id WHERE w.task_id = ?1";
+    Ok(tx.prepare_cached(sent)?.exists([task_id])?)
+}
+
 /// Seluruh hasil sebuah run, atau pengumumannya saja bila bahannya dari aplikasi lain dan belum diminta orangnya.
 /// Perintah untuk langsung membaca juga meminta isinya.
-fn queue_result(
+pub(crate) fn queue_result(
     tx: &Connection,
     chat: &str,
     run_id: &str,
@@ -371,7 +420,9 @@ fn queue_result(
         return Ok(queue(tx, chat, &format!("{key}:held"), &about(held), now_ms)?.is_some());
     }
     let mut is_new = false;
-    for part in 1..=team::parts(&result.text).len() {
+    // Balasan ditampilkan sendiri, tanpa catatan agennya, supaya yang tampil persis yang dikirim.
+    let parts = if draft_of(tx, run_id)?.is_some() { 1 } else { team::parts(&result.text).len() };
+    for part in 1..=parts {
         let part_of = Team::Result { run_id: run_id.into(), part };
         is_new |= queue(tx, chat, &format!("{key}:{part}"), &about(part_of), now_ms)?.is_some();
     }
@@ -380,13 +431,13 @@ fn queue_result(
 
 // Isi pesan
 
-struct Finished {
-    task_id: String,
-    text: String,
+pub(crate) struct Finished {
+    pub(crate) task_id: String,
+    pub(crate) text: String,
     checksum: String,
 }
 
-fn result_of(tx: &Connection, run_id: &str) -> Result<Option<Finished>, StoreError> {
+pub(crate) fn result_of(tx: &Connection, run_id: &str) -> Result<Option<Finished>, StoreError> {
     let found = tx.query_row(
         "SELECT r.task_id, s.result_text, s.checksum_sha256 FROM task_runs r JOIN task_results s ON s.run_id = r.id \
          JOIN tasks t ON t.id = r.task_id AND t.deleted_at_ms IS NULL WHERE r.id = ?1 AND r.status = 'succeeded'",
@@ -437,13 +488,28 @@ fn has_behind(tx: &Connection, run_id: &str, what: &str) -> Result<bool, StoreEr
 fn facts(tx: &Connection, task_id: &str) -> Result<Option<TaskFacts>, StoreError> {
     let found: Option<(TaskFacts, Option<String>)> = tx
         .query_row(
-            "SELECT t.title, a.display_name, r.display_name, b.display_name, g.run_id FROM tasks t \
+            "SELECT t.title, a.display_name, r.display_name, b.display_name, g.run_id, n.display_name, \
+             c.display_name, o.display_name, t.instructions FROM tasks t LEFT JOIN crew_tasks k ON k.task_id = t.id \
+             LEFT JOIN agents n ON n.id = k.planner_id LEFT JOIN agents c ON c.id = k.checker_id \
+             LEFT JOIN agents o ON o.id = k.told_id AND k.told_id <> k.checker_id \
              LEFT JOIN agents a ON a.id = t.agent_id LEFT JOIN agent_roles r ON r.role_key = a.role_key \
              LEFT JOIN delegations g ON g.task_id = t.id LEFT JOIN task_runs u ON u.id = g.run_id \
              LEFT JOIN agents b ON b.id = u.agent_id AND b.id IS NOT t.agent_id WHERE t.id = ?1 AND t.deleted_at_ms IS NULL",
             [task_id],
             |row| {
                 let (agent, role): (Option<String>, Option<String>) = (row.get(1)?, row.get(2)?);
+                let text = format!("{}\n{}", row.get::<_, String>(0)?, row.get::<_, String>(8)?);
+                let crew = match (row.get::<_, Option<String>>(5)?, row.get(6)?, &agent) {
+                    (Some(planner), Some(checker), Some(worker)) => Some(CrewFacts {
+                        planner,
+                        checker,
+                        told: row.get(7)?,
+                        worker: worker.clone(),
+                        is_reply: wants_reply(&text),
+                        reads: false,
+                    }),
+                    _ => None,
+                };
                 let facts = TaskFacts {
                     reference: reference(task_id).into(),
                     title: row.get(0)?,
@@ -452,12 +518,17 @@ fn facts(tx: &Connection, task_id: &str) -> Result<Option<TaskFacts>, StoreError
                         None => agent,
                     }),
                     asked_by: row.get(3)?,
+                    crew,
                 };
                 Ok((facts, row.get(4)?))
             },
         )
         .optional()?;
     let Some((mut facts, handed_by)) = found else { return Ok(None) };
+    if let Some(crew) = &mut facts.crew {
+        let was_read = "SELECT 1 FROM flow_reports WHERE task_id = ?1";
+        crew.reads = lack_of(tx, task_id)?.is_some() || tx.prepare_cached(was_read)?.exists([task_id])?;
+    }
     if let Some(run_id) = handed_by
         && is_from_an_app(tx, &run_id)?
     {
@@ -498,14 +569,19 @@ pub(crate) fn composed(
             let Some(result) = result_of(tx, run_id)? else { return Ok(None) };
             let Some(facts) = facts(tx, &result.task_id)? else { return Ok(None) };
             let can_review = is_under_review(tx, &result.task_id, run_id)?;
-            let choices = if can_review { Some(choices_of(tx, &result)?) } else { None };
+            let draft = if can_review { draft_of(tx, run_id)? } else { None };
+            // Tombolnya terikat pada penerima dan isi yang tampil, bukan hanya pada hasilnya.
+            let digest =
+                draft.as_ref().map_or(result.checksum.clone(), |draft| draft.action().digest().to_string());
+            let choices = if can_review { Some(choices_of(tx, run_id, &result, draft)?) } else { None };
             let Some(text) = team::result(&facts, &result.text, *part, choices.as_ref()) else {
                 return Ok(None);
             };
-            let is_last = *part == team::parts(&result.text).len();
-            let keys = choices.filter(|_| is_last).map(|choices| choices.acts()).unwrap_or_default();
+            let is_last =
+                |choices: &Choices| choices.draft.is_some() || *part == team::parts(&result.text).len();
+            let keys = choices.filter(is_last).map(|choices| choices.acts()).unwrap_or_default();
             let keys = keys.into_iter().map(Does::Act).collect();
-            Ok(Some(Composed { text, keys, subject: Some((run_id.clone(), result.checksum)) }))
+            Ok(Some(Composed { text, keys, subject: Some((run_id.clone(), digest)) }))
         }
         Team::Held { run_id } => {
             let Some(result) = result_of(tx, run_id)? else { return Ok(None) };
@@ -554,6 +630,24 @@ pub(crate) fn composed(
             let steps = Plan::read(&plan).map(|plan| plan.total()).unwrap_or_default();
             plain(team::flow(reference(run_id), &title, *event, code.as_deref(), steps))
         }
+        Team::Reply { run_id, event, code } => {
+            let found: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT w.task_id, r.plan_json FROM chat_replies o JOIN workflow_runs r ON r.id = o.run_id \
+                     JOIN task_runs w ON w.id = o.result_run_id WHERE o.run_id = ?1",
+                    [run_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((task_id, plan)) = found else { return Ok(None) };
+            let Some(facts) = facts(tx, &task_id)? else { return Ok(None) };
+            let plan = Plan::read(&plan)?;
+            let Some(Action::ScreenReply { name, .. }) = plan.step(1).map(|step| &step.action) else {
+                return Ok(None);
+            };
+            let (name, app) = (cosmus_domain::plain(name), cosmus_domain::plain(&plan.steps[0].target.name));
+            plain(team::reply(&facts, (&name, &app), *event, code.as_deref()))
+        }
         Team::Office { event, subject_id, code } => {
             let name = match subject_id {
                 None => None,
@@ -581,13 +675,25 @@ fn named(tx: &Connection, event: OfficeEvent, id: &str) -> Result<Option<String>
     Ok(tx.query_row(query, [id], |row| row.get(0)).optional()?)
 }
 
-fn choices_of(tx: &Connection, result: &Finished) -> Result<Choices, StoreError> {
+fn choices_of(
+    tx: &Connection,
+    run_id: &str,
+    result: &Finished,
+    draft: Option<Draft>,
+) -> Result<Choices, StoreError> {
     let missing = lack_of(tx, &result.task_id)?
         .map(|lack| Missing { app: lack.app, is_allowed: lack.target_id.is_some() });
     // Usulan yang ditulis tanpa isi aplikasinya hanya melahirkan tugas lain yang juga tanpa bahan.
     let orders = if missing.is_some() { 0 } else { orders_in(tx, &result.text)?.len() };
     let can_go_on = is_plain(tx, &result.task_id)?;
-    Ok(Choices { orders, can_go_on, missing, is_stuck: stuck(&result.text).is_some() })
+    let check = checked(tx, run_id)?.map(|Checked { by, is_good, notes }| team::Check { by, is_good, notes });
+    let draft = draft.map(|draft| DraftFacts {
+        name: cosmus_domain::plain(&draft.name),
+        app: cosmus_domain::plain(&draft.app),
+        text: draft.text,
+        is_allowed: draft.is_allowed,
+    });
+    Ok(Choices { orders, can_go_on, missing, is_stuck: stuck(&result.text).is_some(), check, draft })
 }
 
 /// Semua yang diikat sebuah pertanyaan yang masih terbuka.
@@ -680,8 +786,8 @@ fn open_tasks(tx: &Connection) -> Result<(Vec<TaskRow>, usize), StoreError> {
 }
 
 /// Hasil terakhir sebuah tugas yang sedang menunggu tinjauan.
-fn is_under_review(tx: &Connection, task_id: &str, run_id: &str) -> Result<bool, StoreError> {
-    let latest = "SELECT 1 FROM tasks t WHERE t.id = ?1 AND t.status = 'review' AND ?2 = (SELECT id FROM task_runs \
+pub(crate) fn is_under_review(tx: &Connection, task_id: &str, run_id: &str) -> Result<bool, StoreError> {
+    let latest = "SELECT 1 FROM tasks t WHERE t.id = ?1 AND t.status = 'review' AND ?2 = (SELECT id FROM work_results \
                   WHERE task_id = t.id ORDER BY queued_at_ms DESC, id DESC LIMIT 1)";
     Ok(tx.prepare_cached(latest)?.exists([task_id, run_id])?)
 }
@@ -719,14 +825,14 @@ pub(crate) fn write_buttons(
     Ok(())
 }
 
-struct Used {
-    act: Act,
-    subject: String,
-    digest: String,
+pub(crate) struct Used {
+    pub(crate) act: Act,
+    pub(crate) subject: String,
+    pub(crate) digest: String,
 }
 
 /// Memakai sebuah tombol. Tombol lain di pesan yang sama ikut mati.
-fn use_button(tx: &Connection, chat: &str, data: &str, now_ms: i64) -> Result<Used, StoreError> {
+pub(crate) fn use_button(tx: &Connection, chat: &str, data: &str, now_ms: i64) -> Result<Used, StoreError> {
     let id = hex_digest(data);
     let (used, message_id, expires_at_ms) = tx
         .query_row(
@@ -770,13 +876,24 @@ impl Workspace {
         Ok(found.optional()?)
     }
 
-    /// Menekan tombol kerja selain pengiriman ke cloud. Keputusannya dan pemakaian tombolnya ditulis bersama-sama.
+    /// Apakah itu tombol kerja di chat ini yang sudah pernah ditekan.
+    pub fn is_spent_button(&self, by: &Actor<'_>, data: &str) -> Result<bool, StoreError> {
+        let chat = own_chat(&self.conn, by)?;
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM chat_buttons \
+             WHERE opaque_id_digest = ?1 AND pairing_id = ?2 AND used_at_ms IS NOT NULL)",
+            [&hex_digest(data), &chat.id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Menekan tombol kerja selain pengiriman ke cloud dan balasan. Keputusannya dan pemakaian tombolnya ditulis bersama-sama.
     /// Hasilnya tugas yang sekarang dilanjutkan, bila ada.
     pub fn press(&self, by: &Actor<'_>, data: &str) -> Result<Vec<String>, StoreError> {
         let tx = self.conn.unchecked_transaction()?;
         let chat = managing(&tx, by)?;
         let used = use_button(&tx, &chat, data, by.now_ms)?;
-        if used.act == Act::DeclineCloud {
+        if matches!(used.act, Act::DeclineCloud | Act::DropReply) {
             tx.commit()?;
             return Ok(Vec::new());
         }
@@ -802,7 +919,9 @@ impl Workspace {
                 self.reopen(&tx, by, &result.task_id, "")?;
                 made.push(result.task_id);
             }
-            Act::SendCloud | Act::DeclineCloud => return Err(StoreError::InvalidState),
+            Act::SendCloud | Act::DeclineCloud | Act::SendReply | Act::DropReply => {
+                return Err(StoreError::InvalidState);
+            }
         }
         tx.commit()?;
         Ok(made)
@@ -913,6 +1032,7 @@ impl Workspace {
                 "INSERT INTO delegations (task_id, run_id, created_at_ms) VALUES (?1, ?2, ?3)",
                 params![id, run_id, by.now_ms],
             )?;
+            staff(tx, by, &id, agent_id)?;
             self.allowed(tx, by, "task.delegate", ("task", &id), json!({ "run_id": run_id }))?;
             made.push(id);
         }
@@ -992,6 +1112,9 @@ impl Workspace {
             "INSERT INTO delegations (task_id, run_id, created_at_ms) VALUES (?1, ?2, ?3)",
             params![id, run_id, by.now_ms],
         )?;
+        if let Some(agent_id) = &task.agent_id {
+            staff(tx, by, &id, agent_id)?;
+        }
         self.allowed(tx, by, "task.go_on", ("task", &id), json!({ "run_id": run_id }))?;
         Ok(id)
     }
@@ -1012,7 +1135,7 @@ impl Workspace {
             return Ok(());
         }
         let (run_id, expected_version): (String, i64) = tx.query_row(
-            "SELECT r.id, t.version FROM tasks t JOIN task_runs r ON r.task_id = t.id WHERE t.id = ?1 \
+            "SELECT r.id, t.version FROM tasks t JOIN work_results r ON r.task_id = t.id WHERE t.id = ?1 \
              ORDER BY r.queued_at_ms DESC, r.id DESC LIMIT 1",
             [task_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -1039,15 +1162,112 @@ impl Workspace {
         Ok(self.find_tasks("t.id = ?1", &[&id])?.pop())
     }
 
+    /// Tugas yang dibicarakan pesan bot dengan nomor itu di chat orang ini.
+    pub fn task_of_message(&self, by: &Actor<'_>, message_id: i64) -> Result<Option<FoundTask>, StoreError> {
+        let chat = own_chat(&self.conn, by)?;
+        let sent = "SELECT report_redacted_json FROM telegram_outbox WHERE pairing_id = ?1 \
+                    AND telegram_message_id = ?2 ORDER BY created_at_ms DESC LIMIT 1";
+        let report: Option<Report> = self
+            .conn
+            .prepare_cached(sent)?
+            .query_row([&chat.id, &message_id.to_string()], |row| word(row, 0, Report::read))
+            .optional()?;
+        let one = |query: &str, id: &str| -> Result<Option<String>, StoreError> {
+            Ok(self.conn.prepare_cached(query)?.query_row([id], |row| row.get(0)).optional()?)
+        };
+        let task_id = match report.as_ref().and_then(Report::team) {
+            Some(Team::Task { task_id, .. }) => Some(task_id.clone()),
+            Some(Team::Cloud(question)) => Some(question.task_id.clone()),
+            Some(Team::Result { run_id, .. } | Team::Held { run_id }) => {
+                one("SELECT task_id FROM task_runs WHERE id = ?1", run_id)?
+            }
+            Some(Team::Reply { run_id, .. }) => one(
+                "SELECT w.task_id FROM chat_replies o JOIN task_runs w ON w.id = o.result_run_id WHERE o.run_id = ?1",
+                run_id,
+            )?,
+            Some(Team::Consent { run_id, .. } | Team::AtDesk { run_id } | Team::Flow { run_id, .. }) => {
+                one("SELECT task_id FROM chat_orders WHERE run_id = ?1", run_id)?
+            }
+            _ => None,
+        };
+        task_id.map_or(Ok(None), |id| self.found_task(&id))
+    }
+
+    /// Tugas yang terakhir menunggu kata-kata orang ini dalam sehari: agennya tidak bisa menyelesaikannya, balasannya
+    /// belum dikirim, atau perintahnya belum menyebut percakapan yang jelas.
+    pub fn waiting_for_words(
+        &self,
+        by: &Actor<'_>,
+        agent_id: Option<&str>,
+    ) -> Result<Option<FoundTask>, StoreError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT t.id, s.result_text, r.id, r.finished_at_ms AS at_ms FROM tasks t \
+             JOIN projects j ON j.id = t.project_id AND j.status = 'active' \
+             JOIN work_results r ON r.id = (SELECT id FROM work_results WHERE task_id = t.id \
+               ORDER BY queued_at_ms DESC, id DESC LIMIT 1) AND r.requested_by = ?1 \
+             JOIN task_results s ON s.run_id = r.id \
+             WHERE t.status = 'review' AND t.deleted_at_ms IS NULL AND r.finished_at_ms > ?2 \
+               AND (?3 IS NULL OR t.agent_id = ?3) \
+             UNION ALL SELECT t.id, NULL, NULL, m.created_at_ms FROM chat_orders o \
+             JOIN tasks t ON t.id = o.task_id AND t.deleted_at_ms IS NULL \
+               AND t.status IN ('ready','revision_requested') \
+             JOIN projects j ON j.id = t.project_id AND j.status = 'active' \
+             JOIN telegram_pairings p ON p.id = o.pairing_id AND p.principal_id = ?1 \
+             JOIN telegram_outbox m ON m.pairing_id = o.pairing_id AND m.created_at_ms > ?2 \
+               AND m.dedupe_key IN ('held:' || o.task_id || ':' || o.ordered_at_ms || ':which_chat', \
+                 'held:' || o.task_id || ':' || o.ordered_at_ms || ':many_chats') \
+             WHERE o.run_id IS NULL AND (?3 IS NULL OR t.agent_id = ?3) \
+             ORDER BY at_ms DESC, 1 DESC",
+        )?;
+        let rows = statement
+            .query_map(params![by.principal_id, by.now_ms - DAY_MS, agent_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
+            .collect::<Result<Vec<(String, Option<String>, Option<String>)>, _>>()?;
+        for (id, result, run_id) in rows {
+            let is_stuck = result.is_none_or(|text| stuck(&text).is_some());
+            let is_waiting = is_stuck
+                || match run_id {
+                    Some(run_id) => draft_of(&self.conn, &run_id)?.is_some(),
+                    None => false,
+                };
+            if is_waiting {
+                return self.found_task(&id);
+            }
+        }
+        Ok(None)
+    }
+
+    /// Menambahkan kata-kata orangnya ke tugas yang belum dikerjakan. Isi sebelumnya tidak berubah.
+    pub fn add_to_task(&self, by: &Actor<'_>, task_id: &str, words: &str) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let task = stored_task(&tx, task_id, None)?;
+        if !matches!(task.status, TaskStatus::Ready | TaskStatus::RevisionRequested) {
+            return Err(StoreError::InvalidState);
+        }
+        let instructions = format!("{}\n\n{ADDED}{}", task.instructions, words.trim());
+        if !is_note(&instructions, INSTRUCTION_CHARS) {
+            return Err(StoreError::InvalidText);
+        }
+        tx.execute(
+            "UPDATE tasks SET instructions = ?2, version = version + 1, updated_at_ms = ?3 WHERE id = ?1",
+            params![task_id, instructions, by.now_ms],
+        )?;
+        self.allowed(&tx, by, "task.update", ("task", task_id), json!({ "version": task.version + 1 }))?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Tugas yang seharusnya mulai sendiri sejak chat ini mengelola tim, atau yang baru mendapat bacaan, tetapi belum
     /// ditawarkan ke cloud. Untuk perangkat yang tidak punya model lokal.
     pub fn unoffered_tasks(&self, by: &Actor<'_>) -> Result<Vec<FoundTask>, StoreError> {
         let Some(chat) = own_chat(&self.conn, by).ok().filter(|chat| chat.is_in_charge) else {
             return Ok(Vec::new());
         };
-        self.find_tasks(
+        let filter = format!(
             "t.status IN ('ready','revision_requested') AND t.execution_kind = 'model' AND t.agent_id IS NOT NULL \
              AND (t.starts_for = ?1 AND NOT EXISTS (SELECT 1 FROM task_runs r WHERE r.task_id = t.id) \
+               OR {BETWEEN} \
                OR EXISTS (SELECT 1 FROM flow_reports f JOIN workflow_runs w ON w.id = f.run_id \
                  WHERE f.task_id = t.id AND w.requested_by = ?1 AND NOT EXISTS (SELECT 1 FROM task_runs r \
                    WHERE r.task_id = t.id AND r.queued_at_ms >= f.created_at_ms))) \
@@ -1055,21 +1275,21 @@ impl Workspace {
                SELECT 1 FROM task_reviews v WHERE v.task_id = d.prerequisite_task_id AND v.decision = 'approved')) \
              AND t.updated_at_ms >= (SELECT since_ms FROM chat_managers WHERE pairing_id = ?2) \
              AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.pairing_id = ?2 \
-               AND o.dedupe_key = 'offer:' || t.id || ':' || t.version)",
-            &[&by.principal_id, &chat.id],
-        )
+               AND o.dedupe_key = 'offer:' || t.id || ':' || t.version)"
+        );
+        self.find_tasks(&filter, &[&by.principal_id, &chat.id])
     }
 
-    fn find_tasks(
+    pub(crate) fn find_tasks(
         &self,
         filter: &str,
         values: &[&dyn rusqlite::ToSql],
     ) -> Result<Vec<FoundTask>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT t.id, t.version, t.status, t.template_key, t.agent_id IS NOT NULL, \
-             (SELECT id FROM task_runs WHERE task_id = t.id AND status = 'succeeded' \
+             (SELECT id FROM work_results WHERE task_id = t.id \
               ORDER BY queued_at_ms DESC, id DESC LIMIT 1), \
-             (SELECT id FROM task_runs WHERE task_id = t.id ORDER BY queued_at_ms DESC, id DESC LIMIT 1) \
+             (SELECT id FROM task_runs WHERE task_id = t.id ORDER BY queued_at_ms DESC, id DESC LIMIT 1), {LAST_WORDS} \
              FROM tasks t JOIN projects p ON p.id = t.project_id AND p.status = 'active' \
              WHERE t.deleted_at_ms IS NULL AND t.status <> 'archived' AND {filter} ORDER BY t.created_at_ms, t.id"
         ))?;
@@ -1083,6 +1303,7 @@ impl Workspace {
                 result_of: row.get(5)?,
                 was_cloud: false,
                 sources: Vec::new(),
+                is_stuck: is_stuck(row, 7)?,
             };
             Ok((task, row.get::<_, Option<String>>(6)?))
         })?;

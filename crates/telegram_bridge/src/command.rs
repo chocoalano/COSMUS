@@ -30,9 +30,12 @@ pub enum Command {
         is_cloud: bool,
     },
     Revise {
-        task: String,
+        /// Kosong bila kodenya tidak ditulis, sehingga tugasnya dicari seperti untuk [`Self::Say`].
+        task: Option<String>,
         note: String,
     },
+    /// Kalimat biasa, tanpa perintah.
+    Say(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +53,10 @@ impl Command {
     pub fn parse(text: &str, bot: &str) -> Result<Self, Misread> {
         if let Some(command) = Self::free(text, bot) {
             return command;
+        }
+        let said = text.trim();
+        if !said.is_empty() && !said.starts_with('/') {
+            return Ok(Self::Say(said.into()));
         }
         if text.len() > COMMAND_BYTES || !text.bytes().all(|b| b == b' ' || b.is_ascii_graphic()) {
             return Err(Misread::Unknown);
@@ -104,12 +111,17 @@ impl Command {
         match word {
             "/task" if rest.is_empty() => Some(Err(Misread::TaskUsage)),
             "/task" => Some(Ok(Self::Task(rest.into()))),
-            "/revise" => Some(match rest.split_once(char::is_whitespace) {
-                Some((task, note)) if is_reference(task) && !note.trim().is_empty() => {
-                    Ok(Self::Revise { task: task.to_ascii_lowercase(), note: note.trim().into() })
-                }
-                _ => Err(Misread::ReviseUsage),
-            }),
+            "/revise" => {
+                let (first, note) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+                let (first, note) = (first.trim_end_matches([':', ',']), note.trim());
+                Some(if is_reference(first) && !note.is_empty() {
+                    Ok(Self::Revise { task: Some(first.to_ascii_lowercase()), note: note.into() })
+                } else if rest.is_empty() || looks_like_a_code(first) {
+                    Err(Misread::ReviseUsage)
+                } else {
+                    Ok(Self::Revise { task: None, note: rest.into() })
+                })
+            }
             _ => None,
         }
     }
@@ -131,4 +143,11 @@ fn is_slug(text: &str) -> bool {
 
 fn is_reference(text: &str) -> bool {
     text.len() == REFERENCE_BYTES && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Kode tanpa catatan, atau kode yang salah ketik. Tidak boleh dikira awal sebuah catatan.
+fn looks_like_a_code(text: &str) -> bool {
+    text.len() >= REFERENCE_BYTES - 2
+        && text.bytes().all(|b| b.is_ascii_hexdigit())
+        && text.bytes().any(|b| b.is_ascii_digit())
 }

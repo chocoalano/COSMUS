@@ -106,7 +106,7 @@ pub fn window_options(cx: &App) -> WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("COSMUS".into()),
             appears_transparent: cfg!(target_os = "macos"),
-            traffic_light_position: Some(point(px(20.), px(21.))),
+            traffic_light_position: Some(point(px(26.), px(29.))),
         }),
         app_owns_titlebar_drag: true,
         ..Default::default()

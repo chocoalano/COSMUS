@@ -48,6 +48,10 @@ pub fn press_button(label: &str) -> Action {
     Action::Invoke { control: control(ControlKind::Button, label), expect: None }
 }
 
+pub fn reply(value: &str) -> Action {
+    Action::ScreenReply { window: None, name: "Tim Toko".into(), value: value.into() }
+}
+
 pub fn read() -> Action {
     Action::Read { control: control(ControlKind::TextArea, "Isi") }
 }

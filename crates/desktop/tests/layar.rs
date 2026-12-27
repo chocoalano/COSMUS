@@ -91,7 +91,7 @@ fn the_lock_screen_says_nothing_about_the_work(cx: &mut TestAppContext) {
     let mut window = Window::signed_in(cx);
     window.create("PENANDA-JUDUL");
     window.wait_for("PENANDA-JUDUL");
-    window.click("tutup");
+    window.leave();
     window.wait(Screen::Home);
     window.fill("nama-ruang", "PENANDA-KETIKAN");
     window.wait_for("PENANDA-KETIKAN");
@@ -248,7 +248,7 @@ fn each_organisation_has_its_own_workspaces(cx: &mut TestAppContext) {
     let mut window = Window::open(Backstage::new(), cx);
     window.sign_in(|a| a.userinfo["tenants"] = tenants(&["alfa", "beta"]));
     window.create("Rencana Alfa");
-    window.click("tutup");
+    window.leave();
     window.wait(Screen::Home);
     window.click("organisasi-1");
     window.wait_for("Milik PT beta");

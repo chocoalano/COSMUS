@@ -67,7 +67,7 @@ pub use cosmus_approval::{
     Action, App, Control, ControlKind, Denied as StepDenied, Expect, Mark, Pane, Place as Side, Plan,
     PlanError as RejectedPlan, Signer, Standing, Step, Stop, Way, standing,
 };
-pub use cosmus_domain::crew::stuck;
+pub use cosmus_domain::crew::{Verdict, stuck, verdict};
 pub use cosmus_domain::errand::{talk_app, wants_reading};
 pub use cosmus_domain::model::{Device, Fit, Level, Reason};
 pub use cosmus_domain::{
@@ -100,14 +100,14 @@ pub use cosmus_storage_sqlite::{
     NotificationSource, OfficePreferences, Outcome, Place, Planned, PlannedTask, Principal, Project, Pulse,
     ReportOf, ReportPolicy, Restored, RoleDraft, Rule, RuleAction, RuleDraft, RuleMatch, Run, Schedule,
     Source, StoreError, Subject, Task, TaskDetail, TaskDraft, Terms, TransferSource, TransferState,
-    UsedSource, Version, Waiting, Workflow, WorkflowVersion, WorkspaceEntry, is_strong,
+    UsedSource, Version, Waiting, Workflow, WorkflowVersion, WorkspaceEntry, app_to_read, is_strong,
 };
 pub use cosmus_telegram_bridge::{Report, Sender, Team};
 pub use cosmus_workflow_engine::{
     Change, Definition, FlowError as WorkflowError, Report as FlowReport, StepDraft, Stuck, SuggestError,
 };
 pub use duties::{DUTIES, DeviceState};
-pub use errand::{Errand, app_to_read};
+pub use errand::Errand;
 pub use flows::Scene;
 use inbox::Capture;
 pub use inbox::{Discarded, Inbox};
@@ -169,6 +169,10 @@ pub enum AppError {
     NothingToPoint,
     #[error("daftar percakapan di jendela aplikasi ini tidak terbaca")]
     NoTalks,
+    #[error("percakapan yang harus dibalas belum jelas")]
+    WhichChat,
+    #[error("lebih dari satu percakapan cocok")]
+    ManyChats,
     #[error(transparent)]
     Bot(#[from] BotError),
     #[error("izin OS untuk sumber ini belum diberikan")]
@@ -250,7 +254,7 @@ impl AppError {
             Self::Flow(FlowError::Stuck(_)) => "VALUE_UNCLEAR",
             Self::Flow(_) => "INVALID_INPUT",
             Self::Suggestion(_) => "SUGGESTION_INVALID",
-            Self::NothingToPoint | Self::NoTalks => "INVALID_STATE",
+            Self::NothingToPoint | Self::NoTalks | Self::WhichChat | Self::ManyChats => "INVALID_STATE",
             Self::SourcePermission => "PERMISSION_REQUIRED",
             Self::Session(SessionError::Store(error)) | Self::Store(error) => match error {
                 StoreError::TenantAccessLost => "TENANT_ACCESS_LOST",

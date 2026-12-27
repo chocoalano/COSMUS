@@ -1,10 +1,11 @@
-//! Warna COSMUS sama dengan SSO-AUTH, dan tetap terbaca. AC-13.
+//! Warna COSMUS: tokennya sama dengan SSO-AUTH, area kerja yang terang memakai turunannya, dan semuanya tetap terbaca.
+//! AC-13.
 
 use std::collections::HashMap;
 
 use cosmus_app_core::Theme;
 use cosmus_desktop::theme::{
-    self, DARK, GLASS_DARK, GLASS_LIGHT, LIGHT, NEON, PILOT_DARK, PILOT_LIGHT, Palette,
+    self, DARK, GLASS_DARK, GLASS_LIGHT, LIGHT, NEON, PILOT_DARK, PILOT_LIGHT, Palette, SOLID_LIGHT,
 };
 use gpui::{Rgba, WindowAppearance, rgb};
 
@@ -47,7 +48,8 @@ fn oklch_becomes_the_same_colour_as_in_a_browser() {
 #[test]
 fn everything_written_can_be_read() {
     let all = [
-        ("terang", &*LIGHT),
+        ("token terang", &*LIGHT),
+        ("terang", &*SOLID_LIGHT),
         ("gelap", &*DARK),
         ("uji coba terang", &*PILOT_LIGHT),
         ("uji coba gelap", &*PILOT_DARK),
@@ -60,9 +62,12 @@ fn everything_written_can_be_read() {
         let places = [
             ("latar", p.background),
             ("kartu", p.card),
-            ("rail", p.sidebar),
+            ("awal latar", p.sidebar),
             ("halaman", p.page),
+            ("bilah", p.bar),
             ("yang melayang", p.raised),
+            ("pilihan", p.tint),
+            ("yang menunggu", p.caution),
         ];
         for (where_, below) in places {
             check(&format!("teks di {where_}"), p.foreground, below, 4.5);
@@ -76,6 +81,13 @@ fn everything_written_can_be_read() {
         for (tone, color) in [("baik", p.success), ("perhatian", p.warning), ("bahaya", p.destructive)] {
             check(&format!("titik {tone}"), color, p.card, 3.);
         }
+        // Yang ini hanya ada di area kerja. Token terang SSO-AUTH sampai ke sana lewat turunannya.
+        if name != "token terang" {
+            check("keterangan di bidang redup", p.muted_foreground, p.muted, 4.5);
+            check("kata perhatian", p.warning, p.card, 4.5);
+            check("kata bahaya", p.destructive, p.card, 4.5);
+            check("kata utama", p.focus, p.card, 4.5);
+        }
     }
 }
 
@@ -85,41 +97,62 @@ fn glass_can_be_read_over_any_wallpaper() {
     for (name, p) in [("terang", &*GLASS_LIGHT), ("gelap", &*GLASS_DARK)] {
         for wallpaper in [rgb(0x000000), rgb(0xFFFFFF)] {
             for is_lit in [false, true] {
-                let window = over(p.sidebar, wallpaper);
-                let behind = if is_lit { over(p.aurora, window) } else { window };
-                let page = over(p.page, behind);
-                let page = if is_lit { over(p.aurora, page) } else { page };
-                let card = over(p.card, over(p.shade, page));
-                for (place, below) in [("rail", window), ("halaman", page), ("kartu", card)] {
-                    let check = |what: &str, color: Rgba, below: Rgba, least: f32| {
-                        let found = contrast(over(color, below), below);
-                        assert!(found >= least, "{name}, {what} di {place}, {wallpaper:?}: {found:.2}");
-                    };
-                    let chosen = over(p.muted, below);
-                    for (state, below) in [("", below), (" terpilih", chosen)] {
-                        check(&format!("teks{state}"), p.foreground, below, 4.5);
-                        check(&format!("keterangan{state}"), p.muted_foreground, below, 4.5);
-                        for (tone, color) in [
-                            ("fokus", p.focus),
-                            ("baik", p.success),
-                            ("perhatian", p.warning),
-                            ("bahaya", p.destructive),
-                        ] {
-                            check(&format!("{tone}{state}"), color, below, 3.);
+                for (end, wash) in [("awal", p.sidebar), ("akhir", p.page)] {
+                    // Latarnya memudar dari satu warna ke warna lain, jadi kedua ujungnya diperiksa.
+                    let wash = over(wash, wallpaper);
+                    let page = if is_lit { over(p.aurora, wash) } else { wash };
+                    let bar = over(p.bar, over(p.shade, page));
+                    let card = over(p.card, over(p.shade, page));
+                    let places = [
+                        ("halaman", page),
+                        ("bilah", bar),
+                        ("kartu", card),
+                        ("menu terpilih", over(p.tint, bar)),
+                        ("yang menunggu", over(p.caution, card)),
+                    ];
+                    for (place, below) in places {
+                        let check = |what: &str, color: Rgba, below: Rgba, least: f32| {
+                            let found = contrast(over(color, below), below);
+                            assert!(
+                                found >= least,
+                                "{name}, {what} di {place} {end}, {wallpaper:?}: {found:.2}"
+                            );
+                        };
+                        let chosen = over(p.muted, below);
+                        for (state, below) in [("", below), (" terpilih", chosen)] {
+                            check(&format!("teks{state}"), p.foreground, below, 4.5);
+                            check(&format!("keterangan{state}"), p.muted_foreground, below, 4.5);
+                            for (tone, color) in [
+                                ("fokus", p.focus),
+                                ("baik", p.success),
+                                ("perhatian", p.warning),
+                                ("bahaya", p.destructive),
+                            ] {
+                                check(&format!("{tone}{state}"), color, below, 3.);
+                            }
                         }
+                        check("teks tombol", p.foreground, over(p.background, below), 4.5);
+                        check("ikon menu terpilih", p.focus, over(p.background, below), 3.);
+                        check("teks saat disentuh", p.foreground, over(p.hovered, below), 4.5);
                     }
-                    check("teks tombol", p.foreground, over(p.background, below), 4.5);
-                    check("ikon menu terpilih", p.focus, over(p.background, below), 3.);
-                    check("teks saat disentuh", p.foreground, over(p.hovered, below), 4.5);
+                    for (word, color) in
+                        [("perhatian", p.warning), ("bahaya", p.destructive), ("utama", p.focus)]
+                    {
+                        let found = contrast(color, card);
+                        assert!(
+                            found >= 4.5,
+                            "{name}, kata {word} di kartu {end}, {wallpaper:?}: {found:.2}"
+                        );
+                    }
                 }
             }
         }
         assert_eq!((p.raised.a, p.primary.a), (1., 1.), "{name}: yang melayang dan aksi utama selalu solid");
-        check_same_family(p, if p.is_dark { &DARK } else { &LIGHT });
+        check_same_family(p, if p.is_dark { &DARK } else { &SOLID_LIGHT });
     }
 }
 
-/// Kaca hanya mengubah kepekatan dan penanda. Aksi utamanya tetap milik SSO-AUTH.
+/// Kaca hanya mengubah kepekatan dan penanda, bukan aksi utamanya.
 fn check_same_family(glass: &Palette, solid: &Palette) {
     assert_eq!(channels(glass.primary), channels(solid.primary));
     assert_eq!(channels(glass.primary_foreground), channels(solid.primary_foreground));
@@ -140,7 +173,9 @@ fn the_trial_looks_like_the_introduction() {
     }
     for p in [dark, &*PILOT_LIGHT] {
         assert!(p.is_solid && p.is_terminal);
-        for color in [p.background, p.card, p.muted, p.page, p.sidebar, p.raised, p.hovered] {
+        for color in
+            [p.background, p.card, p.muted, p.page, p.sidebar, p.raised, p.hovered, p.bar, p.tint, p.caution]
+        {
             assert_eq!(color.a, 1.);
         }
     }
@@ -164,7 +199,7 @@ fn the_introduction_can_be_read_over_its_rain() {
 /// Yang harus dibaca sebelum disetujui disusun tanpa kaca, lalu temanya kembali seperti semula.
 #[test]
 fn approvals_are_never_drawn_on_glass() {
-    for (glass, solid) in [(&*GLASS_LIGHT, &*LIGHT), (&*GLASS_DARK, &*DARK)] {
+    for (glass, solid) in [(&*GLASS_LIGHT, &*SOLID_LIGHT), (&*GLASS_DARK, &*DARK)] {
         theme::apply(glass);
         let inside = theme::solidly(theme::now);
         for color in [inside.background, inside.card, inside.muted] {

@@ -10,6 +10,7 @@ mod chat;
 mod cloud;
 mod connection;
 mod copies;
+mod crew;
 mod documents;
 mod events;
 mod history;
@@ -21,6 +22,7 @@ mod orders;
 mod pilot;
 mod plans;
 mod removal;
+mod replies;
 mod reports;
 mod schedules;
 mod settings;
@@ -57,6 +59,7 @@ pub use chat::{Does, FoundTask};
 pub use cloud::{CloudModel, EgressRefusal, NewConnection};
 pub use connection::prepare_dir;
 pub use copies::{CopyKind, LocalCopy, local_copies, prune_copies};
+pub use crew::Checked;
 pub use documents::{Document, Hit, NewDocument, Version};
 pub use events::Outcome;
 pub use history::{Activity, ActivityFilter, ActivityKind, ActivityPage, Pulse, Subject};
@@ -72,14 +75,15 @@ pub use orders::Order;
 pub use pilot::{ConsentEntry, DeliveryStep, LicenseEntry, PilotStore};
 pub use plans::{AppSight, Sight, Suggestion};
 pub use removal::{Affected, Archive, ArchivedTask, Impact, Item};
-pub use reports::{DueReport, Lack, Reading, ReportOf, Wanted};
+pub use replies::Draft;
+pub use reports::{DueReport, Lack, Reading, ReportOf, Wanted, app_to_read};
 pub use schedules::{Deed, Fire, Follower, NewSchedule, Planned, PlannedTask, Schedule};
 pub use settings::{DeviceSettings, OfficePreferences};
 pub use telegram::{BotLink, Button, ChatMessage, ChatPairing, Handled, Outgoing, ReportPolicy, SendEnd};
 pub use work::{
-    Actor, Assignment, Cancel, Change, Colleague, Finish, How, Input, InputKind, Job, JobRole, Limits,
-    ModelProfile, NewProfile, NewReview, Prerequisite, Project, Review, Revision, Run, RunRequest, Source,
-    Task, TaskDetail, TaskDraft, Terms, UsedSource,
+    Actor, Assignment, CHECKED_RESULT, Cancel, Change, Colleague, Finish, How, Input, InputKind, Job,
+    JobRole, Limits, ModelProfile, NewProfile, NewReview, Prerequisite, Project, Review, Revision, Run,
+    RunRequest, Source, Task, TaskDetail, TaskDraft, Terms, UsedSource,
 };
 pub use workspaces::{NewWorkspace, WorkspaceEntry};
 
@@ -116,6 +120,8 @@ const WORKSPACE_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/workspace/0019_telegram_tim.sql"),
     include_str!("../migrations/workspace/0020_lanjutkan_tugas.sql"),
     include_str!("../migrations/workspace/0021_langsung_baca.sql"),
+    include_str!("../migrations/workspace/0022_alur_tim.sql"),
+    include_str!("../migrations/workspace/0023_balasan.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]

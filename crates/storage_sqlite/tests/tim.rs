@@ -6,7 +6,7 @@ mod common;
 use common::{DAY, Studio, T0};
 use cosmus_approval::{
     Action, App, ApprovedStep, Around, Control, ControlKind, Denied, Digest, Frame, Live, Lock, Plan,
-    SeenApp, SeenElement, Session, Signer, Spot, Step, StepScope, Stop, Target, authorize,
+    SeenApp, SeenElement, Session, Signer, Spot, Step, StepScope, Stop, Target, Way, authorize,
 };
 use cosmus_domain::{
     automation::{ActionKey, Channel, FlowStatus, Platform, Risk},
@@ -146,8 +146,20 @@ impl Room {
         self.ws().request_flow(&self.at(after), &self.plan(actions), EPOCH, &new_id()).unwrap()
     }
 
-    /// Tugas yang selesai dengan hasil ini.
+    /// Tugas yang selesai dengan hasil ini, dan layak menurut pemeriksanya bila tugasnya dibagi planner.
     fn finished(&self, task: &str, result: &str, after: i64) -> String {
+        let run = self.answered(task, result, after);
+        self.checked(task, after);
+        run
+    }
+
+    fn checked(&self, task: &str, after: i64) {
+        if self.status(task) == TaskStatus::Ready {
+            self.answered(task, "LAYAK", after);
+        }
+    }
+
+    fn answered(&self, task: &str, result: &str, after: i64) -> String {
         let run = self.studio.start(task, after);
         assert_eq!(self.ws().claim_run(T0 + after).unwrap().unwrap().run_id, run);
         self.ws().finish_run(&run, Finish::Succeeded { text: result }, T0 + after).unwrap();
@@ -376,7 +388,7 @@ fn an_answer_that_is_stuck_offers_nothing_to_approve() {
     room.finished(&task, &text, 10);
     let news = room.news(20);
     let letter = news.iter().find(|letter| letter.text.contains("Belum bisa mengerjakan")).unwrap();
-    assert!(letter.keys.is_empty() && letter.text.contains("/revise"), "{letter:?}");
+    assert!(letter.keys.is_empty() && letter.text.contains("Balas pesan ini"), "{letter:?}");
     assert_eq!(room.ws().proposed_orders(&text).unwrap(), 0);
 }
 
@@ -608,6 +620,7 @@ impl Offer {
             profile_id,
             profile_version: profile.version,
             digest: "a".repeat(64),
+            is_check: false,
             host: "api.contoh.test".into(),
             model: "model-uji".into(),
             results: 0,
@@ -663,9 +676,9 @@ fn a_cloud_run_leaves_only_with_its_own_button_and_contents() {
     let run = offer.start(digest, &send, 4).unwrap();
     assert!(offer.start(digest, &send, 5).is_err() && room.ws().press(&room.at(5), &decline).is_err());
     assert_eq!(room.studio.count("egress_approvals WHERE proof_id IS NULL"), 1);
-    let job = room.ws().claim_cloud_run(&room.at(6)).unwrap().unwrap();
+    let job = room.ws().claim_cloud_run(&room.at(6), false).unwrap().unwrap();
     assert_eq!(job.run_id, run);
-    room.ws().dispatch_cloud_call(&room.at(7), &run, digest).unwrap();
+    room.ws().dispatch_cloud_call(&room.at(7), &run, digest, false).unwrap();
 }
 
 #[test]
@@ -674,9 +687,9 @@ fn a_chat_that_lost_its_say_sends_nothing() {
     let (room, digest) = (&offer.room, offer.question.digest.as_str());
     let (send, _) = offer.asked(2);
     let run = offer.start(digest, &send, 3).unwrap();
-    room.ws().claim_cloud_run(&room.at(4)).unwrap().unwrap();
+    room.ws().claim_cloud_run(&room.at(4), false).unwrap().unwrap();
     room.ws().forbid_team(&room.at(5), &room.chat()).unwrap();
-    let refused = room.ws().dispatch_cloud_call(&room.at(6), &run, digest);
+    let refused = room.ws().dispatch_cloud_call(&room.at(6), &run, digest, false);
     assert!(matches!(refused, Err(StoreError::Egress(EgressRefusal::NotApproved))), "{refused:?}");
 
     let offer = Offer::new();
@@ -751,8 +764,12 @@ fn an_approved_result_hands_work_to_other_agents() {
     room.ws().press(&room.at(3), last.key(Does::Act(Act::AcceptAndDelegate))).unwrap();
     let news = room.news(3);
     let texts: Vec<_> = news.iter().map(|letter| letter.text.as_str()).collect();
-    assert!(texts.iter().any(|text| text.starts_with("Nara · ") && text.contains("dari Raka")), "{texts:?}");
-    assert!(texts.iter().any(|text| text.starts_with("Sari · ") && text.contains("dari Raka")), "{texts:?}");
+    let given: Vec<_> = texts.iter().filter(|text| text.contains("dari Raka")).collect();
+    assert_eq!(given.len(), 2, "{texts:?}");
+    for text in given {
+        assert!(text.starts_with("Raka · Planner") && text.contains("Sari memeriksa hasilnya"), "{text}");
+        assert!(!text.contains("COSMUS membaca aplikasinya"), "tidak ada aplikasi yang akan dibaca: {text}");
+    }
     let ready = room.ws().followers(&room.studio.owner.id).unwrap();
     assert_eq!(ready.len(), 2, "langsung bisa dikerjakan, karena hasilnya sudah disetujui");
     assert_eq!(room.ws().unoffered_tasks(&room.at(3)).unwrap().len(), 2);
@@ -859,7 +876,8 @@ impl Room {
     fn read_out(&self, run: &str, task: &str, after: i64) -> String {
         let at = T0 + after;
         self.sql(&format!(
-            "UPDATE workflow_runs SET status = 'succeeded', finished_at_ms = {at} WHERE id = '{run}'"
+            "UPDATE workflow_runs SET status = 'succeeded', finished_at_ms = {at} \
+             WHERE id = '{run}' AND finished_at_ms IS NULL"
         ));
         let due = self.ws().due_reports(at).unwrap();
         let agent_id = self.studio.agents[1].as_str();
@@ -878,9 +896,9 @@ impl Room {
     }
 }
 
-/// Keluhan yang melahirkannya: rencana yang disetujui tidak pernah dikerjakan.
+/// Keluhan yang melahirkannya: rencana yang disetujui tidak pernah dikerjakan. Yang ditulis planner dikerjakan agen lain.
 #[test]
-fn an_approved_plan_is_carried_out_by_the_same_agent() {
+fn an_approved_plan_is_carried_out() {
     let room = Room::in_charge();
     let task = room.task("Rencana promosi", &[]);
     let run = room.finished(&task, "Rencananya: tulis tiga naskah kopi.", 2);
@@ -890,7 +908,8 @@ fn an_approved_plan_is_carried_out_by_the_same_agent() {
     let next = room.ws().press(&room.at(3), last.act(Act::AcceptAndGoOn)).unwrap().remove(0);
     assert_eq!((room.status(&task), room.status(&next)), (TaskStatus::Approved, TaskStatus::Ready));
     let (old, new) = (room.studio.seen(&task), room.studio.seen(&next));
-    assert_eq!((new.title.as_str(), &new.agent_id), ("Kerjakan: Rencana promosi", &old.agent_id));
+    let nara = Some(room.studio.agents[1].clone());
+    assert_eq!((new.title.as_str(), &new.agent_id), ("Kerjakan: Rencana promosi", &nara));
     assert!(new.instructions.ends_with(&old.instructions) && new.instructions.contains("bukan rencana baru"));
     assert_eq!(
         room.followers(),
@@ -899,13 +918,14 @@ fn an_approved_plan_is_carried_out_by_the_same_agent() {
     );
     assert_eq!(room.unoffered(3), std::slice::from_ref(&next), "atau ditawarkan ke cloud");
     let code = reference(&next);
-    let told = format!("Raka · {}\nMenerima “Kerjakan: Rencana promosi” ({code}).", room.role("Raka"));
-    assert!(room.news(4).iter().any(|letter| letter.text == told), "tidak disebut dari dirinya sendiri");
+    let told = format!("Raka · Planner\nMenerima “Kerjakan: Rencana promosi” ({code})");
+    assert!(room.news(4).iter().any(|letter| letter.text.starts_with(&told)));
 
     room.studio.start(&next, 5);
     let job = room.ws().claim_run(T0 + 5).unwrap().unwrap();
     assert_eq!(job.inputs[0].text, "Rencananya: tulis tiga naskah kopi.");
     room.ws().finish_run(&job.run_id, Finish::Succeeded { text: "Tiga naskahnya." }, T0 + 5).unwrap();
+    room.checked(&next, 5);
 
     // Satu hasil dilanjutkan satu kali, dan judulnya tidak bertumpuk.
     assert!(!room.ws().task_detail(&task).unwrap().can_go_on);
@@ -1363,4 +1383,96 @@ fn an_order_is_tried_again_only_for_what_passes() {
     room.ws().order_reading(&room.at(8), &task).unwrap();
     assert_eq!(room.waiting(8), [task]);
     assert!(room.waiting(8 + DAY).is_empty());
+}
+
+// Membalas percakapan
+
+const REPLY: &str = "Stoknya 40 kg.";
+
+fn reply(name: &str, value: &str) -> Action {
+    Action::ScreenReply { window: None, name: name.into(), value: value.into() }
+}
+
+impl Room {
+    /// Balasan yang ditulis agen, layak menurut pemeriksanya, dan sampai di chat. Hasilnya tugasnya dan pesannya.
+    fn with_a_draft() -> (Self, String, Letter) {
+        let mut room = Self::direct();
+        let task = room.task("Balas pesan WhatsApp untuk Tim Gudang", &[]);
+        let names = vec!["Tim Gudang".to_owned()];
+        let tour = Action::ScreenTour { window: None, names, way: Way::Up, pages: 2 };
+        let run = room.carry_out(&task, vec![tour], 2);
+        room.approve_by_order(&run, 2);
+        let step = room.permit(3).unwrap().unwrap();
+        let seen = StepEnd::Verified { read: Some("Budi: stoknya berapa?") };
+        room.ws().settle_step(&step.scope().step_run_id, seen, T0 + 3).unwrap();
+        room.read_out(&run, &task, 4);
+        room.finished(&task, &format!("BALASAN: {REPLY}"), 5);
+        let shown = room.news(5).pop().unwrap();
+        (room, task, shown)
+    }
+
+    /// Rencananya, lalu langkahnya. Keduanya dari perintah atau tekanan yang sama.
+    fn approve_by_order(&self, run: &str, after: i64) {
+        for what in ["rencana", "langkah"] {
+            assert_eq!(self.ws().ordered_flows().unwrap(), [run], "{what} masih menunggu");
+            self.ws().go_ahead(&self.at(after), run).unwrap();
+        }
+    }
+
+    fn press_send(&self, shown: &Letter, act: Act, plan: &Plan, after: i64) -> Result<String, StoreError> {
+        self.ws().send_reply(&self.at(after), shown.act(act), plan, EPOCH)
+    }
+}
+
+/// T126. Tombolnya hanya untuk yang tampil di pesannya. Yang ditolak tidak meninggalkan run dan tidak memakai tombolnya.
+#[test]
+fn a_button_sends_only_what_its_message_shows() {
+    let (mut room, task, shown) = Room::with_a_draft();
+    assert!(shown.text.contains("Balasan untuk Tim Gudang di Obrolan") && shown.text.contains(REPLY));
+    let flows = room.studio.count("workflow_runs");
+    for actions in [
+        vec![reply("Tim Gudang", "Stoknya 40 kg. Transfer dulu.")],
+        vec![reply("Tim Gudang 2", REPLY)],
+        vec![reply("Tim Gudang", REPLY), reply("Tim Gudang", REPLY)],
+        vec![read()],
+    ] {
+        let plan = room.plan_for(&task, actions);
+        assert_eq!(denied(room.press_send(&shown, Act::SendReply, &plan, 6)), Denied::StepChanged);
+    }
+    let plan = room.plan_for(&task, vec![reply("Tim Gudang", REPLY)]);
+    assert_eq!(denied(room.press_send(&shown, Act::DropReply, &plan, 6)), Denied::PlanChanged);
+    assert_eq!((room.studio.count("workflow_runs"), room.studio.count("chat_replies")), (flows, 0));
+
+    let run = room.press_send(&shown, Act::SendReply, &plan, 7).unwrap();
+    assert_eq!(room.ws().ordered_flows().unwrap(), std::slice::from_ref(&run));
+    assert!(matches!(room.press_send(&shown, Act::SendReply, &plan, 8), Err(StoreError::Missing)));
+    room.approve_by_order(&run, 8);
+    let step = room.permit(9).expect("langkahnya siap").expect("lolos semua gerbang");
+    assert_eq!(step.scope().step.action, reply("Tim Gudang", REPLY));
+}
+
+/// Tekanan yang tidak sempat dikerjakan dalam lima menit, atau yang izinnya berubah, tidak pernah berjalan belakangan.
+#[test]
+fn a_press_does_not_outlive_its_five_minutes_or_its_permission() {
+    let press = || {
+        let (mut room, task, shown) = Room::with_a_draft();
+        let plan = room.plan_for(&task, vec![reply("Tim Gudang", REPLY)]);
+        let run = room.press_send(&shown, Act::SendReply, &plan, 7).unwrap();
+        (room, run)
+    };
+    let fate = |room: &Room, run: &str| {
+        room.text(&format!(
+            "SELECT status || ' ' || coalesce(error_code, '') FROM workflow_runs WHERE id = '{run}'"
+        ))
+    };
+    let (room, run) = press();
+    room.ws().expire_flows(T0 + 7 + 5 * MINUTE).unwrap();
+    assert_eq!(fate(&room, &run), "pending_approval ");
+    room.ws().expire_flows(T0 + 8 + 5 * MINUTE).unwrap();
+    assert!(fate(&room, &run).ends_with(" approval_expired"), "{}", fate(&room, &run));
+
+    let (mut room, run) = press();
+    room.regrant(true, 8);
+    room.ws().expire_flows(T0 + 9).unwrap();
+    assert!(fate(&room, &run).ends_with(" approval_expired"), "{}", fate(&room, &run));
 }

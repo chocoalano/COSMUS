@@ -1,11 +1,11 @@
 //! Bagian layar yang dipakai berulang.
 
-use std::{borrow::Cow, cell::Cell, rc::Rc};
+use std::{borrow::Cow, cell::Cell, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, ClickEvent, Div, ElementId, FocusHandle, FontWeight, Interactivity,
-    Pixels, Point, Rgba, Role, ScrollHandle, SharedString, Stateful, StyleRefinement, Text, Window, canvas,
-    div, point, prelude::*, px, relative, svg,
+    AnyElement, App, Bounds, BoxShadow, ClickEvent, Div, ElementId, FocusHandle, FontFeatures, FontWeight,
+    Interactivity, Pixels, Point, Rgba, Role, ScrollHandle, SharedString, Stateful, StyleRefinement, Text,
+    Window, canvas, div, point, prelude::*, px, relative, svg,
 };
 
 use crate::{
@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// Jarak isi halaman ke tepinya.
-pub const MARGIN: f32 = 24.;
+pub const MARGIN: f32 = 16.;
 /// Ruang untuk cincin fokus di tepi area gulir.
 const RING: f32 = 8.;
 /// Di bawah lebar jendela ini, dua kolom menjadi satu.
@@ -268,6 +268,19 @@ pub enum Icon {
     Lock,
     Agents,
     History,
+    Archive,
+    /// Hanya di menu ruang kerja, yang tidak ada di uji coba.
+    #[cfg(not(feature = "pilot"))]
+    Close,
+    Alert,
+    Done,
+    Failed,
+    Started,
+    Noted,
+    Asked,
+    App,
+    Down,
+    Up,
 }
 
 impl Icon {
@@ -288,6 +301,18 @@ impl Icon {
             Self::Lock => include_bytes!("../../../assets/icons/lock-keyhole.svg"),
             Self::Agents => include_bytes!("../../../assets/icons/users.svg"),
             Self::History => include_bytes!("../../../assets/icons/history.svg"),
+            Self::Archive => include_bytes!("../../../assets/icons/archive.svg"),
+            #[cfg(not(feature = "pilot"))]
+            Self::Close => include_bytes!("../../../assets/icons/log-out.svg"),
+            Self::Alert => include_bytes!("../../../assets/icons/triangle-alert.svg"),
+            Self::Done => include_bytes!("../../../assets/icons/circle-check.svg"),
+            Self::Failed => include_bytes!("../../../assets/icons/circle-x.svg"),
+            Self::Started => include_bytes!("../../../assets/icons/circle-play.svg"),
+            Self::Noted => include_bytes!("../../../assets/icons/circle-dot.svg"),
+            Self::Asked => include_bytes!("../../../assets/icons/send.svg"),
+            Self::App => include_bytes!("../../../assets/icons/app-window.svg"),
+            Self::Down => include_bytes!("../../../assets/icons/chevron-down.svg"),
+            Self::Up => include_bytes!("../../../assets/icons/chevron-up.svg"),
         }
     }
 }
@@ -358,12 +383,26 @@ pub fn button(
         .when(look != Look::Plain, |button| button.bg(background))
         .when(look == Look::Secondary, |button| button.border_1().border_color(palette.input))
         .when(look == Look::Chosen, |button| button.border_1().border_color(palette.focus))
-        .when(look == Look::Primary && is_enabled, |button| button.shadow(theme::lift(6.)))
+        .when(look == Look::Primary && is_enabled, |button| button.shadow(vec![theme::shade(6.)]))
         .text_color(color)
         .text_size(px(14.))
         .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .child(label)
+}
+
+/// Baris atau ikon yang bisa ditekan, tanpa bentuk sendiri. `label` dibacakan sebagai ganti isinya.
+pub fn pressable(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    is_enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Control {
+    Control::new(id.into(), is_enabled, theme::now().hovered, on_click)
+        .aria_label(label.into())
+        .flex()
+        .items_center()
+        .rounded(px(theme::RADIUS_BUTTON))
 }
 
 /// Pesan dengan batas dan teks yang jelas. Warnanya hanya pelengkap.
@@ -396,7 +435,48 @@ pub fn chip(id: &'static str, notice: &Notice) -> Div {
         .child(text(id, notice.text.clone()))
 }
 
-/// Lembar kaca. Di jendela yang solid, warnanya sama dengan kartu SSO-AUTH.
+/// Status dalam bentuk pil. Artinya selalu tertulis, warnanya hanya pelengkap.
+pub fn pill(id: &'static str, notice: &Notice) -> Div {
+    chip(id, notice).px_3().py(px(4.)).rounded_full().bg(soft(notice.tone)).whitespace_nowrap()
+}
+
+/// Latar pucat untuk sebuah status.
+fn soft(tone: Tone) -> Rgba {
+    let palette = theme::now();
+    match tone {
+        Tone::Attention => palette.caution,
+        Tone::Good => palette.tint,
+        Tone::Danger => Rgba { a: 0.12, ..palette.destructive },
+        Tone::Info => palette.hovered,
+    }
+}
+
+/// Ikon di dalam lingkaran pucat. Artinya harus tertulis di sebelahnya.
+pub fn disc(mark: Icon, tone: Tone) -> Div {
+    div()
+        .size(px(34.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(soft(tone))
+        .child(icon(mark, 17., tone.color()))
+}
+
+/// Angka dengan lebar yang sama, supaya tidak bergeser saat nilainya berubah.
+pub fn digits<E: Styled>(content: E) -> E {
+    content.font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+}
+
+/// Kaca di bilah atas, sidebar, dan kontrol segmen. Hanya latarnya yang tembus pandang, teks dan ikonnya tetap pekat.
+/// GPUI hanya bisa memburamkan yang ada di belakang jendela, jadi buramnya berasal dari jendelanya sendiri.
+pub fn bar() -> Div {
+    let palette = theme::now();
+    div().bg(palette.bar).border_1().border_color(palette.border).shadow(theme::lift(16.))
+}
+
+/// Lembar yang harus dibaca, hampir pekat di atas kaca.
 pub fn panel() -> Div {
     div()
         .p_6()
@@ -407,7 +487,7 @@ pub fn panel() -> Div {
         .shadow(theme::lift(18.))
 }
 
-/// Dua cahaya redup di belakang isi halaman, supaya kacanya punya sesuatu untuk dilihat. Hanya hiasan.
+/// Dua cahaya redup di latar jendela, supaya kacanya punya sesuatu untuk dilihat. Hanya hiasan.
 pub fn aurora() -> Div {
     const SIZE: f32 = 320.;
     let orb = || {
@@ -423,8 +503,8 @@ pub fn aurora() -> Div {
         .left_0()
         .size_full()
         .overflow_hidden()
-        .child(orb().top(px(-SIZE / 2.)).left(px(-SIZE / 4.)))
-        .child(orb().bottom(px(-SIZE / 3.)).right(px(-SIZE / 4.)))
+        .child(orb().top(px(-SIZE / 2.)).right(px(SIZE / 4.)))
+        .child(orb().bottom(px(-SIZE / 3.)).left(px(-SIZE / 4.)))
 }
 
 pub fn section(id: &'static str, name: &'static str) -> Div {

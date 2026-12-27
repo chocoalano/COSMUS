@@ -8,8 +8,9 @@ use std::{
 
 use cosmus_desktop::{Screen, Shell};
 use gpui::{
-    AppContext, Bounds, Context, Entity, IntoElement, KeyUpEvent, Keystroke, Modifiers, Pixels, Render,
-    ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
+    AppContext, Bounds, Context, Entity, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, Pixels, Render, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, point, px,
 };
 use url::Url;
 
@@ -160,6 +161,24 @@ impl<'a> Window<'a> {
         self.cx.simulate_click(place, Modifiers::default());
     }
 
+    /// Dua klik di titik yang sama, seperti yang dikirim OS untuk klik ganda. Layarnya sempat berubah di antaranya.
+    pub fn double_click(&mut self, id: &'static str) {
+        self.settle();
+        let position = self.scroll_to(id).center();
+        for click_count in [1, 2] {
+            let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+            self.cx.simulate_event(MouseDownEvent {
+                position,
+                button,
+                modifiers,
+                click_count,
+                first_mouse: false,
+            });
+            self.cx.simulate_event(MouseUpEvent { position, button, modifiers, click_count });
+            self.settle();
+        }
+    }
+
     /// Menggulir halaman dengan roda sampai `id` terlihat, seperti yang dilakukan pengguna.
     fn scroll_to(&mut self, id: &'static str) -> Bounds<Pixels> {
         let size = self.cx.update(|window, _| window.viewport_size());
@@ -193,6 +212,12 @@ impl<'a> Window<'a> {
         self.cx.simulate_keystrokes(key);
         self.cx
             .simulate_event(KeyUpEvent { keystroke: Keystroke { key: key.into(), ..Keystroke::default() } });
+    }
+
+    /// Menutup ruang kerja lewat menunya di halaman Kantor.
+    pub fn leave(&mut self) {
+        self.click("menu-ruang");
+        self.click("tutup");
     }
 
     pub fn create(&mut self, title: &str) {

@@ -211,6 +211,13 @@ impl Telegram {
                 unmet.push(next.clone());
             }
         }
+        for draft in workspace.unoffered_drafts()?.into_iter().filter(|draft| is_managed && !draft.is_allowed)
+        {
+            let next = Unmet::to_send(draft);
+            if !unmet.iter().any(|known| (known.needed, &known.app) == (next.needed, &next.app)) {
+                unmet.push(next);
+            }
+        }
         unmet.sort_by(|a, b| a.app.cmp(&b.app));
         Ok(Self { bot, pairing, messages, reach: line.reach, unmet })
     }
@@ -744,6 +751,14 @@ pub(crate) struct Served<'a> {
     pub(crate) is_locked: bool,
 }
 
+/// Satu pesan yang diketik orangnya.
+pub(crate) struct Said<'a> {
+    pub(crate) text: &'a str,
+    /// Nomor pesan yang dibalasnya.
+    pub(crate) reply_to: Option<i64>,
+    pub(crate) update_id: i64,
+}
+
 /// Jawaban satu perintah.
 pub(crate) struct Reply {
     end: UpdateEnd,
@@ -799,7 +814,7 @@ impl Served<'_> {
     ) -> Result<bool, StoreError> {
         let now_ms = self.by.now_ms;
         let from = match &update.event {
-            Event::Message { from, text, at_ms } => {
+            Event::Message { from, text, at_ms, .. } => {
                 if self.pair(open, from, text, *at_ms) {
                     open.workspace.skip_updates(&self.bot.id, update.id, now_ms)?;
                     self.refresh(open)?;
@@ -827,8 +842,9 @@ impl Served<'_> {
                 let report = (!std::mem::replace(has_told, true)).then_some(Report::Dropped { count });
                 (Reply { end: UpdateEnd::Ignored, report, ..Reply::silent() }, Digest::of_text(text))
             }
-            Event::Message { text, .. } => {
-                (self.limited(open, |open| self.obey(open, chat, text, update.id))?, Digest::of_text(text))
+            Event::Message { text, reply_to, .. } => {
+                let said = Said { text, reply_to: *reply_to, update_id: update.id };
+                (self.limited(open, |open| self.obey(open, chat, &said))?, Digest::of_text(text))
             }
             Event::Press { data, .. } => {
                 (self.limited(open, |open| self.decide(open, chat, data))?, Digest::of_text(data))
@@ -893,15 +909,9 @@ impl Served<'_> {
         }
     }
 
-    fn obey(
-        &self,
-        open: &mut Open,
-        chat: &ChatPairing,
-        text: &str,
-        update_id: i64,
-    ) -> Result<Reply, StoreError> {
+    fn obey(&self, open: &mut Open, chat: &ChatPairing, said: &Said<'_>) -> Result<Reply, StoreError> {
         let workspace = &open.workspace;
-        let command = match Command::parse(text, &self.bot.name) {
+        let command = match Command::parse(said.text, &self.bot.name) {
             Ok(command) => command,
             Err(misread) => return Ok(misread.into()),
         };
@@ -921,9 +931,13 @@ impl Served<'_> {
             | Command::Accept(_)
             | Command::Work { .. }
             | Command::Revise { .. }
+            | Command::Say(_)
                 if chat.manages_team =>
             {
-                self.manage(workspace, command, update_id)
+                let done = self.manage(workspace, command, said);
+                // Yang ditulis orangnya bisa jadi yang ditunggu sebuah perintah, jadi semuanya dicoba lagi sekarang.
+                open.line.held.values_mut().for_each(|held| held.hurry());
+                done
             }
             Command::Agents
             | Command::Task(_)
@@ -931,12 +945,13 @@ impl Served<'_> {
             | Command::Accept(_)
             | Command::Work { .. }
             | Command::Revise { .. } => Ok(Why::NotInCharge.into()),
+            Command::Say(_) => Ok(Why::UnknownCommand.into()),
             Command::Tasks => {
                 let tasks = if self.shows_titles() { Some(open_tasks(workspace)?) } else { None };
                 Ok(Reply::done(Report::Tasks { counts: self.counts(workspace)?, tasks }))
             }
             Command::Approvals => self.approvals(workspace, chat),
-            Command::Run(slug) => self.run(workspace, chat, &slug, update_id),
+            Command::Run(slug) => self.run(workspace, chat, &slug, said.update_id),
             Command::Cancel(code) => self.cancel(workspace, chat, &code),
         };
         explained(done)
@@ -1071,6 +1086,10 @@ impl Served<'_> {
         if let Some((act, asked)) = workspace.work_button(&self.by, data)? {
             return explained(self.press(workspace, data, act, &asked));
         }
+        // Dijawab juga selama COSMUS terkunci: tombolnya sudah tidak bisa melakukan apa pun.
+        if workspace.is_spent_button(&self.by, data)? {
+            return Ok(Why::OldButton.into());
+        }
         let expired = if chat.manages_team { Why::OldButton } else { Why::Expired };
         if let Some(why) = self.may(workspace, Ability::Approve, "telegram.decide")? {
             return Ok(why.into());
@@ -1118,6 +1137,7 @@ pub(crate) fn explained_error<T>(done: Result<T, StoreError>) -> Result<Result<T
         Err(StoreError::Egress(EgressRefusal::Changed)) => Why::Changed,
         Err(StoreError::Egress(EgressRefusal::CloudOff)) => Why::NoModel,
         Err(StoreError::VersionConflict) => Why::WrongStage,
+        Err(StoreError::InvalidText) => Why::BadText,
         Err(error) if error.is_storage_down() => return Err(error),
         Err(_) => Why::Failed,
     }))

@@ -66,11 +66,11 @@ impl Cloud {
             .ws
             .start_cloud_run(&self.studio.at(after), &self.request(&task, &run, &digest), &HERE)
             .unwrap();
-        (self.studio.ws.claim_cloud_run(&self.studio.at(after)).unwrap().unwrap(), digest)
+        (self.studio.ws.claim_cloud_run(&self.studio.at(after), false).unwrap().unwrap(), digest)
     }
 
     fn send(&self, job: &Job, digest: &str, after: i64) -> Result<String, StoreError> {
-        self.studio.ws.dispatch_cloud_call(&self.studio.at(after), &job.run_id, digest)
+        self.studio.ws.dispatch_cloud_call(&self.studio.at(after), &job.run_id, digest, false)
     }
 
     fn sql(&self, sql: &str) {
@@ -242,7 +242,7 @@ fn connecting_and_sending_need_a_person_who_is_there() {
     let proofs: String = ws.connection().query_row(proofs, [], |row| row.get(0)).unwrap();
     assert_eq!(proofs, "external_send:1");
     cloud.sql("DROP TRIGGER egress_approvals_keep_proof; UPDATE egress_approvals SET proof_id = NULL");
-    let job = ws.claim_cloud_run(&at).unwrap().unwrap();
+    let job = ws.claim_cloud_run(&at, false).unwrap().unwrap();
     assert_eq!(refusal(cloud.send(&job, &digest, 6)), EgressRefusal::NotApproved);
 }
 
@@ -279,11 +279,11 @@ fn a_run_is_not_sent_once_any_condition_has_changed() {
         let task = cloud.studio.task("Brief", Template::Brief, &[]);
         let (run, digest) = (new_id(), "a".repeat(64));
         cloud.studio.ws.start_cloud_run(&by, &cloud.request(&task, &run, &digest), &HERE).unwrap();
-        let job = cloud.studio.ws.claim_cloud_run(&by).unwrap().unwrap();
+        let job = cloud.studio.ws.claim_cloud_run(&by, false).unwrap().unwrap();
         cloud.sql(change);
         let sent = if name == "isi berubah" { "b".repeat(64) } else { digest };
         let late = Actor { now_ms: T0 + after, ..by };
-        let refused = cloud.studio.ws.dispatch_cloud_call(&late, &job.run_id, &sent);
+        let refused = cloud.studio.ws.dispatch_cloud_call(&late, &job.run_id, &sent, false);
         assert_eq!(refusal(refused), expected, "{name}");
         assert_eq!(cloud.studio.count("model_calls"), 0, "{name}");
     }
@@ -305,11 +305,33 @@ fn an_approval_serves_only_the_person_who_gave_it() {
         .ws
         .start_cloud_run(&cloud.studio.at(10), &cloud.request(&task, &run, &digest), &HERE)
         .unwrap();
-    assert_eq!(cloud.studio.ws.claim_cloud_run(&other).unwrap(), None);
-    let job = cloud.studio.ws.claim_cloud_run(&cloud.studio.at(20)).unwrap().unwrap();
-    let sent = cloud.studio.ws.dispatch_cloud_call(&other, &job.run_id, &digest);
+    assert_eq!(cloud.studio.ws.claim_cloud_run(&other, false).unwrap(), None);
+    let job = cloud.studio.ws.claim_cloud_run(&cloud.studio.at(20), false).unwrap().unwrap();
+    let sent = cloud.studio.ws.dispatch_cloud_call(&other, &job.run_id, &digest, false);
     assert_eq!(refusal(sent), EgressRefusal::NotApproved);
     assert!(cloud.send(&job, &digest, 21).is_ok());
+}
+
+/// Selagi aplikasinya terkunci hanya tombol di chat yang mengirim. Persetujuan di komputernya menunggu kuncinya dibuka.
+#[test]
+fn what_was_approved_at_the_desk_stays_behind_the_lock() {
+    let cloud = Cloud::new();
+    let (job, digest) = cloud.running(10);
+    let by = cloud.studio.at(11);
+    let refused = cloud.studio.ws.dispatch_cloud_call(&by, &job.run_id, &digest, true);
+    assert_eq!(refusal(refused), EgressRefusal::NotApproved);
+    cloud.send(&job, &digest, 12).unwrap();
+
+    let next = cloud.studio.task("Tulis lagi", Template::General, &[]);
+    let (run, digest) = (new_id(), "c".repeat(64));
+    cloud
+        .studio
+        .ws
+        .start_cloud_run(&cloud.studio.at(13), &cloud.request(&next, &run, &digest), &HERE)
+        .unwrap();
+    assert_eq!(cloud.studio.ws.claim_cloud_run(&cloud.studio.at(14), true).unwrap(), None);
+    let job = cloud.studio.ws.claim_cloud_run(&cloud.studio.at(15), false).unwrap().unwrap();
+    assert_eq!(job.run_id, run);
 }
 
 #[test]
@@ -346,7 +368,7 @@ fn a_preview_shows_the_run_without_leaving_a_trace() {
     let other = account("orang lain");
     assert!(!ws.has_run(&Actor { principal_id: &other.id, ..cloud.studio.at(6) }, &run).unwrap());
     assert_eq!(
-        ws.claim_cloud_run(&cloud.studio.at(7)).unwrap().unwrap(),
+        ws.claim_cloud_run(&cloud.studio.at(7), false).unwrap().unwrap(),
         preview,
         "yang dikerjakan sama dengan pratinjaunya"
     );
@@ -400,7 +422,7 @@ fn local_and_cloud_runs_wait_in_separate_lines() {
     let local = cloud.studio.start(&second, 6);
     assert_eq!(cloud.studio.ws.claim_run(T0 + 7).unwrap().unwrap().run_id, local);
     assert_eq!(cloud.studio.ws.claim_run(T0 + 7).unwrap(), None);
-    assert_eq!(cloud.studio.ws.claim_cloud_run(&cloud.studio.at(7)).unwrap().unwrap().run_id, run);
+    assert_eq!(cloud.studio.ws.claim_cloud_run(&cloud.studio.at(7), false).unwrap().unwrap().run_id, run);
 }
 
 /// Mematikan cloud juga mencabut yang sudah disetujui, walaupun nanti dinyalakan lagi.
@@ -438,7 +460,7 @@ fn a_crash_after_sending_leaves_one_unknown_call() {
     cloud.send(&job, &digest, 20).unwrap();
     cloud.studio.reopen();
     assert_eq!(cloud.studio.ws.recover_runs(T0 + 40).unwrap(), 1);
-    assert_eq!(cloud.studio.ws.claim_cloud_run(&cloud.studio.at(41)).unwrap(), None);
+    assert_eq!(cloud.studio.ws.claim_cloud_run(&cloud.studio.at(41), false).unwrap(), None);
     let detail = cloud.studio.ws.task_detail(&job.task_id).unwrap();
     assert_eq!(detail.runs[0].status, RunStatus::Interrupted);
     assert_eq!(detail.runs[0].calls[0].usage_state, UsageState::Unknown);

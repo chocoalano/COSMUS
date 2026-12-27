@@ -156,6 +156,16 @@ impl Sight {
         self.headings().find(|line| is_same_name(&line.text, name))
     }
 
+    /// Judul yang hurufnya sama seluruhnya. Untuk mengirim, yang hanya mirip atau terpotong tidak cukup.
+    pub fn exact_heading(&self, name: &str) -> Option<&Line> {
+        self.headings().find(|line| is_exactly(&line.text, name))
+    }
+
+    /// Berapa baris daftarnya yang bernama itu, juga bila yang berbeda hanya emojinya.
+    pub fn namesakes(&self, name: &str) -> usize {
+        self.list().filter(|row| is_exactly(&row.text, name)).count()
+    }
+
     fn headings(&self) -> impl Iterator<Item = &Line> {
         self.lines.iter().filter(|line| !self.is_in_list(line) && line.area.middle() - self.area.y <= HEADING)
     }
@@ -319,6 +329,11 @@ fn is_same_name(heading: &str, name: &str) -> bool {
     let cut = name.trim_end().strip_suffix('…').or_else(|| name.trim_end().strip_suffix("..."));
     let begins = |start: &str| start.chars().count() >= CUT_NAME_CHARS && plain(heading).starts_with(start);
     looks_same(heading, name) || cut.is_some_and(|start| begins(&plain(start)))
+}
+
+fn is_exactly(line: &str, name: &str) -> bool {
+    let wanted = letters(name);
+    !wanted.is_empty() && letters(line) == wanted
 }
 
 /// Tanpa spasi dan tanda.
@@ -635,6 +650,22 @@ mod tests {
     }
 
     /// Bacaan macOS yang sungguhan untuk nama beremoji: di daftar, lalu di judulnya.
+    /// Mengirim ke orang lain lebih buruk daripada tidak mengirim, jadi judul yang diterima saat membaca ditolak di sini.
+    #[test]
+    fn only_the_exact_heading_may_receive_a_message() {
+        let opened = |title: &str| talk(title, &[("Toko Makmur Jaya", 200.)]);
+        for title in ["Toko Makmur Jaya", "TOKO MAKMUR JAYA", "Toko Makmur Jaya 🎉"] {
+            assert!(opened(title).exact_heading("Toko Makmur Jaya").is_some(), "{title}");
+        }
+        for title in ["Toko Makmur Jay", "Toko Makmur Jaya 2", "Toko Makmur Jaia", "🎉", ""] {
+            assert!(opened(title).exact_heading("Toko Makmur Jaya").is_none(), "{title}");
+        }
+        assert!(opened("Toko Makmur Jaya").heading("Toko Makmur…").is_some(), "cukup untuk membaca");
+        assert!(opened("Toko Makmur Jaya").exact_heading("Toko Makmur…").is_none());
+        let twins = talk("Tim A", &[("Tim A", 200.), ("Tim A 🎉", 270.), ("Tim B", 340.)]);
+        assert_eq!((twins.namesakes("Tim A"), twins.namesakes("Tim B"), twins.namesakes("Tim C")), (2, 1, 0));
+    }
+
     #[test]
     fn a_name_with_emoji_is_recognised_when_its_heading_reads_differently() {
         for (name, title) in [

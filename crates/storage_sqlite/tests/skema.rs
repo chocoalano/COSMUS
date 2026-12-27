@@ -191,6 +191,27 @@ const CLOUD_BUTTON: &str =
 const CLOUD_PRESSED: &str = "UPDATE chat_buttons SET used_at_ms=1000100;";
 const CHAT_EGRESS: &str =
     "INSERT INTO egress_approvals VALUES ('eg','r-cloud','own','s1',@1,1000100,2800000,NULL,NULL);";
+/// Tugas dari chat yang dikerjakan satu agen lalu diperiksa agen lain.
+const CREW: &str = "INSERT INTO crew_tasks VALUES ('tk-done','ag','ag2',NULL,1);";
+const CHECKING: &str = "INSERT INTO task_runs VALUES
+  ('r-cek','tk-done','p','ag2','own','ready','running','gguf','mp-gguf',1,'m',100,100,2,NULL,'{}','k2',3,3,NULL,NULL,NULL);";
+const CHECKED: &str = "INSERT INTO task_runs VALUES
+  ('r-cek','tk-done','p','ag2','own','ready','succeeded','gguf','mp-gguf',1,'m',100,100,2,NULL,'{}','k2',3,3,4,NULL,NULL);";
+const CHECK: &str = "INSERT INTO check_runs VALUES ('r-cek','r-done',NULL);";
+/// Balasan yang tampil di chat, tombolnya yang ditekan, dan run yang hanya mengirim balasan itu.
+const REPLY_BUTTON: &str =
+    "INSERT INTO chat_buttons VALUES (@c,'tp','tx','send_reply','r-done',@6,1000070,1300000,NULL);";
+const REPLY_PRESSED: &str = "UPDATE chat_buttons SET used_at_ms=1000100;";
+const REPLYING: &str = "INSERT INTO workflow_runs VALUES
+    ('wr-balas','v-ok','own','telegram',NULL,'pending_approval','{}',@e,1,3,1000100,1000100,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL);
+  INSERT INTO workflow_step_runs VALUES
+    ('st-balas','wr-balas',1,'ui.set_text','external_send','tg',2,@6,@8,NULL,'pending','{}',NULL,NULL,'screen',1);";
+const REPLY: &str = "INSERT INTO chat_replies VALUES ('wr-balas','r-done','tp','pp-tim',1000100);";
+const ASK_REPLY: &str = "INSERT INTO approval_requests VALUES
+    ('ap-balas','wr-balas',NULL,'plan','external_send',@e,@e,'pending',0,'s1',3,1000100,1300100,NULL);
+  INSERT INTO chat_approvals VALUES ('ap-balas','pp-tim');";
+const SAY_REPLY: &str = "INSERT INTO approval_decisions VALUES
+  ('ap-balas','own','s1','telegram','approve',NULL,@e,@e,1000100,'');";
 const SAY_PLAN: &str = "INSERT INTO approval_decisions VALUES
   ('ap-plan','own','s1','desktop','approve','pp-run',@5,@5,1000100,'');";
 const SAY_WRITE: &str = "INSERT INTO approval_decisions VALUES
@@ -489,6 +510,97 @@ const WORKSPACE_ATTACKS: &[Attack] = &[
         &[IN_CHARGE, DIRECT, ORDERED, READING, CARRIED, ASK_ORDER,
             "INSERT INTO delegations VALUES ('tk-done','r-good',1)"],
         SAY_ORDER),
+    attack("approval_telegram_needs_its_button", "balasan disetujui tanpa tombol Kirim",
+        &[IN_CHARGE, DIRECT, ORDERED, READING, CARRIED, REPLY_BUTTON, REPLY_PRESSED, REPLYING, ASK_REPLY], SAY_REPLY),
+    attack("approval_telegram_needs_its_button", "balasan disetujui sesudah izin mengelola dicabut",
+        &[IN_CHARGE, DIRECT, ORDERED, READING, CARRIED, REPLY_BUTTON, REPLY_PRESSED, REPLYING, REPLY, ASK_REPLY, RELEASED],
+        SAY_REPLY),
+    attack("approval_telegram_needs_its_button", "balasan disetujui sesudah izin aplikasinya berganti",
+        &[IN_CHARGE, DIRECT, ORDERED, READING, CARRIED, REPLY_BUTTON, REPLY_PRESSED, REPLYING, REPLY, ASK_REPLY,
+            "UPDATE automation_targets SET reads_on_request=0, grant_version=3 WHERE id='tg'"],
+        SAY_REPLY),
+    attack("approval_telegram_needs_its_button", "tombol Kirim yang ditekan lebih dari lima menit lalu",
+        &[IN_CHARGE, DIRECT, ORDERED, READING, CARRIED, REPLY_BUTTON, REPLY_PRESSED, REPLYING, REPLY,
+            "INSERT INTO approval_requests VALUES
+              ('ap-balas','wr-balas',NULL,'plan','external_send',@e,@e,'pending',0,'s1',3,1200000,1500000,NULL);
+             INSERT INTO chat_approvals VALUES ('ap-balas','pp-tim');"],
+        "INSERT INTO approval_decisions VALUES
+          ('ap-balas','own','s1','telegram','approve',NULL,@e,@e,1300101,'');"),
+    attack("chat_replies_come_from_a_press", "balasan dikirim tanpa menekan tombol",
+        &[IN_CHARGE, DIRECT, ORDERED, READING, CARRIED, REPLY_BUTTON, REPLYING], REPLY),
+    attack("chat_replies_come_from_a_press", "tombol lain dipakai untuk mengirim balasan",
+        &[IN_CHARGE, DIRECT, ORDERED, READING, CARRIED,
+            "INSERT INTO chat_buttons VALUES (@c,'tp','tx','accept_result','r-done',@6,1000070,1300000,NULL);",
+            REPLY_PRESSED, REPLYING],
+        REPLY),
+    attack("chat_replies_come_from_a_press", "yang dikirim bukan yang tampil di chat",
+        &[IN_CHARGE, DIRECT, ORDERED, READING, CARRIED,
+            "INSERT INTO chat_buttons VALUES (@c,'tp','tx','send_reply','r-done',@9,1000070,1300000,NULL);",
+            REPLY_PRESSED, REPLYING],
+        REPLY),
+    attack("chat_replies_come_from_a_press", "langkah lain menumpang pada balasan",
+        &[IN_CHARGE, DIRECT, ORDERED, READING, CARRIED, REPLY_BUTTON, REPLY_PRESSED, REPLYING,
+            "INSERT INTO workflow_step_runs VALUES
+              ('st-lain','wr-balas',2,'ui.invoke','external_send','tg',2,@6,@9,NULL,'pending','{}',NULL,NULL,'screen',2);"],
+        REPLY),
+    attack("chat_replies_come_from_a_press", "balasan ditempelkan pada run dari desktop",
+        &[IN_CHARGE, DIRECT, ORDERED, READING, CARRIED, REPLY_BUTTON, REPLY_PRESSED,
+            "INSERT INTO workflow_runs VALUES
+              ('wr-balas','v-ok','own','desktop',NULL,'pending_approval','{}',@e,1,3,1000100,1000100,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL);
+             INSERT INTO workflow_step_runs VALUES
+              ('st-balas','wr-balas',1,'ui.set_text','external_send','tg',2,@6,@8,NULL,'pending','{}',NULL,NULL,'screen',1);"],
+        REPLY),
+    attack("chat_replies_come_from_a_press", "balasan sesudah izin mengelola diganti",
+        &[IN_CHARGE, DIRECT, ORDERED, READING, CARRIED, REPLY_BUTTON, REPLY_PRESSED, REPLYING, RENEWED], REPLY),
+    attack("chat_replies_answer_an_order", "balasan untuk tugas yang tidak diperintahkan dari chat",
+        &[IN_CHARGE, DIRECT, READING, REPLY_BUTTON, REPLY_PRESSED, REPLYING], REPLY),
+    attack("chat_replies_answer_an_order", "balasan lewat aplikasi yang tidak dibaca",
+        &[IN_CHARGE, DIRECT, ORDERED, READING, CARRIED, REPLY_BUTTON, REPLY_PRESSED, ENABLE,
+            "INSERT INTO workflow_runs VALUES
+              ('wr-balas','v-ok','own','telegram',NULL,'pending_approval','{}',@e,1,3,1000100,1000100,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL);
+             INSERT INTO workflow_step_runs VALUES
+              ('st-balas','wr-balas',1,'ui.set_text','external_send','x',1,@6,@8,NULL,'pending','{}',NULL,NULL,'screen',1);"],
+        REPLY),
+    attack("chat_replies_answer_an_order", "balasan dari pekerjaan yang diserahkan agen",
+        &[IN_CHARGE, DIRECT, ORDERED, READING, CARRIED, REPLY_BUTTON, REPLY_PRESSED, REPLYING,
+            "INSERT INTO delegations VALUES ('tk-done','r-good',1)"],
+        REPLY),
+    attack("chat_replies_answer_an_order", "balasan untuk tugas yang sudah diputuskan",
+        &[IN_CHARGE, DIRECT, ORDERED, READING, CARRIED, REPLY_BUTTON, REPLY_PRESSED, REPLYING,
+            "UPDATE tasks SET status='revision_requested' WHERE id='tk-done'"],
+        REPLY),
+    attack("chat_replies_go_out_once", "balasan yang belum pasti terkirim dikirim lagi",
+        &[IN_CHARGE, DIRECT, ORDERED, READING, CARRIED, REPLY_BUTTON, REPLY_PRESSED, REPLYING, REPLY,
+            "INSERT INTO chat_buttons VALUES (@d,'tp','tx','send_reply','r-done',@6,1000150,1300000,NULL);
+             UPDATE chat_buttons SET used_at_ms=1000200 WHERE used_at_ms IS NULL;
+             INSERT INTO workflow_runs VALUES
+              ('wr-lagi','v-ok','own','telegram',NULL,'pending_approval','{}',@e,1,3,1000200,1000200,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL);
+             INSERT INTO workflow_step_runs VALUES
+              ('st-lagi','wr-lagi',1,'ui.set_text','external_send','tg',2,@6,@8,NULL,'pending','{}',NULL,NULL,'screen',1);"],
+        "INSERT INTO chat_replies VALUES ('wr-lagi','r-done','tp','pp-tim',1000200)"),
+    attack("chat_replies_final", "tekanan lama dibuat seolah baru",
+        &[IN_CHARGE, DIRECT, ORDERED, READING, CARRIED, REPLY_BUTTON, REPLY_PRESSED, REPLYING, REPLY],
+        "UPDATE chat_replies SET pressed_at_ms=2000000"),
+    attack("chat_replies_start_in_time", "balasan baru berangkat sesudah lima menit",
+        &[IN_CHARGE, DIRECT, ORDERED, READING, CARRIED, REPLY_BUTTON, REPLY_PRESSED, REPLYING, REPLY],
+        "UPDATE workflow_step_runs SET started_at_ms=1300101 WHERE id='st-balas'"),
+    attack("crew_tasks_final", "pemeriksa sebuah tugas diganti diam-diam", &[CREW],
+        "UPDATE crew_tasks SET checker_id='ag'"),
+    attack("check_runs_look_at_finished_work", "agen memeriksa hasilnya sendiri",
+        &[CREW, "INSERT INTO task_runs VALUES
+          ('r-cek','tk-done','p','ag','own','ready','running','gguf','mp-gguf',1,'m',100,100,2,NULL,'{}','k2',3,3,NULL,NULL,NULL);"],
+        CHECK),
+    attack("check_runs_look_at_finished_work", "putusan ditulis bersama pemeriksaannya", &[CREW, CHECKING],
+        "INSERT INTO check_runs VALUES ('r-cek','r-done','good')"),
+    attack("check_runs_look_at_finished_work", "hasil tugas lain dianggap sudah diperiksa", &[CREW, CHECKING],
+        "INSERT INTO check_runs VALUES ('r-cek','r-good',NULL)"),
+    attack("check_runs_decide_once", "putusan sebelum pemeriksaannya selesai", &[CREW, CHECKING, CHECK],
+        "UPDATE check_runs SET outcome='good'"),
+    attack("check_runs_decide_once", "putusan pemeriksa diganti",
+        &[CREW, CHECKED, CHECK, "UPDATE check_runs SET outcome='fix'"], "UPDATE check_runs SET outcome='good'"),
+    attack("task_reviews_are_about_work", "pemeriksaan disetujui seolah hasil kerjanya",
+        &[CREW, CHECKED, CHECK, "INSERT INTO task_results VALUES ('r-cek','text/plain','LOLOS',@2,4)"],
+        "INSERT INTO task_reviews VALUES ('rv-cek','r-cek','tk-done','rev','approved','',5)"),
     attack("automation_targets_start_asking", "aplikasi baru langsung boleh dibaca", &[],
         "INSERT INTO automation_targets (@kolom, reads_on_request) VALUES
            ('x','macos','app','A',NULL,'standard','T','{}','[]',1,'own','pp-x',1,1,1)"),
@@ -1404,6 +1516,52 @@ fn an_order_works_from_the_chat_to_the_reading() {
     }
 }
 
+/// Workspace dari sebelum alur tim dan balasan, dengan perintah, tombol, dan persetujuan dari chat. Semuanya tetap ada,
+/// tombol yang sudah dipakai tetap terpakai, dan yang belum masih bisa ditekan.
+#[test]
+fn a_workspace_from_the_twenty_first_version_keeps_its_chat() {
+    let (dir, vault) = (tempfile::tempdir().unwrap(), MemoryVault::default());
+    let id = "0198f3a0-0000-7000-8000-000000000001".to_owned();
+    let binding = Binding { workspace_id: id, issuer: "iss".into(), tenant_id: "t1".into() };
+    let old = Workspace::create(dir.path(), &vault, &binding, 1).unwrap();
+    roll_back(old.connection(), 21);
+    let unused =
+        "INSERT INTO chat_buttons VALUES (@c,'tp','tx','accept_result','r-done',@6,1000070,1300000,NULL);";
+    let chat = [IN_CHARGE, CLOUD_BUTTON, CLOUD_PRESSED, CHAT_EGRESS, unused];
+    let order = [DIRECT, ORDERED, READING, CARRIED, ASK_ORDER, SAY_ORDER, USE_ALL];
+    for step in std::iter::once(WORKSPACE).chain(chat).chain(order) {
+        old.connection().execute_batch(&sql(step)).unwrap_or_else(|e| panic!("{e}\n{step}"));
+    }
+    let tables = |conn: &Connection| -> Vec<(String, i64)> {
+        let mut names = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").unwrap();
+        let names: Vec<String> = names.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        let rows = |name: &String| conn.query_row(&format!("SELECT count(*) FROM {name}"), [], |r| r.get(0));
+        names.into_iter().map(|name| (name.clone(), rows(&name).unwrap())).collect()
+    };
+    let had = tables(old.connection());
+    drop(old);
+
+    let new = Workspace::open(dir.path(), &vault, &binding).unwrap();
+    let has = tables(new.connection());
+    for kept in &had {
+        assert!(has.contains(kept), "{kept:?} berubah");
+    }
+    let broken: i64 = new
+        .connection()
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(broken, 0);
+    let buttons = "SELECT group_concat(act || ':' || coalesce(used_at_ms, '-')) FROM \
+                   (SELECT * FROM chat_buttons ORDER BY act)";
+    let read: String = new.connection().query_row(buttons, [], |row| row.get(0)).unwrap();
+    assert_eq!(read, "accept_result:-,send_cloud:1000100");
+    let press = "UPDATE chat_buttons SET used_at_ms=1000100";
+    assert!(new.connection().execute(&format!("{press} WHERE act='send_cloud'"), []).is_err());
+    assert_eq!(new.connection().execute(&format!("{press} WHERE act='accept_result'"), []).unwrap(), 1);
+    let fresh_dir = tempfile::tempdir().unwrap();
+    assert_eq!(schema(new.connection()), schema(workspace(&fresh_dir).connection()));
+}
+
 /// Workspace dari sebelum Langsung baca. Tidak ada aplikasi lama yang tiba-tiba boleh dibaca tanpa ditanyakan.
 #[test]
 fn a_workspace_from_the_twentieth_version_still_asks_for_every_reading() {
@@ -1463,6 +1621,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/workspace/0019_telegram_tim.sql"),
     include_str!("../migrations/workspace/0020_lanjutkan_tugas.sql"),
     include_str!("../migrations/workspace/0021_langsung_baca.sql"),
+    include_str!("../migrations/workspace/0022_alur_tim.sql"),
+    include_str!("../migrations/workspace/0023_balasan.sql"),
 ];
 
 /// Membangun ulang database ini dengan migrasi sampai `version` saja. Isinya hanya identitas ruang kerjanya.

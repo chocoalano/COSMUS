@@ -149,6 +149,7 @@ impl CloudPreview {
             characters: self.system.chars().count() + self.prompt.chars().count(),
             input_ceiling: self.input_ceiling,
             output_tokens: self.limits.output_tokens,
+            is_check: job.is_check,
         }
     }
 

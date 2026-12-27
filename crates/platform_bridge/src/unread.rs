@@ -1,10 +1,6 @@
 //! Keterangan COSMUS di tempat isi sebuah percakapan yang tidak terbaca.
 
-/// Sebab sebuah percakapan tidak terbaca. Kosong bila teksnya memang isi percakapan.
-pub fn unread_reason(text: &str) -> Option<&str> {
-    let inside = text.trim().strip_prefix('[')?.strip_suffix(']').filter(|inside| !inside.contains('\n'))?;
-    ["Tidak dibuka: ", "Tidak terbaca: "].iter().find_map(|start| inside.strip_prefix(start))
-}
+pub use cosmus_domain::errand::unread_reason;
 
 #[cfg(any(target_os = "macos", test))]
 pub mod notes {

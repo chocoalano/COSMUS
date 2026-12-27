@@ -214,25 +214,28 @@ impl Workspace {
         Ok(statement.exists([run_id, by.principal_id])?)
     }
 
-    /// Mengambil run cloud terlama milik peminta yang sedang masuk. Run orang lain menunggu orangnya.
-    pub fn claim_cloud_run(&self, by: &Actor<'_>) -> Result<Option<Job>, StoreError> {
-        self.claim(&[Route::Cloud], Some(by.principal_id), by.now_ms)
+    /// Mengambil run cloud terlama milik peminta yang sedang masuk. Run orang lain menunggu orangnya. Dengan
+    /// `only_from_chat`, yang disetujui di komputernya juga menunggu, karena aplikasinya sedang terkunci.
+    pub fn claim_cloud_run(&self, by: &Actor<'_>, only_from_chat: bool) -> Result<Option<Job>, StoreError> {
+        self.claim(&[Route::Cloud], Some(by.principal_id), only_from_chat, by.now_ms)
     }
 
     /// Memeriksa semua syarat dan menandai panggilannya terkirim dalam satu transaksi. `digest` dihitung dari
-    /// permintaan yang benar-benar akan dikirim. Mengembalikan ID panggilan.
+    /// permintaan yang benar-benar akan dikirim. Dengan `only_from_chat`, persetujuannya harus dari tombol di chat.
+    /// Mengembalikan ID panggilan.
     pub fn dispatch_cloud_call(
         &self,
         by: &Actor<'_>,
         run_id: &str,
         digest: &str,
+        only_from_chat: bool,
     ) -> Result<String, StoreError> {
         let tx = self.conn.unchecked_transaction()?;
         let refusal = tx
             .query_row(
                 "SELECT r.egress_digest, w.egress_mode = 'cloud_allowed', m.active, m.role, \
                  p.active = 1 AND p.version = r.profile_version, \
-                 e.revoked_at_ms IS NULL AND e.principal_id = ?2 AND (e.proof_id IS NOT NULL OR EXISTS ( \
+                 e.revoked_at_ms IS NULL AND e.principal_id = ?2 AND (e.proof_id IS NOT NULL AND NOT ?4 OR EXISTS ( \
                    SELECT 1 FROM chat_buttons b JOIN chat_managers g ON g.pairing_id = b.pairing_id \
                    WHERE b.act = 'send_cloud' AND b.subject_id = r.id AND b.subject_digest = e.egress_digest \
                    AND b.used_at_ms = e.approved_at_ms)), \
@@ -242,7 +245,7 @@ impl Workspace {
                  JOIN model_profiles p ON p.id = r.model_profile_id JOIN workspace_preferences w \
                  JOIN egress_approvals e ON e.run_id = r.id AND e.egress_digest = r.egress_digest \
                  WHERE r.id = ?1 AND r.status = 'running' AND r.route = 'cloud'",
-                params![run_id, by.principal_id, by.now_ms],
+                params![run_id, by.principal_id, by.now_ms, only_from_chat],
                 |row| {
                     let is_member = row.get(2)? && word(row, 3, Role::parse)?.can(Ability::ChangeWork);
                     let checks = [

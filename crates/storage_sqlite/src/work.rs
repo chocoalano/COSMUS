@@ -6,7 +6,7 @@ use cosmus_approval::Denied;
 use cosmus_domain::{
     address::BaseUrl,
     automation::Purpose,
-    crew::stuck,
+    crew::{Verdict, stuck, verdict},
     is_readable, new_id,
     schedule::is_date,
     work::{
@@ -25,10 +25,12 @@ use crate::{
     audit::Entry,
     automation::write_proof,
     chat::can_go_on,
+    crew::{self, Stage},
     documents::version_text,
     hex, hex_digest,
     ledger::{CALL_COLUMNS, call_at},
     plans,
+    replies::{self, is_going_out},
     reports::{lack_of, report_of},
     word,
 };
@@ -106,8 +108,11 @@ pub struct Task {
     pub is_stuck: bool,
 }
 
+/// Nama bahan yang harus diperiksa sebuah run pemeriksaan.
+pub const CHECKED_RESULT: &str = "Hasil yang harus diperiksa";
+
 /// Awal jawaban terakhir tugas `t` yang menunggu tinjauan, cukup untuk mengenali tandanya.
-pub(crate) const LAST_WORDS: &str = "CASE WHEN t.status = 'review' THEN (SELECT substr(s.result_text, 1, 64) FROM task_runs r \
+pub(crate) const LAST_WORDS: &str = "CASE WHEN t.status = 'review' THEN (SELECT substr(s.result_text, 1, 64) FROM work_results r \
      JOIN task_results s ON s.run_id = r.id WHERE r.task_id = t.id ORDER BY r.queued_at_ms DESC, r.id DESC LIMIT 1) END";
 
 pub(crate) fn is_stuck(row: &Row<'_>, at: usize) -> rusqlite::Result<bool> {
@@ -241,6 +246,10 @@ pub struct Job {
     pub inputs: Vec<Input>,
     /// Hanya untuk model, dan hanya bila tugasnya diminta revisi.
     pub revision: Option<Revision>,
+    /// Memeriksa hasil agen lain, yang ada di bahannya sebagai [`CHECKED_RESULT`].
+    pub is_check: bool,
+    /// Percakapan yang diminta dibalas orangnya. Hasilnya adalah isi pesannya.
+    pub replies_to: Option<String>,
     pub model_ref: Option<String>,
     pub limits: Option<Limits>,
     pub cloud: Option<CloudModel>,
@@ -347,6 +356,8 @@ pub struct Run {
     pub review: Option<Review>,
     /// Workflow yang dibuat dari usulan di hasilnya.
     pub workflow_id: Option<String>,
+    /// Memeriksa hasil agen lain, jadi tidak bisa ditinjau sendiri.
+    pub is_check: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -681,7 +692,12 @@ impl Workspace {
         proof: Option<&NewProof<'_>>,
     ) -> Result<String, StoreError> {
         let task = stored_task(tx, request.task_id, Some(request.expected_version))?;
-        let Some(agent_id) = task.agent_id.as_deref() else { return Err(StoreError::InvalidState) };
+        let stage = crew::stage(tx, request.task_id, task.status)?;
+        let agent_id = match &stage {
+            Some(Stage::Check { work }) => crew::checker_of(tx, work)?,
+            _ => task.agent_id,
+        };
+        let Some(agent_id) = agent_id.as_deref() else { return Err(StoreError::InvalidState) };
         let kind = match request.how {
             How::Rules => ExecutionKind::Rules,
             How::Local { .. } | How::Cloud { .. } => ExecutionKind::Model,
@@ -690,7 +706,10 @@ impl Workspace {
             return Err(StoreError::InvalidState);
         }
         open_project(tx, &task.project_id)?;
-        let inputs = approved_results(tx, request.task_id)?;
+        let mut inputs = approved_results(tx, request.task_id)?;
+        if let Some(Stage::Check { work }) = &stage {
+            inputs.push(json!({ "title": CHECKED_RESULT, "run_id": work }));
+        }
         check_sources(tx, &task.project_id, request.sources)?;
 
         let model = match request.how {
@@ -725,7 +744,12 @@ impl Workspace {
         )?;
         // Tugas yang disetujui tidak bisa dijalankan lagi, jadi tinjauan terakhirnya selalu permintaan revisi. Checklist
         // tidak menerimanya, karena ia akan menemukan teks yang dicari di hasil lamanya sendiri.
-        let revises: Option<String> = if kind == ExecutionKind::Model {
+        let revises: Option<String> = if let Some(stage) = &stage {
+            match stage {
+                Stage::Check { .. } => None,
+                Stage::Fix { work, .. } => Some(work.clone()),
+            }
+        } else if kind == ExecutionKind::Model {
             tx.query_row(
                 "SELECT run_id FROM task_reviews WHERE task_id = ?1 ORDER BY decided_at_ms DESC, rowid DESC LIMIT 1",
                 [request.task_id],
@@ -735,12 +759,20 @@ impl Workspace {
         } else {
             None
         };
-        let colleagues =
-            if task.template == Template::General { colleagues_of(tx, agent_id)? } else { Vec::new() };
+        let (checks, fixes) = match &stage {
+            Some(Stage::Check { work }) => (Some(work), None),
+            Some(Stage::Fix { check, .. }) => (None, Some(check)),
+            None => (None, None),
+        };
+        let colleagues = if task.template == Template::General && checks.is_none() {
+            colleagues_of(tx, agent_id)?
+        } else {
+            Vec::new()
+        };
         let snapshot = json!({
             "template": task.template.as_str(), "title": task.title, "instructions": task.instructions,
             "agent_name": agent["name"], "agent_version": agent["version"], "role": agent["role"],
-            "colleagues": colleagues, "inputs": inputs, "revises": revises,
+            "colleagues": colleagues, "inputs": inputs, "revises": revises, "checks": checks, "fixes": fixes,
         });
         let id = if let How::Cloud { run_id, .. } = request.how { run_id.to_owned() } else { new_id() };
         let model = model.as_ref();
@@ -769,6 +801,9 @@ impl Workspace {
                 model.and_then(|model| model.digest)
             ],
         )?;
+        if let Some(work) = checks {
+            tx.execute("INSERT INTO check_runs (run_id, work_run_id) VALUES (?1, ?2)", [&id, work])?;
+        }
         if let (Some(digest), Some(proof)) = (model.and_then(|model| model.digest), proof) {
             let proof_id = write_proof(tx, by, proof, Purpose::ExternalSend, &id)?;
             approve_egress(tx, by, &id, digest, Some(&proof_id))?;
@@ -786,7 +821,7 @@ impl Workspace {
 
     /// Mengambil run lokal terlama yang antre.
     pub fn claim_run(&self, now_ms: i64) -> Result<Option<Job>, StoreError> {
-        self.claim(&[Route::Rules, Route::Gguf], None, now_ms)
+        self.claim(&[Route::Rules, Route::Gguf], None, false, now_ms)
     }
 
     /// Hak peminta dan profil modelnya diperiksa lagi di sini, dan run yang tidak lolos ditutup tanpa dikerjakan.
@@ -794,6 +829,7 @@ impl Workspace {
         &self,
         routes: &[Route],
         requested_by: Option<&str>,
+        only_from_chat: bool,
         now_ms: i64,
     ) -> Result<Option<Job>, StoreError> {
         let routes: Vec<&str> = routes.iter().map(|route| route.as_str()).collect();
@@ -804,8 +840,10 @@ impl Workspace {
                 .query_row(
                     "SELECT id, route, model_profile_id, profile_version FROM task_runs WHERE status = 'queued' \
                      AND route IN (SELECT value FROM json_each(?1)) AND (?2 IS NULL OR requested_by = ?2) \
+                     AND (NOT ?3 OR EXISTS (SELECT 1 FROM egress_approvals e WHERE e.run_id = task_runs.id \
+                       AND e.proof_id IS NULL AND e.revoked_at_ms IS NULL)) \
                      ORDER BY queued_at_ms, id LIMIT 1",
-                    params![routes, requested_by],
+                    params![routes, requested_by, only_from_chat],
                     |row| Ok((row.get(0)?, word(row, 1, Route::parse)?, row.get(2)?, row.get(3)?)),
                 )
                 .optional()?;
@@ -835,7 +873,8 @@ impl Workspace {
                 params![id, now_ms],
             )?;
             let job = read_job(&tx, &id)?;
-            move_task(&tx, &job.task_id, TaskStatus::Queued, TaskStatus::Running, "run.started", now_ms)?;
+            let reason = if job.is_check { "check.started" } else { "run.started" };
+            move_task(&tx, &job.task_id, TaskStatus::Queued, TaskStatus::Running, reason, now_ms)?;
             tx.commit()?;
             return Ok(Some(job));
         }
@@ -873,7 +912,8 @@ impl Workspace {
             Finish::Limited { .. } => (RunStatus::Failed, "run.failed", Some("RATE_LIMITED")),
             Finish::Cancelled => (RunStatus::Cancelled, "run.cancelled", None),
         };
-        self.end_run(tx, run_id, (from, status), (reason, code), now_ms)?;
+        let result = if let Finish::Succeeded { text } = finish { Some(*text) } else { None };
+        self.end_run(tx, run_id, (from, status), (reason, code, result), now_ms)?;
         if let Finish::Succeeded { text } = finish {
             tx.execute(
                 "INSERT INTO task_results (run_id, media_type, result_text, checksum_sha256, created_at_ms) \
@@ -898,7 +938,7 @@ impl Workspace {
         tx: &Connection,
         run_id: &str,
         (from, to): (RunStatus, RunStatus),
-        (reason, code): (&str, Option<&str>),
+        (reason, code, text): (&str, Option<&str>, Option<&str>),
         now_ms: i64,
     ) -> Result<(), StoreError> {
         let (task_id, came_from) = tx
@@ -911,8 +951,9 @@ impl Workspace {
             .optional()?
             .ok_or(StoreError::InvalidState)?;
         let was = if from == RunStatus::Queued { TaskStatus::Queued } else { TaskStatus::Running };
-        let next = if to == RunStatus::Succeeded { TaskStatus::Review } else { came_from };
-        move_task(tx, &task_id, was, next, reason, now_ms)?;
+        let usual = if to == RunStatus::Succeeded { TaskStatus::Review } else { came_from };
+        let (next, moved) = crew::next_after(tx, (&task_id, run_id), to, text)?.unwrap_or((usual, reason));
+        move_task(tx, &task_id, was, next, moved, now_ms)?;
         let outcome = if to == RunStatus::Succeeded { Outcome::Allowed } else { Outcome::Failed };
         let entry = Entry {
             action: reason,
@@ -963,7 +1004,7 @@ impl Workspace {
                 [id],
             )?;
             let ends = (RunStatus::Running, RunStatus::Interrupted);
-            self.end_run(&tx, id, ends, ("run.interrupted", Some("INTERRUPTED")), now_ms)?;
+            self.end_run(&tx, id, ends, ("run.interrupted", Some("INTERRUPTED"), None), now_ms)?;
         }
         tx.commit()?;
         Ok(ids.len())
@@ -995,12 +1036,15 @@ impl Workspace {
             .ok_or(StoreError::Missing)?;
         let task = stored_task(tx, &task_id, Some(new.expected_version))?;
         let latest: String = tx.query_row(
-            "SELECT id FROM task_runs WHERE task_id = ?1 ORDER BY queued_at_ms DESC, id DESC LIMIT 1",
+            "SELECT id FROM work_results WHERE task_id = ?1 ORDER BY queued_at_ms DESC, id DESC LIMIT 1",
             [&task_id],
             |row| row.get(0),
         )?;
         if task.status != TaskStatus::Review || status != RunStatus::Succeeded || latest != new.run_id {
             return Err(StoreError::InvalidState);
+        }
+        if is_going_out(tx, new.run_id)? {
+            return Err(Denied::RunActive.into());
         }
         let review_id = new_id();
         tx.execute(
@@ -1040,7 +1084,8 @@ impl Workspace {
             "SELECT r.id, r.status, r.route, r.queued_at_ms, r.finished_at_ms, r.error_code, s.result_text, \
              rv.decision, rv.note, m.display_name, rv.decided_at_ms, r.project_id, r.retry_at_ms, \
              (SELECT v.workflow_id FROM plan_suggestions p JOIN workflow_versions v ON v.id = p.version_id \
-              WHERE p.run_id = r.id), h.partial_text FROM task_runs r LEFT JOIN task_partials h ON h.run_id = r.id \
+              WHERE p.run_id = r.id), h.partial_text, \
+             EXISTS (SELECT 1 FROM check_runs c WHERE c.run_id = r.id) FROM task_runs r LEFT JOIN task_partials h ON h.run_id = r.id \
              LEFT JOIN task_results s ON s.run_id = r.id LEFT JOIN task_reviews rv ON rv.run_id = r.id \
              LEFT JOIN workspace_members m ON m.principal_id = rv.reviewer_id \
              WHERE r.task_id = ?1 ORDER BY r.queued_at_ms DESC, r.id DESC LIMIT ?2",
@@ -1069,6 +1114,7 @@ impl Workspace {
                 calls: Vec::new(),
                 review,
                 workflow_id: row.get(13)?,
+                is_check: row.get(15)?,
             };
             Ok((run, row.get::<_, String>(11)?))
         })?;
@@ -1212,6 +1258,7 @@ pub(crate) struct StoredTask {
     pub(crate) instructions: String,
     pub(crate) template: Template,
     pub(crate) status: TaskStatus,
+    pub(crate) version: i64,
     reward_xp: i64,
 }
 
@@ -1230,10 +1277,11 @@ pub(crate) fn stored_task(
             template: word(row, 4, Template::parse)?,
             status: word(row, 5, TaskStatus::parse)?,
             reward_xp: row.get(6)?,
+            version: row.get(7)?,
         };
-        Ok((task, row.get::<_, i64>(7)?))
+        Ok(task)
     };
-    let (task, version) = tx
+    let task = tx
         .query_row(
             "SELECT project_id, agent_id, title, instructions, template_key, status, reward_xp, version \
              FROM tasks WHERE id = ?1 AND deleted_at_ms IS NULL",
@@ -1242,7 +1290,7 @@ pub(crate) fn stored_task(
         )
         .optional()?
         .ok_or(StoreError::Missing)?;
-    if expected.is_some_and(|expected| expected != version) {
+    if expected.is_some_and(|expected| expected != task.version) {
         return Err(StoreError::VersionConflict);
     }
     Ok(task)
@@ -1545,8 +1593,20 @@ pub(crate) fn read_job(tx: &Connection, run_id: &str) -> Result<Job, StoreError>
         let kind = InputKind::Reading { is_cut, ends_newest };
         inputs.push(Input { label, text: text.ok_or(StoreError::TextGone)?, kind });
     }
-    let revision = match snapshot["revises"].as_str() {
-        Some(run) => {
+    let revision = match (snapshot["revises"].as_str(), snapshot["fixes"].as_str()) {
+        (Some(run), Some(check)) => {
+            let text = |run: &str| -> Result<String, StoreError> {
+                let text = "SELECT result_text FROM task_results WHERE run_id = ?1";
+                Ok(tx.query_row(text, [run], |row| row.get(0))?)
+            };
+            let (result, note) = (text(run)?, text(check)?);
+            let note = match verdict(&note) {
+                Verdict::Fix(notes) | Verdict::Unclear(notes) => notes.to_owned(),
+                Verdict::Good => return Err(StoreError::DamagedRow),
+            };
+            Some(Revision { note, result, earlier: Vec::new() })
+        }
+        (Some(run), None) => {
             let (note, result, at_ms): (String, String, i64) = tx.query_row(
                 "SELECT v.note, t.result_text, v.decided_at_ms FROM task_reviews v \
                  JOIN task_results t ON t.run_id = v.run_id WHERE v.run_id = ?1",
@@ -1563,13 +1623,14 @@ pub(crate) fn read_job(tx: &Connection, run_id: &str) -> Result<Job, StoreError>
             earlier.reverse();
             Some(Revision { note, result, earlier })
         }
-        None => None,
+        (None, _) => None,
     };
     // Run yang diminta sebelum ada penugasan antaragen tidak menyimpannya.
     let colleagues = match &snapshot["colleagues"] {
         Value::Null => Vec::new(),
         stored => Vec::deserialize(stored).map_err(|_| StoreError::DamagedRow)?,
     };
+    let replies_to = replies::reply_to(tx, &task_id)?.map(|talk| talk.name);
     Ok(Job {
         run_id: run_id.to_owned(),
         task_id,
@@ -1585,6 +1646,8 @@ pub(crate) fn read_job(tx: &Connection, run_id: &str) -> Result<Job, StoreError>
         colleagues,
         inputs,
         revision,
+        is_check: snapshot["checks"].is_string(),
+        replies_to,
         model_ref,
         limits,
         cloud,

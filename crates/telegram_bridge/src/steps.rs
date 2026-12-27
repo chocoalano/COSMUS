@@ -108,6 +108,15 @@ pub fn step(number: usize, step: &Step) -> String {
             );
             window.as_ref()
         }
+        Action::ScreenReply { window, name, value } => {
+            let _ = write!(
+                text,
+                "Membuka percakapan “{}” di {app}, lalu mengirim pesan ini atas nama Anda:\n“{}”",
+                spelled(name),
+                written(value)
+            );
+            window.as_ref()
+        }
     };
     if let Some(window) = window {
         let _ = write!(text, "\nJendela: {}", spelled(window));

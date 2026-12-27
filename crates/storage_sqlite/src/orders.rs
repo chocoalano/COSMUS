@@ -131,7 +131,7 @@ impl Workspace {
     /// Run atas perintah langsung yang menunggu persetujuan, untuk rencananya atau langkah berikutnya.
     pub fn ordered_flows(&self) -> Result<Vec<String>, StoreError> {
         let waiting = "SELECT r.id FROM workflow_runs r WHERE r.status = 'pending_approval' \
-                       AND r.id IN (SELECT run_id FROM ordered_reads) ORDER BY r.created_at_ms, r.id";
+                       AND r.id IN (SELECT run_id FROM ordered_runs) ORDER BY r.created_at_ms, r.id";
         let mut statement = self.conn.prepare_cached(waiting)?;
         let rows = statement.query_map([], |row| row.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -156,12 +156,12 @@ impl Workspace {
         self.decide_in(tx, by, &verdict, None, Channel::Telegram)
     }
 
-    /// Run ini membaca atas perintah orangnya, dan semua syaratnya masih berlaku.
+    /// Run ini membaca atau membalas atas perintah orangnya, dan semua syaratnya masih berlaku.
     pub fn is_ordered(&self, run_id: &str) -> Result<bool, StoreError> {
         is_ordered(&self.conn, run_id)
     }
 }
 
 pub(crate) fn is_ordered(conn: &Connection, run_id: &str) -> Result<bool, StoreError> {
-    Ok(conn.prepare_cached("SELECT 1 FROM ordered_reads WHERE run_id = ?1")?.exists([run_id])?)
+    Ok(conn.prepare_cached("SELECT 1 FROM ordered_runs WHERE run_id = ?1")?.exists([run_id])?)
 }

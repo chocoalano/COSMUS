@@ -41,6 +41,8 @@ use crate::{
     unread::notes::{HALTED, LEFT, REFUSED, TWINS, UNLISTED},
 };
 
+mod reply;
+
 /// Waktu tunggu jawaban OS untuk satu permintaan.
 const REPLY: Duration = Duration::from_secs(5);
 /// Bacaan yang lebih tua dari ini tidak dipakai untuk mengklik.
@@ -270,7 +272,9 @@ impl Eye {
         };
         let (mark, place) = match action {
             Action::ScreenRead { window } => return Ok(nothing(self.windows(window.as_deref())?.len())),
-            Action::ScreenScroll { window, .. } | Action::ScreenTour { window, .. } => {
+            Action::ScreenScroll { window, .. }
+            | Action::ScreenTour { window, .. }
+            | Action::ScreenReply { window, .. } => {
                 let pane = if let Action::ScreenScroll { pane, .. } = action { *pane } else { Pane::Left };
                 let windows = self.windows(window.as_deref())?;
                 let [window] = &windows[..] else { return Ok(nothing(windows.len())) };
@@ -343,6 +347,9 @@ impl Eye {
             }
             Action::ScreenTour { window, names, way, pages } => {
                 return self.visit(window.as_deref(), Pane::Left, spot, before)?.tour(names, (*way, *pages));
+            }
+            Action::ScreenReply { window, name, value } => {
+                return self.visit(window.as_deref(), Pane::Left, spot, before)?.reply(name, value);
             }
             Action::ScreenType { mark, place, .. } => (mark, Some(*place), None),
             Action::ScreenPress { mark, expect } => (mark, None, expect.as_deref()),
@@ -699,18 +706,19 @@ impl Visit<'_> {
 }
 
 /// Layar yang memuat tulisan itu. Kursor yang berkedip di belakangnya kadang terbaca sebagai huruf, jadi yang belum
-/// terlihat dicari lagi di gambar berikutnya. Yang terakhir dikembalikan apa adanya.
+/// terlihat dicari lagi di gambar berikutnya. Jedanya makin panjang, supaya tidak terus jatuh di kedipan yang sama. Yang
+/// terakhir dikembalikan apa adanya.
 fn until_seen<T>(
     look: impl Fn() -> Result<T, BridgeError>,
     sight: impl Fn(&T) -> &Sight,
     mark: &Mark,
 ) -> Result<T, BridgeError> {
     let mut seen = look()?;
-    for _ in 1..TRIES {
+    for wait in [1, 2, 3] {
         if !sight(&seen).find(&mark.text).is_empty() {
             break;
         }
-        thread::sleep(GLIDE);
+        thread::sleep(GLIDE * wait);
         seen = look()?;
     }
     Ok(seen)
@@ -931,7 +939,11 @@ mod tests {
             (seen.unwrap().text(), texts.borrow().len())
         };
         assert_eq!(looks(&["Stok 40 kgI", "Stok 40 kg", "Lain"]), ("Stok 40 kg".into(), 1));
-        assert_eq!(looks(&["Lain", "Lain", "Lain", "Stok 40 kg"]), ("Lain".into(), 1), "tidak tanpa akhir");
+        assert_eq!(
+            looks(&["Lain", "Lain", "Lain", "Lain", "Stok 40 kg"]),
+            ("Lain".into(), 1),
+            "tidak tanpa akhir"
+        );
     }
 
     /// Satu gambar yang terlambat tidak lagi menghentikan kunjungan ke semua percakapan sesudahnya.
