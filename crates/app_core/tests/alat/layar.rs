@@ -19,6 +19,8 @@ pub struct Screen {
     pub signer: Option<Signer>,
     pub copies: usize,
     pub is_developer_tool: bool,
+    /// Nama aplikasi pertama, yang identitasnya [`editor`].
+    pub editor_name: String,
     /// Label kontrol dan isinya.
     pub fields: BTreeMap<String, String>,
     pub is_secret: bool,
@@ -89,6 +91,7 @@ impl Default for Screen {
             signer: Some(editor().signer),
             copies: 1,
             is_developer_tool: false,
+            editor_name: "Editor kerja".into(),
             fields: fields.map(|(label, text)| (label.into(), text.into())).into(),
             is_secret: false,
             matches: 1,
@@ -171,7 +174,7 @@ impl Desktop for FakeDesktop {
             is_developer_tool: screen.is_developer_tool,
         };
         let mut running = vec![
-            app("com.contoh.editor", "Editor kerja"),
+            app("com.contoh.editor", &screen.editor_name),
             app("com.apple.Terminal", "Terminal"),
             app("com.contoh.aneh", "Editor\u{202E}palsu"),
         ];

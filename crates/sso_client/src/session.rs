@@ -93,7 +93,8 @@ impl From<StoreError> for SessionError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Need {
     /// Pekerjaan di perangkat ini yang sudah diminta sebelumnya. Seperti [`Self::Local`], dan berlaku juga di balik
-    /// layar yang terkunci. Tidak pernah dipakai untuk permintaan baru, cloud, atau aplikasi lain.
+    /// layar yang terkunci. Tidak pernah dipakai untuk permintaan baru, cloud, atau aplikasi lain, kecuali membaca
+    /// aplikasi yang boleh langsung dibaca atas perintah dari chat yang mengelola tim.
     Away,
     /// Pekerjaan lokal. Berlaku juga selama masa tenggang offline.
     Local,

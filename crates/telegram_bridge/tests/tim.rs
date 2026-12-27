@@ -118,6 +118,7 @@ fn a_question_shows_every_value_or_is_not_asked_here() {
         lines: vec![format!("Mengetik di kolom “Pesan” di WhatsApp:\n“{value}”")],
         risk: "bisa mengirim ke luar perangkat",
         report: Some((Some("Mira".into()), "Rangkum per grup".into())),
+        can_be_direct: false,
     };
     let text = team::consent(&ask("Stok aman, kirim besok".into())).unwrap();
     for part in
@@ -179,9 +180,12 @@ fn a_result_without_material_says_what_comes_next() {
     assert!(!show(&whole).contains("Bahan belum ada"));
     let unread = team::task(&facts(), TaskEvent::Unread, Some("locked"));
     assert!(
-        unread.contains("belum ada. COSMUS sedang terkunci") && unread.contains("/work 1a2b3c4d"),
+        unread.contains("karena COSMUS di komputer terkunci") && unread.contains("tidak perlu dikirim ulang"),
         "{unread}"
     );
+    // Yang tidak bisa berlanjut sendiri mengatakan cara mencobanya lagi.
+    let failed = team::task(&facts(), TaskEvent::Unread, Some("failed"));
+    assert!(failed.contains("belum ada.") && failed.contains("/work 1a2b3c4d"), "{failed}");
 }
 
 /// Yang tidak bisa diselesaikan tidak disebut hasil, dan tidak ada yang bisa disetujui darinya.

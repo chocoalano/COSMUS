@@ -2,9 +2,9 @@
 //! Aturannya di `docs/06-security.md` bagian "Mengelola tim dari Telegram".
 //!
 //! Tugas boleh dimulai selagi aplikasinya terkunci, karena hanya memakai aturan dan model di perangkat ini. Pengiriman
-//! ke cloud dan langkah di aplikasi lain selalu menunggu tombol, dan tombolnya hanya berlaku selagi tidak terkunci.
+//! ke cloud dan langkah di aplikasi lain menunggu tombol, dan tombolnya hanya berlaku selagi tidak terkunci. Pembacaan
+//! yang boleh langsung berjalan ada di `orders`.
 
-use cosmus_approval::Denied;
 use cosmus_domain::{
     crew::{addressed, orders},
     errand::wants_reading,
@@ -21,27 +21,15 @@ use cosmus_telegram_bridge::{
 };
 
 use crate::{
-    AppError, AppService, SessionError,
+    AppError, AppService,
     cloud::{CloudPreview, must_allow_cloud},
-    errand::{Errand, TITLE_CHARS, app_to_read},
+    errand::TITLE_CHARS,
     scope::Part,
-    telegram::{Duty, Reply, Served, duty_in, explained_error},
+    telegram::{Reply, Served},
 };
 
 /// Proyek untuk tugas yang diberikan lewat chat.
 const PROJECT: &str = "Dari Telegram";
-
-/// Tugas dari chat yang aplikasinya harus dilihat dulu.
-#[derive(Debug, Clone)]
-pub(crate) struct ChatErrand {
-    agent_id: String,
-    text: String,
-    /// Aplikasi terdaftar yang disebutnya.
-    target_id: Option<String>,
-    /// Tugas yang sudah ada, dan proyeknya.
-    task: Option<(String, String)>,
-    update_id: i64,
-}
 
 /// Tugas yang melanjutkan sebuah hasil yang disetujui.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,56 +47,7 @@ pub struct HandedOut {
     pub reads_first: Option<String>,
 }
 
-/// Yang ditemukan sesudah melihat aplikasinya.
-enum Prepared {
-    /// Workflow yang membacanya sudah siap diajukan.
-    Workflow(String),
-    /// Tugasnya tidak menyebut aplikasi yang harus dibaca.
-    NoApp,
-}
-
 impl AppService {
-    /// Melihat aplikasi yang disebut tugas dari chat, lalu menanyakan pembacaannya. Bila tidak bisa dibaca, orangnya
-    /// diberi tahu alasannya, dan agennya tidak bekerja tanpa bahan.
-    pub(crate) async fn run_errands(&self, duty: &Duty) {
-        let waiting = |open: &mut crate::Open, _| Ok(std::mem::take(&mut open.line.errands));
-        for errand in self.within(&duty.workspace_id, waiting).unwrap_or_default() {
-            let prepared = self.prepare(&errand).await;
-            let Some(present) = self.present() else { return };
-            let _ = self.within(&duty.workspace_id, |open, now_ms| {
-                // Izinnya bisa dicabut selagi aplikasinya dilihat.
-                let (current, bot) = duty_in(open, &present, now_ms).ok_or(StoreError::Missing)?;
-                if current != *duty || !bot.chat.as_ref().is_some_and(|chat| chat.manages_team) {
-                    return Err(StoreError::Missing);
-                }
-                let by = present.actor(now_ms);
-                let served = Served { app: self, bot: &bot, by, is_locked: present.is_locked };
-                served.settle(&open.workspace, &errand, prepared)?;
-                self.refresh(open).map_err(|_| StoreError::Missing)
-            });
-        }
-    }
-
-    async fn prepare(&self, errand: &ChatErrand) -> Result<Prepared, AppError> {
-        let Some(target_id) = errand.target_id.clone() else {
-            let is_blind = self.has_unregistered_source(&errand.text).await;
-            return if is_blind { Err(Denied::TargetDisabled.into()) } else { Ok(Prepared::NoApp) };
-        };
-        let key = format!("telegram:{}", errand.update_id);
-        let (project_id, task_id) = match errand.task.clone() {
-            Some((project_id, task_id)) => (project_id, Some(task_id)),
-            None => {
-                let project = self.change(Ability::ChangeWork, "telegram.task", |workspace, by| {
-                    chat_project(workspace, by, &key)
-                })?;
-                (project, None)
-            }
-        };
-        let (agent_id, text) = (errand.agent_id.clone(), errand.text.clone());
-        let errand = Errand { project_id, target_id, agent_id, text, task_id };
-        self.reading_workflow(&errand, &key).await.map(Prepared::Workflow)
-    }
-
     /// Meminta revisi, lalu langsung mengerjakannya lagi dengan bahan yang sama. `false` bila harus dimulai orangnya:
     /// pengerjaan sebelumnya di cloud, modelnya tidak ada lagi di perangkat ini, atau bahannya masih harus dibaca.
     pub fn revise(&self, task_id: &str, review: &NewReview<'_>) -> Result<bool, AppError> {
@@ -159,7 +98,7 @@ impl AppService {
     }
 
     /// Mengerjakannya di perangkat ini. `false` bila tidak ada model untuk itu.
-    fn start_here(
+    pub(crate) fn start_here(
         &self,
         workspace: &Workspace,
         by: &Actor<'_>,
@@ -184,18 +123,10 @@ impl AppService {
     /// Mengantrekan kabar dan pertanyaan baru untuk chat yang mengelola tim. Yang gagal dicoba lagi di putaran
     /// berikutnya, tanpa menahan yang lain.
     pub(crate) fn brief_team(&self) {
-        let Some(present) = self.present() else { return };
-        let now_ms = self.sessions.now_ms();
-        let mut open = self.open();
-        let Some(open) = open.as_mut() else { return };
-        let Some((duty, bot)) = duty_in(open, &present, now_ms) else { return };
-        if duty.pairing_id.is_none() || !bot.chat.as_ref().is_some_and(|chat| chat.manages_team) {
-            return;
-        }
-        let served = Served { app: self, bot: &bot, by: present.actor(now_ms), is_locked: present.is_locked };
-        if served.brief(&open.workspace) {
-            let _ = self.refresh(open);
-        }
+        self.for_team(|served, open| {
+            let has_news = served.brief(&open.workspace);
+            has_news.then(|| self.refresh(open).ok())
+        });
     }
 }
 
@@ -215,6 +146,10 @@ impl Served<'_> {
                 app.automation_stop().is_engaged.then_some(FlowEvent::WaitingStopped)
             };
             for run in workspace.unasked_flows(now_ms).unwrap_or_default() {
+                // Perintahnya sudah menjadi persetujuannya. Hanya penghentian oleh orangnya yang menahannya.
+                if !app.is_called_off() && workspace.is_ordered(&run).unwrap_or(false) {
+                    continue;
+                }
                 has_news |= match held {
                     Some(event) => workspace.tell_waiting(&run, event, now_ms).unwrap_or(false),
                     None => self.ask(workspace, &run).is_ok(),
@@ -294,9 +229,9 @@ impl Served<'_> {
                 {
                     return Ok(Why::WrongStage.into());
                 }
-                match readable(workspace, &task.id)? {
-                    Some(lack) => self.read_into(workspace, task.id, lack, update_id),
-                    None => self.work(workspace, &task, is_cloud, update_id),
+                match workspace.lack_of(&task.id)? {
+                    Some(lack) => self.read_into(workspace, task.id, &lack),
+                    None => self.work(workspace, &task, is_cloud, &self.key(update_id)),
                 }
             }
             _ => Ok(Why::UnknownCommand.into()),
@@ -315,16 +250,19 @@ impl Served<'_> {
             return Ok(Why::AgentInactive.into());
         }
         if wants_reading(order) {
-            let target_id = app_to_read(order, &workspace.targets()?).map(|grant| grant.id.clone());
-            if target_id.is_some()
-                && let Some(why) = self.cannot_read(workspace)?
-            {
-                return Ok(why.into());
-            }
-            let (agent_id, text) = (agent.id.clone(), order.to_owned());
-            return Ok(Reply::later(ChatErrand { agent_id, text, target_id, task: None, update_id }));
+            // Tugasnya langsung ada, dan perintahnya menunggu di sana sampai aplikasinya terbaca.
+            return match self.new_task(workspace, &agent.id, order, false, update_id)? {
+                Ok(task) => self.order(workspace, &task.id),
+                Err(why) => Ok(why.into()),
+            };
         }
         self.give(workspace, &agent.id, order, update_id)
+    }
+
+    fn order(&self, workspace: &Workspace, task_id: &str) -> Result<Reply, StoreError> {
+        workspace.order_reading(&self.by, task_id)?;
+        self.app.wake_flow.notify_one();
+        Ok(Reply::silent())
     }
 
     /// Mengapa aplikasi lain belum boleh dilihat sekarang.
@@ -340,53 +278,17 @@ impl Served<'_> {
         Ok(held)
     }
 
-    /// Menyiapkan pembacaan aplikasi untuk tugas yang bahannya belum ada. Yang sudah diajukan ditanyakan lagi.
-    fn read_into(
-        &self,
-        workspace: &Workspace,
-        task_id: String,
-        lack: Lack,
-        update_id: i64,
-    ) -> Result<Reply, StoreError> {
+    /// Mencatat perintah membaca untuk tugas yang bahannya belum ada. Yang sudah diajukan ditanyakan lagi.
+    fn read_into(&self, workspace: &Workspace, task_id: String, lack: &Lack) -> Result<Reply, StoreError> {
+        let Some(run_id) = &lack.run_id else { return self.order(workspace, &task_id) };
+        if workspace.is_ordered(run_id)? {
+            return Ok(Reply::silent());
+        }
         if let Some(why) = self.cannot_read(workspace)? {
             return Ok(Reply::done(Report::Team { about: unread(task_id, why) }));
         }
-        if let Some(run_id) = &lack.run_id {
-            self.ask(workspace, run_id)?;
-            return Ok(Reply::silent());
-        }
-        let Lack { project_id, agent_id, text, target_id, .. } = lack;
-        let task = Some((project_id, task_id));
-        Ok(Reply::later(ChatErrand { agent_id, text, target_id, task, update_id }))
-    }
-
-    /// Menjawab tugas yang aplikasinya sudah dilihat.
-    fn settle(
-        &self,
-        workspace: &Workspace,
-        errand: &ChatErrand,
-        prepared: Result<Prepared, AppError>,
-    ) -> Result<(), StoreError> {
-        let settled = match prepared {
-            Ok(Prepared::Workflow(id)) => {
-                let requested = self.request(workspace, |workflow| workflow.id == id, errand.update_id);
-                explained_error(requested)?.and_then(|requested| requested).map(|_| None)
-            }
-            Ok(Prepared::NoApp) => {
-                explained_error(self.give(workspace, &errand.agent_id, &errand.text, errand.update_id))?
-                    .map(Reply::refusal)
-            }
-            Err(error) => Err(why_unread(&error)),
-        };
-        if let Some(why) = settled.unwrap_or_else(Some) {
-            let key = format!("errand:{}", errand.update_id);
-            let about = match &errand.task {
-                Some((_, task_id)) => unread(task_id.clone(), why),
-                None => Team::Refused { why },
-            };
-            workspace.tell_chat(&key, about, self.by.now_ms)?;
-        }
-        Ok(())
+        self.ask(workspace, run_id)?;
+        Ok(Reply::silent())
     }
 
     /// Membuat tugasnya, dan langsung mengerjakannya bila modelnya ada di perangkat ini.
@@ -397,8 +299,26 @@ impl Served<'_> {
         order: &str,
         update_id: i64,
     ) -> Result<Reply, StoreError> {
+        match self.new_task(workspace, agent_id, order, true, update_id)? {
+            Ok(task) if task.status == TaskStatus::Ready => {
+                self.app.start_here(workspace, &self.by, &task, &self.key(update_id))?;
+            }
+            Ok(_) => {}
+            Err(why) => return Ok(why.into()),
+        }
+        Ok(Reply::silent())
+    }
+
+    fn new_task(
+        &self,
+        workspace: &Workspace,
+        agent_id: &str,
+        order: &str,
+        starts_itself: bool,
+        update_id: i64,
+    ) -> Result<Result<FoundTask, Why>, StoreError> {
         let Some(first) = order.lines().map(str::trim).find(|line| !line.is_empty()) else {
-            return Ok(Why::TaskUsage.into());
+            return Ok(Err(Why::TaskUsage));
         };
         let title: String = first.chars().take(TITLE_CHARS).collect();
         let key = self.key(update_id);
@@ -410,14 +330,10 @@ impl Served<'_> {
             template: Template::General,
             waits_for: &[],
             // Tanpa model lokal, tugasnya ditawarkan ke cloud oleh `brief`.
-            terms: Terms { starts_itself: true, due_on: None, priority: Priority::Normal },
+            terms: Terms { starts_itself, due_on: None, priority: Priority::Normal },
         };
         let id = workspace.create_task(&self.by, &project, &draft, &key)?;
-        let task = workspace.found_task(&id)?.ok_or(StoreError::Missing)?;
-        if task.status == TaskStatus::Ready {
-            self.app.start_here(workspace, &self.by, &task, &key)?;
-        }
-        Ok(Reply::silent())
+        Ok(Ok(workspace.found_task(&id)?.ok_or(StoreError::Missing)?))
     }
 
     /// Di perangkat ini bila bisa. Selain itu, atau bila diminta, pengirimannya ke cloud ditanyakan dulu.
@@ -426,11 +342,10 @@ impl Served<'_> {
         workspace: &Workspace,
         task: &FoundTask,
         is_cloud: bool,
-        update_id: i64,
+        key: &str,
     ) -> Result<Reply, StoreError> {
-        let key = self.key(update_id);
-        if is_cloud || !self.app.start_here(workspace, &self.by, task, &key)? {
-            self.ask_cloud(workspace, task, &key)?;
+        if is_cloud || !self.app.start_here(workspace, &self.by, task, key)? {
+            self.ask_cloud(workspace, task, key)?;
         }
         Ok(Reply::silent())
     }
@@ -447,9 +362,9 @@ impl Served<'_> {
             Ok(task) => task,
             Err(why) => return Ok(why.into()),
         };
-        match readable(workspace, &task.id)? {
-            Some(lack) => self.read_into(workspace, task.id, lack, update_id),
-            None => self.work(workspace, &task, task.was_cloud, update_id),
+        match workspace.lack_of(&task.id)? {
+            Some(lack) => self.read_into(workspace, task.id, &lack),
+            None => self.work(workspace, &task, task.was_cloud, &self.key(update_id)),
         }
     }
 
@@ -509,7 +424,6 @@ impl Served<'_> {
         data: &str,
         act: Act,
         asked: &Report,
-        update_id: i64,
     ) -> Result<Reply, StoreError> {
         let needed: &[Ability] = match act {
             Act::SendCloud | Act::DeclineCloud | Act::ShowResult => &[Ability::ChangeWork],
@@ -525,14 +439,6 @@ impl Served<'_> {
             Some(Team::Cloud(question)) => Some(question),
             _ => None,
         };
-        // Tombolnya tidak terpakai selama aplikasinya belum boleh dilihat, jadi bisa ditekan lagi.
-        if matches!(act, Act::AcceptAndGoOn | Act::ReadAndGoOn)
-            && let Some(Team::Result { run_id, .. }) = asked.team()
-            && workspace.lack_behind(run_id)?.is_some()
-            && let Some(why) = self.cannot_read(workspace)?
-        {
-            return Ok(why.into());
-        }
         match (act, question) {
             // Isi aplikasi lain tidak keluar selagi terkunci. Tombolnya tidak terpakai, jadi bisa ditekan lagi.
             (Act::ShowResult, _) if self.is_locked => Ok(Why::Locked.into()),
@@ -551,22 +457,12 @@ impl Served<'_> {
             }
             _ => {
                 // Tugas lanjutan yang bahannya sudah ada mulai sendiri, atau ditawarkan ke cloud oleh `brief`.
-                let mut reply = Reply::silent();
-                let mut is_reading = false;
                 for next in workspace.press(&self.by, data)? {
-                    let Some(lack) = workspace.lack_of(&next)? else { continue };
-                    if lack.target_id.is_some() && !is_reading {
-                        is_reading = true;
-                        reply = self.read_into(workspace, next, lack, update_id)?;
-                        continue;
+                    if let Some(lack) = workspace.lack_of(&next)? {
+                        self.read_into(workspace, next, &lack)?;
                     }
-                    // Satu jawaban hanya bisa membaca satu aplikasi. Sisanya diberitahukan, bukan didiamkan.
-                    let code = lack.target_id.is_none().then(|| Why::AppNotReady.as_str().into());
-                    let key = format!("unread:{next}");
-                    let about = Team::Task { task_id: next, event: TaskEvent::Unread, code };
-                    workspace.tell_chat(&key, about, self.by.now_ms)?;
                 }
-                Ok(reply)
+                Ok(Reply::silent())
             }
         }
     }
@@ -621,7 +517,7 @@ fn readable(workspace: &Workspace, task_id: &str) -> Result<Option<Lack>, StoreE
     Ok(workspace.lack_of(task_id)?.filter(|lack| lack.target_id.is_some()))
 }
 
-fn unread(task_id: String, why: Why) -> Team {
+pub(crate) fn unread(task_id: String, why: Why) -> Team {
     Team::Task { task_id, event: TaskEvent::Unread, code: Some(why.as_str().into()) }
 }
 
@@ -629,24 +525,6 @@ fn chat_project(workspace: &Workspace, by: &Actor<'_>, key: &str) -> Result<Stri
     match workspace.projects()?.into_iter().find(|project| project.name == PROJECT) {
         Some(project) => Ok(project.id),
         None => workspace.create_project(by, PROJECT, key),
-    }
-}
-
-/// Mengapa sebuah aplikasi tidak bisa dibaca, untuk orang yang jauh dari komputernya.
-fn why_unread(error: &AppError) -> Why {
-    match error {
-        AppError::NoTalks => Why::NoTalks,
-        AppError::Forbidden => Why::Role,
-        AppError::Session(SessionError::Refused(_)) => Why::Locked,
-        AppError::NothingToPoint => Why::AppNotOpen,
-        AppError::Store(StoreError::Denied(denied)) => match denied {
-            Denied::PermissionMissing => Why::NeedsControls,
-            Denied::ScreenPermissionMissing => Why::NeedsScreen,
-            Denied::TargetMissing | Denied::TargetAmbiguous => Why::AppNotOpen,
-            // Aplikasi yang diganti atau diperbarui harus diizinkan lagi.
-            _ => Why::AppNotReady,
-        },
-        _ => Why::Failed,
     }
 }
 

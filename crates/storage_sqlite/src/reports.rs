@@ -78,13 +78,6 @@ impl Workspace {
         lack_of(&self.conn, task_id)
     }
 
-    /// Seperti [`Self::lack_of`], untuk tugas yang menulis hasil run ini.
-    pub fn lack_behind(&self, run_id: &str) -> Result<Option<Lack>, StoreError> {
-        let task = "SELECT task_id FROM task_runs WHERE id = ?1";
-        let task: Option<String> = self.conn.query_row(task, [run_id], |row| row.get(0)).optional()?;
-        task.map_or(Ok(None), |task| self.lack_of(&task))
-    }
-
     /// Yang teksnya sudah melewati masa simpan tidak ikut, karena tidak ada lagi yang bisa dilaporkan.
     pub fn due_reports(&self, now_ms: i64) -> Result<Vec<DueReport>, StoreError> {
         let mut statement = self.conn.prepare_cached(&format!(

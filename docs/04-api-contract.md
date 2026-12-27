@@ -177,7 +177,7 @@ Selain membaca dan melepas dari memori, semua perintah model lokal hanya untuk O
 | `POST /v1/workspaces/{w}/automation/targets/{target_id}/inspect` | — | `200` `controls[]` berisi jenis dan nama kontrol, dan `marks[]` berisi tulisan yang terbaca dari layar. Tanpa isi kolom dan tanpa field rahasia. `controls` memerlukan izin `ui.read` dan `marks` memerlukan izin `screen.read`. Hanya untuk aplikasi yang diizinkan, dan hanya saat orang memintanya. Audit mencatat jumlahnya saja. |
 | `POST /v1/workspaces/{w}/automation/targets/{target_id}/plans` | `project_id, agent_id?, goal, request_key` | `201` tugas yang bahannya daftar dari aplikasi itu sekarang. Belum ada model yang dipanggil. Tanpa sesuatu yang bisa ditunjuk, jawabannya `INVALID_STATE`. |
 | `POST /v1/workspaces/{w}/runs/{run_id}/workflow` | — | `201` workflow baru dari jawaban model, dengan versi `model_suggestion` yang belum aktif dan belum ditinjau. Diperiksa terhadap izin aplikasinya sekarang. Run yang sama selalu mengembalikan workflow yang sama. |
-| `PUT /v1/workspaces/{w}/automation/targets/{target_id}` | `expected_grant_version, enabled, allowed_actions[], presence_proof_id?` | `200` grant lokal berversi. Mengaktifkan memerlukan bukti kehadiran. Aplikasi terlarang mengembalikan `TARGET_BLOCKED`. |
+| `PUT /v1/workspaces/{w}/automation/targets/{target_id}` | `expected_grant_version, enabled, allowed_actions[], reads_on_request, presence_proof_id?` | `200` grant lokal berversi. Mengaktifkan memerlukan bukti kehadiran. `reads_on_request` adalah **Langsung baca**, hanya berlaku bila ada aksi membaca, dan mati bersama izinnya. Aplikasi terlarang mengembalikan `TARGET_BLOCKED`. |
 | `GET /v1/workspaces/{w}/workflows` | `state, project_id`, cursor | `200` workflow dan versi aktif. |
 | `POST /v1/workspaces/{w}/workflows` | `project_id, title, request_key` | `201` workflow draf. |
 | `POST /v1/workspaces/{w}/workflows/{wf}/versions` | `expected_version, steps[]`. Langkah isi kolom boleh memakai pertanyaan sebagai ganti nilai. | `201` versi immutable dengan digest. |
@@ -316,14 +316,14 @@ Perintah berikut hanya dilayani untuk chat yang mengelola tim. Kode tugas adalah
 | Input Bot | Penerjemahan |
 | --- | --- |
 | `/agents` | Semua agen, perannya, tugas yang sedang dikerjakan, dan jumlah yang menunggu. |
-| `/task <agen> <tugas>` atau `@agen tugas` | Buat tugas di proyek **Dari Telegram** dan kerjakan di perangkat ini. Tanpa model lokal, pengirimannya ke cloud ditanyakan. Bila tugasnya menyebut aplikasi terdaftar sebagai sumbernya, ajukan dulu workflow yang membacanya. |
+| `/task <agen> <tugas>` atau `@agen tugas` | Buat tugas di proyek **Dari Telegram** dan kerjakan di perangkat ini. Tanpa model lokal, pengirimannya ke cloud ditanyakan. Bila tugasnya menyebut aplikasi sebagai sumbernya, tugasnya menunggu sampai aplikasinya dibaca. Dengan **Langsung baca** semuanya berjalan tanpa pertanyaan. Tanpa itu, pembacaannya ditanyakan. Izin yang belum ada disebut satu kali, dan tugasnya berlanjut sendiri sesudahnya, paling lama 24 jam. |
 | `/tasks` | Tugas yang belum selesai, dengan agen dan kodenya. |
 | `/result <kode>` | Kirim lagi hasil terakhirnya. |
 | `/revise <kode> <catatan>` | Minta revisi dan langsung kerjakan lagi. Bila bahannya belum ada, aplikasinya dibaca dulu. |
 | `/accept <kode>` | Setujui hasilnya. |
 | `/work <kode> [cloud]` | Kerjakan tugas yang siap. Bila bahannya belum ada, aplikasinya dibaca dulu. |
 | `/approvals` | Tanyakan lagi semua yang menunggu, dengan nilai lengkapnya. |
-| Tombol kerja | **Setujui**, **Setujui dan kerjakan**, **Setujui dan tugaskan**, **Baca aplikasinya dan lanjutkan**, **Kirim isi**, **Kirim ke cloud**, dan **Jangan kirim**. Terikat pada pesan yang memuatnya. Tombol cloud berlaku lima menit, yang lain 24 jam. **Kirim isi** dan **Kirim ke cloud** ditolak selama aplikasi terkunci, dan tombolnya belum terpakai. Begitu juga tombol yang perlu membaca aplikasi, selama terkunci atau otomasinya berhenti. Jawaban yang diawali **BELUM BISA:** hanya punya **Baca aplikasinya dan lanjutkan**, dan hanya bila aplikasinya bisa dibaca. |
+| Tombol kerja | **Setujui**, **Setujui dan kerjakan**, **Setujui dan tugaskan**, **Baca aplikasinya dan lanjutkan**, **Kirim isi**, **Kirim ke cloud**, dan **Jangan kirim**. Terikat pada pesan yang memuatnya. Tombol cloud berlaku lima menit, yang lain 24 jam. **Kirim isi** dan **Kirim ke cloud** ditolak selama aplikasi terkunci, dan tombolnya belum terpakai. **Baca aplikasinya dan lanjutkan** mencatat perintah membaca, yang menunggu bila belum bisa dikerjakan. Jawaban yang diawali **BELUM BISA:** hanya punya **Baca aplikasinya dan lanjutkan**, dan hanya bila aplikasinya bisa dibaca. |
 
 Kabar yang datang tanpa diminta: tugas diterima, dimulai, selesai, gagal, dihentikan, disetujui, direvisi, diubah, dan diarsipkan; langkah dan akhir tiap run; pertanyaan persetujuan; COSMUS terkunci, otomasi dihentikan atau diizinkan lagi; agen bergabung, dinonaktifkan, aktif lagi, atau keluar; dan jadwal yang tidak berjalan pada waktunya. Tiap perubahan dikabarkan satu kali.
 

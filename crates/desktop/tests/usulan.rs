@@ -223,13 +223,23 @@ fn only_reading_is_chosen_for_a_new_chat_app(cx: &mut TestAppContext) {
     window.click("ke-workflow");
     window.click("aplikasi-0");
     window.wait_for("bisa ditandai sudah dibaca");
+    // Akibatnya terbaca sebelum diizinkan. T121.
+    window.wait_for("siapa pun yang memegang Telegram Anda bisa meminta isi aplikasi ini");
     assert!(board(&window).targets[0].allowed.is_empty(), "belum ada yang berlaku sebelum diizinkan");
+    assert!(!board(&window).targets[0].reads_on_request);
     window.click("izinkan-aplikasi");
     window.wait_for("WhatsApp diizinkan");
     assert_eq!(
         board(&window).targets[0].allowed,
         [ActionKey::Read, ActionKey::ScreenRead, ActionKey::ScreenScroll, ActionKey::ScreenTour]
     );
+    assert!(board(&window).targets[0].reads_on_request);
+    window.click("langsung-baca");
+    window.wait_for("Setiap pembacaan ditanyakan dulu");
+    assert!(board(&window).targets[0].reads_on_request, "baru berubah sesudah disimpan");
+    window.click("izinkan-aplikasi");
+    window.settle();
+    assert!(board(&window).targets[0].is_enabled && !board(&window).targets[0].reads_on_request);
 }
 
 /// Browser bisa dibaca dari layarnya, tetapi tidak bisa diketik atau diklik.

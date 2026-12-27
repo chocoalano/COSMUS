@@ -9,13 +9,14 @@ use cosmus_domain::{
     work::Ability,
 };
 use cosmus_platform_bridge::Permission;
+use cosmus_sso_client::Need;
 use cosmus_storage_sqlite::{AppGrant, Lack, StoreError};
 use cosmus_telegram_bridge::reference;
 use cosmus_workflow_engine::{Definition, Report, StepDraft};
 
 use crate::{
     AppError, AppService,
-    flows::{active, unseen},
+    flows::{active, grant_of, unseen},
 };
 
 pub(crate) const TITLE_CHARS: usize = 80;
@@ -63,7 +64,7 @@ impl AppService {
         }
         let target_id = target_id.ok_or(Denied::TargetDisabled)?;
         let errand = Errand { project_id, target_id, agent_id, text, task_id: Some(task_id.into()) };
-        let workflow = self.reading_workflow(&errand, request_key).await?;
+        let workflow = self.reading_workflow(&errand, request_key, Need::Local).await?;
         self.change(Ability::Review, "task.review", |workspace, by| {
             workspace.reopen_for_reading(by, task_id, note)
         })?;
@@ -72,8 +73,19 @@ impl AppService {
 
     /// Mengajukan pembacaannya. Hasilnya run yang menunggu persetujuan. Belum ada yang diklik atau dibaca isinya.
     pub async fn read_for_task(&self, errand: &Errand, request_key: &str) -> Result<String, AppError> {
-        let workflow = self.reading_workflow(errand, request_key).await?;
+        let workflow = self.reading_workflow(errand, request_key, Need::Local).await?;
         self.request_flow(&workflow, &[], request_key)
+    }
+
+    /// Mendaftarkan aplikasi bernama itu yang sedang berjalan, dalam keadaan mati. Hasilnya kosong bila tidak ada yang
+    /// cocok atau ada lebih dari satu, karena nama bisa ditiru dan orangnya yang harus memilih.
+    pub async fn register_named(&self, name: &str) -> Result<Option<String>, AppError> {
+        let running = self.running_apps().await?;
+        let mut named = running.iter().filter(|found| mentions(&found.name, name));
+        match (named.next(), named.next()) {
+            (Some(found), None) => self.register_app(&found.app.id).await.map(Some),
+            _ => Ok(None),
+        }
     }
 
     /// Aplikasi yang harus dibaca untuk tugas ini belum pernah didaftarkan.
@@ -85,14 +97,18 @@ impl AppService {
         running.iter().any(|found| mentions(text, &found.name))
     }
 
-    /// Workflow aktif yang membaca aplikasinya dan meminta laporannya. Belum ada run yang diajukan.
+    /// Workflow aktif yang membaca aplikasinya dan meminta laporannya. Belum ada run yang diajukan. `need` hanya
+    /// [`Need::Away`] untuk aplikasi yang boleh langsung dibaca atas perintah dari chat.
     pub(crate) async fn reading_workflow(
         &self,
         errand: &Errand,
         request_key: &str,
+        need: Need,
     ) -> Result<String, AppError> {
-        let grant = self.grant(Ability::Automate, "target.inspect", &errand.target_id)?;
-        let steps = self.reading_steps(&grant, &errand.text).await?;
+        let grant = self.change_with(need, Ability::Automate, "target.inspect", |workspace, _| {
+            grant_of(workspace, &errand.target_id)
+        })?;
+        let steps = self.reading_steps(&grant, &errand.text, need).await?;
         let (title, instructions) = match &errand.task_id {
             None => {
                 let lines = errand.text.lines().map(str::trim);
@@ -111,17 +127,22 @@ impl AppService {
         let definition = Definition::new(steps).reporting(Some(report));
         definition.check()?;
         let title: String = title;
-        let id = self.create_workflow(&errand.project_id, &title, request_key)?;
-        self.change(Ability::Automate, "workflow.activate", |workspace, by| {
+        self.change_with(need, Ability::Automate, "workflow.activate", |workspace, by| {
+            let id = workspace.create_workflow(by, &errand.project_id, &title, request_key)?;
             let version =
                 |id: &str| active(workspace, |workflow| workflow.id == id).map(|found| found.version);
             let saved = workspace.save_workflow_version(by, &id, version(&id)?, &definition.to_json())?;
-            workspace.activate_workflow(by, &id, version(&id)?, &saved)
-        })?;
-        Ok(id)
+            workspace.activate_workflow(by, &id, version(&id)?, &saved)?;
+            Ok(id)
+        })
     }
 
-    async fn reading_steps(&self, grant: &AppGrant, text: &str) -> Result<Vec<StepDraft>, AppError> {
+    async fn reading_steps(
+        &self,
+        grant: &AppGrant,
+        text: &str,
+        need: Need,
+    ) -> Result<Vec<StepDraft>, AppError> {
         let may = |key| grant.is_enabled && grant.allowed.contains(&key);
         let (may_tour, may_scroll) = (may(ActionKey::ScreenTour), may(ActionKey::ScreenScroll));
         let is_enough = may_tour || !is_about_talks(text) && (may_scroll || may(ActionKey::ScreenRead));
@@ -148,7 +169,7 @@ impl AppService {
                 self.note_unreadable(error);
                 AppError::from(unseen(error))
             })?;
-        self.change(Ability::Automate, "target.inspect", |workspace, by| {
+        self.change_with(need, Ability::Automate, "target.inspect", |workspace, by| {
             workspace.record_inspection(by, &grant.id, talks.len() + marks.len())
         })?;
         let step = |action| StepDraft::new(&grant.id, action);

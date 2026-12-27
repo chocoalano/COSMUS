@@ -150,6 +150,8 @@ pub struct Case {
     pub plan_approval: Option<Approval>,
     pub step_approval: Option<Approval>,
     pub grant: Grant,
+    /// Orangnya sendiri yang memerintahkannya dari chat yang mengelola tim, untuk aplikasi yang boleh langsung dibaca.
+    pub is_ordered: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -277,6 +279,9 @@ impl Spot {
 pub trait Live {
     fn now_ms(&self) -> i64;
     fn stop(&self) -> Stop;
+    /// Penghentian oleh orangnya: apakah masih berlaku, dan epoch terakhirnya. Aplikasi yang terkunci atau baru dibuka
+    /// tidak termasuk.
+    fn call(&self) -> Stop;
     fn session(&self) -> Option<Session>;
     fn lock(&self) -> Lock;
     /// Role anggota aktif. Kosong bila ia bukan anggota lagi.
@@ -370,9 +375,9 @@ fn time_for(action: &Action) -> Duration {
 
 /// Satu-satunya jalan untuk memperoleh [`ApprovedStep`]. Berhenti pada penolakan pertama.
 pub fn authorize(case: Case, live: &dyn Live) -> Result<ApprovedStep, Denied> {
-    not_stopped(&case, live.stop())?;
+    not_stopped(&case, live)?;
     same_fresh_session(&case, live.session())?;
-    unlocked(live.lock())?;
+    unlocked(&case, live.lock())?;
     approver_may(&case, live)?;
     plan_unchanged(&case)?;
     let scope = step_unchanged(&case)?;
@@ -390,13 +395,26 @@ impl Case {
     fn approvals(&self) -> impl Iterator<Item = &Approval> {
         self.plan_approval.iter().chain(&self.step_approval)
     }
+
+    /// Perintah dari chat hanya berlaku bila seluruh rencananya membaca. Dihitung di sini lagi, bukan dari database.
+    pub fn only_reads_on_request(&self) -> bool {
+        let reads = |step: &Step| ActionKey::ON_REQUEST.contains(&step.action.key());
+        self.is_ordered && self.plan.steps.iter().all(reads)
+    }
 }
 
-/// Gerbang 1. Epoch naik setiap kali otomasi dihentikan atau dilepas, jadi izin lama tidak hidup lagi.
-fn not_stopped(case: &Case, stop: Stop) -> Result<(), Denied> {
-    let is_current =
-        case.epoch == stop.epoch && case.approvals().all(|approval| approval.epoch == stop.epoch);
-    ensure(!stop.is_engaged && is_current, Denied::Stopped)
+/// Gerbang 1. Epoch naik setiap kali otomasi dihentikan atau dilepas, jadi izin lama tidak hidup lagi. Pembacaan yang
+/// diperintahkan dari chat hanya mengikuti penghentian oleh orangnya, karena berjalan juga selagi COSMUS terkunci.
+fn not_stopped(case: &Case, live: &dyn Live) -> Result<(), Denied> {
+    let (stop, mut epochs) =
+        (live.stop(), case.approvals().map(|approval| approval.epoch).chain([case.epoch]));
+    let is_running = if case.only_reads_on_request() {
+        let call = live.call();
+        !call.is_engaged && epochs.all(|epoch| (call.epoch..=stop.epoch).contains(&epoch))
+    } else {
+        !stop.is_engaged && epochs.all(|epoch| epoch == stop.epoch)
+    };
+    ensure(is_running, Denied::Stopped)
 }
 
 /// Gerbang 2.
@@ -409,9 +427,10 @@ fn same_fresh_session(case: &Case, session: Option<Session>) -> Result<(), Denie
     ensure(is_same, Denied::SessionChanged)
 }
 
-/// Gerbang 3.
-fn unlocked(lock: Lock) -> Result<(), Denied> {
-    ensure(lock.is_os_interactive && lock.is_app_unlocked, Denied::DeviceLocked)
+/// Gerbang 3. Komputernya sendiri tidak pernah boleh terkunci.
+fn unlocked(case: &Case, lock: Lock) -> Result<(), Denied> {
+    let is_open = lock.is_app_unlocked || case.only_reads_on_request();
+    ensure(lock.is_os_interactive && is_open, Denied::DeviceLocked)
 }
 
 /// Gerbang 4.

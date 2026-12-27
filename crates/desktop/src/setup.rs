@@ -1,7 +1,7 @@
 //! Persiapan di halaman Kantor: semua yang harus ada sebelum agen bisa bekerja, dan satu tombol untuk masing-masing.
-//! Kartunya hilang sendiri sesudah lengkap.
+//! Kartunya hilang sendiri sesudah lengkap. Perintah dari Telegram yang tertahan oleh sebuah izin tampil lebih dulu.
 
-use cosmus_app_core::{Board, OpenedWorkspace, Part, rules::Ability};
+use cosmus_app_core::{Board, Needed, OpenedWorkspace, Part, Unmet, rules::Ability};
 use gpui::{Context, Div, Role, Stateful, Window, div, prelude::*, px};
 
 use crate::{
@@ -105,7 +105,90 @@ impl Step {
 }
 
 impl Shell {
+    /// Pekerjaan yang sudah diminta dari chat dan hanya kurang satu izin. Tidak bisa disembunyikan.
+    fn unmet_card(&self, opened: &OpenedWorkspace, cx: &mut Context<Self>) -> Option<Div> {
+        let unmet = &opened.board.telegram.unmet;
+        if unmet.is_empty() || !self.offers(Part::Apps) {
+            return None;
+        }
+        let rows = unmet.iter().enumerate();
+        let rows = rows.map(|(index, next)| self.unmet_row(index, next, opened, cx)).collect::<Vec<_>>();
+        let list = div().id("izin-ditunggu").role(Role::List).aria_label("Izin yang ditunggu");
+        Some(
+            panel()
+                .px_6()
+                .py_4()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(widgets::heading("izin-ditunggu-judul", "Menunggu izin Anda"))
+                .child(list.flex().flex_col().children(rows)),
+        )
+    }
+
+    fn unmet_row(
+        &self,
+        index: usize,
+        unmet: &Unmet,
+        opened: &OpenedWorkspace,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let app = unmet.app.as_deref().unwrap_or("aplikasi yang Anda sebut");
+        let agent = opened.office.agents.iter().find(|agent| Some(&agent.id) == unmet.agent_id.as_ref());
+        let agent = agent.map_or("Agen Anda", |agent| agent.name.as_str());
+        let (name, why, label) = match unmet.needed {
+            Needed::App => (
+                format!("{agent} perlu membaca {app}"),
+                "Perintah Anda dari Telegram sudah disimpan dan dilanjutkan sendiri begitu diizinkan. Cukup sekali.",
+                "Izinkan",
+            ),
+            Needed::Controls => (
+                format!("Izin Aksesibilitas, supaya {agent} bisa membaca {app}"),
+                "Nyalakan COSMUS di jendela pengaturan yang muncul. Pekerjaannya dilanjutkan sendiri sesudahnya.",
+                Step::Controls.action(),
+            ),
+            Needed::Screen => (
+                format!("Izin Perekaman Layar, supaya {agent} bisa membaca {app}"),
+                "Nyalakan COSMUS di jendela pengaturan yang muncul. Buka ulang COSMUS bila sistemnya memintanya.",
+                Step::Screen.action(),
+            ),
+        };
+        let wanted = unmet.clone();
+        let go = button(
+            format!("beri-izin-{index}"),
+            self.busy.unwrap_or(label),
+            Look::Primary,
+            self.busy.is_none() && self.may(Ability::Automate),
+            cx.listener(move |shell, _, window, cx| match wanted.needed {
+                Needed::App => shell.allow_waiting(wanted.clone(), window, cx),
+                Needed::Controls => shell.request_permission(window, cx),
+                Needed::Screen => shell.request_screen_permission(window, cx),
+            }),
+        )
+        .aria_label(format!("{label}: {name}"));
+        div()
+            .id(("izin", index))
+            .role(Role::ListItem)
+            .aria_label(name.clone())
+            .py_2()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(280.))
+                    .child(widgets::line("izin-nama", name))
+                    .child(muted("izin-sebab", why)),
+            )
+            .child(go)
+    }
+
     pub(crate) fn setup_card(&self, opened: &OpenedWorkspace, cx: &mut Context<Self>) -> Option<Div> {
+        if let Some(card) = self.unmet_card(opened, cx) {
+            return Some(card);
+        }
         if self.hides_setup {
             return None;
         }

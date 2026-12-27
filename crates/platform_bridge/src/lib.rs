@@ -30,6 +30,7 @@ mod pages;
 mod process;
 #[cfg(any(target_os = "macos", test))]
 mod sight;
+mod unread;
 #[cfg(windows)]
 mod windows;
 
@@ -48,6 +49,7 @@ pub use native::NativeDesktop;
 pub use native::{NativeAgenda, StopSwitch};
 pub use nothing::Nothing;
 pub use process::{forbid_core_dumps, is_elevated};
+pub use unread::unread_reason;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Permission {

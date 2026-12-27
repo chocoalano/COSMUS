@@ -153,6 +153,7 @@ Dikerjakan dan diuji di macOS pada 26 Desember 2026 terhadap Bot API tiruan. Buk
 - [x] Uji chat grup/asing, update ulang, jaringan putus, perangkat offline, queue berhenti, dan hasil send unknown.
 
 - [x] Izinkan satu chat mengelola tim: tugas, hasil, revisi, delegasi, dan semua persetujuan. Keputusan pemilik pada 27 Desember 2026.
+- [x] **Langsung baca**: satu perintah dari chat dibaca dan dilaporkan tanpa pertanyaan, untuk aplikasi yang dipilih di desktop. Perintah yang menunggu izin berlanjut sendiri. Keputusan pemilik pada 27 Desember 2026.
 - [x] Bacakan aplikasi yang disebut sebuah tugas sebelum agennya menulis laporan.
 
 **Lulus bila** Pengguna dapat memantau dan meminta pekerjaan dari Telegram, sementara keputusan sensitif tetap melalui alur persetujuan yang ditetapkan.

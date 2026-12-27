@@ -57,7 +57,9 @@ mod macos {
 
     impl Talks {
         fn show(&self, name: &str) {
-            self.heading.setStringValue(&NSString::from_str(name));
+            // Emoji di sebuah nama terbaca lain di daftar dan di judulnya.
+            let title = if name == "Arisan RW 8" { "Arisan RW 36" } else { name };
+            self.heading.setStringValue(&NSString::from_str(title));
             let texts = messages(name);
             // Pesan terakhirnya selalu di baris paling bawah.
             let blank = self.lines.len() - texts.len();
@@ -148,6 +150,7 @@ mod macos {
             ("Hapus akun", 160.),
             ("Kembar", 120.),
             ("Kembar", 80.),
+            ("Arisan RW 8", 40.),
         ] {
             // SAFETY: selector-nya ada pada `buttons`, yang hidup selama proses ini berjalan.
             #[expect(unsafe_code)]
@@ -293,6 +296,14 @@ mod macos {
             ("opens_only_the_named_conversations", opens_only_the_named_conversations),
             ("a_name_listed_twice_is_not_opened", a_name_listed_twice_is_not_opened),
             ("a_click_that_opens_nothing_is_uncertain", a_click_that_opens_nothing_is_uncertain),
+            (
+                "what_was_read_is_kept_when_a_later_click_fails",
+                what_was_read_is_kept_when_a_later_click_fails,
+            ),
+            (
+                "a_heading_that_reads_differently_is_still_read",
+                a_heading_that_reads_differently_is_still_read,
+            ),
             ("does_not_turn_a_slider", does_not_turn_a_slider),
         ] {
             check();
@@ -401,6 +412,27 @@ mod macos {
     fn a_click_that_opens_nothing_is_uncertain() {
         assert_eq!(visit(&["Macet", "Budi"]), (Outcome::Uncertain, vec!["Macet".into()]));
         assert_eq!(visit(&["Zaki"]), (Outcome::NotDone(BridgeError::NotFound), Vec::new()));
+    }
+
+    /// Sesudah klik yang tidak terbukti, tidak ada lagi yang diklik.
+    fn what_was_read_is_kept_when_a_later_click_fails() {
+        let (outcome, clicked) = visit(&["Budi", "Macet", "Citra"]);
+        let Outcome::Read(text) = outcome else { panic!("{outcome:?}, klik {clicked:?}") };
+        assert_eq!(clicked, ["Budi", "Macet"]);
+        assert!(text.contains("Budi bagian 6"), "{text}");
+        assert!(
+            text.contains("## Macet\n[Tidak terbaca: ") && text.contains("## Citra\n[Tidak dibuka: "),
+            "{text}"
+        );
+        assert!(!text.contains("Citra bagian"), "{text}");
+    }
+
+    fn a_heading_that_reads_differently_is_still_read() {
+        let (outcome, clicked) = visit(&["Arisan RW 8", "Budi"]);
+        let Outcome::Read(text) = outcome else { panic!("{outcome:?}, klik {clicked:?}") };
+        assert_eq!(clicked, ["Arisan RW 8", "Budi"]);
+        assert!(text.contains("## Arisan RW 8\n"), "{text}");
+        assert!(text.contains("Arisan RW 8 bagian 6") && text.contains("Budi bagian 6"), "{text}");
     }
 
     fn does_not_turn_a_slider() {

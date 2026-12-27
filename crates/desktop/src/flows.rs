@@ -4,8 +4,8 @@
 use std::{borrow::Cow, sync::Arc};
 
 use cosmus_app_core::{
-    AppError, AppGrant, AppService, Board, Change, Confirmation, Definition, Flow, FoundApp, OpenedWorkspace,
-    Part, PlanRequest, Reader, Standing, StepDraft, Workflow, WorkflowVersion,
+    Allowance, AppError, AppGrant, AppService, Board, Change, Confirmation, Definition, Flow, FoundApp,
+    OpenedWorkspace, Part, PlanRequest, Reader, Standing, StepDraft, Unmet, Workflow, WorkflowVersion,
     automation::{ActionKey, Author, FlowStatus, LABEL_CHARS, StepStatus, VALUE_CHARS, WorkflowState},
     new_id,
     rules::Ability,
@@ -30,6 +30,10 @@ use crate::{
     },
 };
 
+const DIRECT: &str = "Permintaan Anda dari Telegram langsung dikerjakan, juga saat COSMUS terkunci, selama komputernya \
+                      sendiri terbuka. Laporannya dikirim ke chat itu, jadi siapa pun yang memegang Telegram Anda bisa \
+                      meminta isi aplikasi ini. Mengetik, menekan tombol, dan mengirim tetap ditanyakan.";
+const ASKED: &str = "Setiap pembacaan ditanyakan dulu, lewat aplikasi ini atau tombol di Telegram.";
 const RELEASE: &str = "mengizinkan otomasi berjalan lagi";
 const GOAL_CHARS: usize = 1_000;
 const NO_INPUT: &str = "macOS belum mengizinkan COSMUS mengirim klik dan ketikan, jadi langkah lewat layar belum bisa \
@@ -76,6 +80,8 @@ pub(crate) struct FlowDesk {
     shown: Shown,
     /// Aksi yang dipilih untuk aplikasi yang tampil.
     allowed: Vec<ActionKey>,
+    /// Langsung baca dipilih untuk aplikasi yang tampil.
+    reads_on_request: bool,
     name: Entity<TextField>,
     is_naming: bool,
     pub builder: Option<Builder>,
@@ -95,6 +101,7 @@ impl FlowDesk {
         Self {
             shown: Shown::Guide,
             allowed: Vec::new(),
+            reads_on_request: false,
             name: cx.new(|cx| TextField::new("nama-workflow", Kind::Text, name, name, LABEL_CHARS, cx)),
             is_naming: false,
             builder: None,
@@ -103,6 +110,11 @@ impl FlowDesk {
             consent: None,
             goal: cx.new(|cx| TextField::new("tujuan", Kind::Lines, goal, example, GOAL_CHARS, cx).rows(3)),
         }
+    }
+
+    /// Langsung baca hanya berarti bila ada yang boleh dibaca.
+    fn is_direct(&self) -> bool {
+        self.reads_on_request && self.allowed.iter().any(|key| ActionKey::ON_REQUEST.contains(key))
     }
 
     /// Yang sudah ditulis sebagai jawaban, menurut urutan pertanyaannya.
@@ -174,20 +186,44 @@ pub(crate) struct NewGrant {
     version: u32,
     name: String,
     allowed: Vec<ActionKey>,
+    reads_on_request: bool,
 }
 
 impl NewGrant {
     pub fn act(&self) -> Act {
         Act::on(Purpose::GrantTarget, &self.id)
     }
+
+    /// Kalimat di jendela Touch ID.
+    const fn why(&self) -> &'static str {
+        if self.reads_on_request {
+            "mengizinkan COSMUS membaca satu aplikasi setiap kali Anda memintanya dari Telegram"
+        } else {
+            "mengizinkan COSMUS mengendalikan satu aplikasi"
+        }
+    }
 }
 
 /// Hanya dipanggil dari thread yang boleh memblokir.
 pub(crate) fn grant(feed: &Feed, new: &NewGrant, proof: Confirmation) -> Said {
-    let enabling = feed.app.enable_target(&new.id, new.version, &new.allowed, proof);
+    let allowance = Allowance { actions: &new.allowed, reads_on_request: new.reads_on_request };
+    let enabling = feed.app.enable_target(&new.id, new.version, allowance, proof);
     tokio::runtime::Handle::current().block_on(enabling).map_err(|error| text::app_error(&error))?;
-    let text = format!("{} diizinkan. Setiap run tetap menunggu persetujuan Anda.", spelled(&new.name));
+    let name = spelled(&new.name);
+    let text = if new.reads_on_request {
+        format!(
+            "{name} diizinkan. Permintaan membaca dari Telegram Anda langsung dikerjakan, termasuk yang menunggu."
+        )
+    } else {
+        format!("{name} diizinkan. Setiap run tetap menunggu persetujuan Anda.")
+    };
     Ok(Notice::new(Tone::Good, text))
+}
+
+/// Dipilihkan untuk aplikasi percakapan yang belum pernah diizinkan, karena laporannya hampir selalu diminta dari chat.
+/// Yang sudah pernah diputuskan tidak diubah.
+fn suggests_direct(grant: &AppGrant) -> bool {
+    if grant.allowed.is_empty() { talk_app(&grant.name).is_some() } else { grant.reads_on_request }
 }
 
 /// Yang boleh dipilih untuk sebuah aplikasi.
@@ -216,8 +252,8 @@ pub(crate) fn is_short_of_reading(grant: &AppGrant) -> bool {
 }
 
 /// Tidak mengisi, menekan, atau membuka apa pun selain percakapan yang dibacanya.
-const fn only_reads(key: ActionKey) -> bool {
-    matches!(key, ActionKey::Read | ActionKey::ScreenRead | ActionKey::ScreenScroll | ActionKey::ScreenTour)
+fn only_reads(key: ActionKey) -> bool {
+    ActionKey::ON_REQUEST.contains(&key)
 }
 
 impl Shell {
@@ -228,14 +264,54 @@ impl Shell {
     }
 
     /// Izin satu aplikasi, dengan yang kurang untuk membacanya sudah dipilihkan. Belum ada yang diizinkan.
-    pub(crate) fn complete_app(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// `is_ordered` bila bacaannya diminta dari chat.
+    pub(crate) fn complete_app(
+        &mut self,
+        id: String,
+        is_ordered: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.turn_to(Page::Workflows, window, cx);
         let Some(target) = self.target(&id).cloned() else { return };
         self.show_in_workflows(Shown::App(id), cx);
         let suggested = suggested(&target);
         let is_wanted = |key: &ActionKey| target.allowed.contains(key) || suggested.contains(key);
         let allowed = ActionKey::PLANNABLE.iter().copied().filter(is_wanted).collect();
-        self.change_flows(|flows| flows.allowed = allowed, cx);
+        let reads_on_request = self.offers(Part::Telegram) && (is_ordered || suggests_direct(&target));
+        self.change_flows(
+            |flows| {
+                flows.allowed = allowed;
+                flows.reads_on_request = reads_on_request;
+            },
+            cx,
+        );
+    }
+
+    /// Aplikasi yang ditunggu perintah dari chat. Yang belum terdaftar didaftarkan dulu dalam keadaan mati, supaya
+    /// orangnya langsung melihat identitas dan izinnya.
+    pub(crate) fn allow_waiting(&mut self, unmet: Unmet, window: &mut Window, cx: &mut Context<Self>) {
+        let app = match unmet {
+            Unmet { target_id: Some(id), .. } => return self.complete_app(id, true, window, cx),
+            Unmet { app: Some(app), .. } => app,
+            Unmet { app: None, .. } => return self.choose_apps(window, cx),
+        };
+        let name = app.clone();
+        let work = async move |feed: Arc<Feed>| feed.app.register_named(&name).await;
+        let then =
+            move |shell: &mut Self, id: Result<_, AppError>, window: &mut Window, cx: &mut Context<Self>| {
+                match id {
+                    Ok(Some(id)) => shell.complete_app(id, true, window, cx),
+                    Ok(None) => {
+                        let text = format!(
+                            "{app} tidak ditemukan. Buka dulu aplikasinya di komputer ini, lalu tekan lagi."
+                        );
+                        shell.notice = Some(Notice::new(Tone::Attention, text));
+                    }
+                    Err(error) => shell.note(&error),
+                }
+            };
+        self.run_async("Mencari aplikasi…", work, then, window, cx);
     }
 
     pub(crate) fn change_flows(&mut self, change: impl FnOnce(&mut FlowDesk), cx: &mut Context<Self>) {
@@ -288,8 +364,15 @@ impl Shell {
         let known = self
             .target(&id)
             .map(|target| if target.allowed.is_empty() { suggested(target) } else { target.allowed.clone() });
+        let is_direct = self.offers(Part::Telegram) && self.target(&id).is_some_and(suggests_direct);
         self.show_in_workflows(Shown::App(id), cx);
-        self.change_flows(|flows| flows.allowed = known.unwrap_or_default(), cx);
+        self.change_flows(
+            |flows| {
+                flows.allowed = known.unwrap_or_default();
+                flows.reads_on_request = is_direct;
+            },
+            cx,
+        );
     }
 
     fn toggle_action(&mut self, key: ActionKey, cx: &mut Context<Self>) {
@@ -303,20 +386,26 @@ impl Shell {
     }
 
     fn permit_app(&mut self, target: &AppGrant, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(allowed) = self.desk.as_ref().map(|desk| desk.flows.allowed.clone()) else { return };
+        let Some(flows) = self.desk.as_ref().map(|desk| &desk.flows) else { return };
+        let (allowed, reads_on_request) = (flows.allowed.clone(), flows.is_direct());
         if allowed.is_empty() {
             self.notice = Some(Notice::new(Tone::Attention, "Pilih paling sedikit satu aksi."));
             cx.notify();
             return;
         }
-        let new =
-            NewGrant { id: target.id.clone(), version: target.version, name: target.name.clone(), allowed };
+        let new = NewGrant {
+            id: target.id.clone(),
+            version: target.version,
+            name: target.name.clone(),
+            allowed,
+            reads_on_request,
+        };
         if self.needs_pin() {
             self.open_browser(Goal::Grant(new), window, cx);
             return;
         }
         let work = move |feed: &Feed| {
-            let proof = confirm(feed, new.act(), "mengizinkan COSMUS mengendalikan satu aplikasi")?;
+            let proof = confirm(feed, new.act(), new.why())?;
             grant(feed, &new, proof)
         };
         self.run("Menunggu verifikasi…", work, |shell, result, _, _| shell.notice = said(result), window, cx);
@@ -900,7 +989,24 @@ impl Shell {
                 cx.listener(|shell, _, window, cx| shell.turn_to(Page::Tasks, window, cx)),
             )
         });
-        let is_changed = !target.is_enabled || flows.allowed != target.allowed;
+        let can_read = flows.allowed.iter().copied().any(only_reads);
+        let is_direct = if may_change { flows.is_direct() } else { target.reads_on_request };
+        let is_changed = !target.is_enabled
+            || flows.allowed != target.allowed
+            || flows.is_direct() != target.reads_on_request;
+        let direct = self.offers(Part::Telegram).then(|| {
+            button(
+                "langsung-baca",
+                "Langsung baca saat saya minta",
+                if is_direct { Look::Chosen } else { Look::Secondary },
+                is_ready && can_read,
+                cx.listener(|shell, _, _, cx| {
+                    shell.change_flows(|flows| flows.reads_on_request = !flows.reads_on_request, cx);
+                }),
+            )
+            .role(Role::CheckBox)
+            .aria_toggled(is_direct.into())
+        });
         let (permitted, forbidden) = (target.clone(), target.clone());
         let permit = button(
             "izinkan-aplikasi",
@@ -943,12 +1049,20 @@ impl Shell {
                 "aksi-layar-bantuan",
                 if is_talk {
                     "COSMUS menangkap jendelanya, membaca tulisannya di perangkat ini, dan gambarnya langsung dilepas. \
-                     Setiap pembacaan menunggu persetujuan Anda. Percakapan yang dibuka bisa ditandai sudah dibaca."
+                     Percakapan yang dibuka bisa ditandai sudah dibaca."
                 } else {
-                    "COSMUS menangkap jendelanya, membaca tulisannya di perangkat ini, dan gambarnya langsung dilepas. \
-                     Setiap pembacaan menunggu persetujuan Anda."
+                    "COSMUS menangkap jendelanya, membaca tulisannya di perangkat ini, dan gambarnya langsung dilepas."
                 },
             ))
+            .children(direct.map(|direct| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(line("langsung-label", "Bila diminta dari Telegram"))
+                    .child(div().flex().child(direct))
+                    .child(muted("langsung-bantuan", if is_direct { DIRECT } else { ASKED }))
+            }))
             .when(!changing.is_empty(), |panel| {
                 panel
                     .child(line("aksi-ubah-label", "Membuka, mengisi, dan menekan"))

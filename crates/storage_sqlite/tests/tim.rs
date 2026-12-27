@@ -1,5 +1,5 @@
 //! Chat yang mengelola tim: izinnya, kabarnya, hasil dari aplikasi lain, persetujuan, pengiriman ke cloud, dan tugas
-//! dari agen lain. AC-07, AC-18, AC-20, AC-23. T112 sampai T116, T118, dan T119.
+//! dari agen lain. AC-07, AC-18, AC-20, AC-23. T112 sampai T116, T118, T119, dan T121.
 
 mod common;
 
@@ -14,7 +14,7 @@ use cosmus_domain::{
     work::{Decision, Provider, Role, TaskStatus, Template},
 };
 use cosmus_storage_sqlite::{
-    Actor, AgentDraft, Button, Does, EgressRefusal, Finish, HandOver, How, Limits, NewConnection,
+    Actor, AgentDraft, Allowance, Button, Does, EgressRefusal, Finish, HandOver, How, Limits, NewConnection,
     NewDocument, NewProof, NewReview, NewRole, RunRequest, SendEnd, Source, StepEnd, StoreError, TaskDraft,
     Wanted, Workspace,
 };
@@ -191,6 +191,9 @@ impl Live for Gate<'_> {
         T0 + self.after
     }
     fn stop(&self) -> Stop {
+        Stop { is_engaged: false, epoch: EPOCH }
+    }
+    fn call(&self) -> Stop {
         Stop { is_engaged: false, epoch: EPOCH }
     }
     fn session(&self) -> Option<Session> {
@@ -837,15 +840,19 @@ impl Letter {
 impl Room {
     /// Pembacaan aplikasi yang diajukan untuk melanjutkan `task`.
     fn reading_for(&mut self, task: &str, after: i64) -> String {
+        let plan = self.plan_for(task, vec![read()]);
+        self.ws().request_flow(&self.at(after), &plan, EPOCH, &new_id()).unwrap()
+    }
+
+    /// Rencana yang laporannya melanjutkan tugas ini.
+    fn plan_for(&mut self, task: &str, actions: Vec<Action>) -> Plan {
         let workflow =
             self.ws().create_workflow(&self.at(0), &self.studio.project, "Baca", &new_id()).unwrap();
         let definition = format!(r#"{{"schema":1,"report":{{"task_id":"{task}"}}}}"#);
         let version = self.ws().save_workflow_version(&self.at(0), &workflow, 1, &definition).unwrap();
         self.ws().activate_workflow(&self.at(0), &workflow, 2, &version).unwrap();
         self.version = version;
-        let plan =
-            Plan { definition_digest: Digest::of_text(&definition).to_string(), ..self.plan(vec![read()]) };
-        self.ws().request_flow(&self.at(after), &plan, EPOCH, &new_id()).unwrap()
+        Plan { definition_digest: Digest::of_text(&definition).to_string(), ..self.plan(actions) }
     }
 
     /// Pembacaannya selesai, dan bacaannya diberikan. Hasilnya tugas yang menerimanya.
@@ -1176,4 +1183,184 @@ fn a_task_is_found_by_its_short_code_only_when_it_is_the_only_one() {
     room.sql("PRAGMA foreign_keys = OFF");
     room.sql(&format!("UPDATE tasks SET id = 'kembar-{}' WHERE id = '{twin}'", reference(&task)));
     assert_eq!(room.ws().task_by_reference(reference(&task)).unwrap(), None);
+}
+
+// Langsung baca
+
+const ASKED: &str = "Rangkum semua isi Obrolan";
+
+impl Room {
+    /// Chat-nya mengelola tim, dan aplikasinya boleh langsung dibaca.
+    fn direct() -> Self {
+        let mut room = Self::in_charge();
+        room.regrant(true, 1);
+        room
+    }
+
+    fn regrant(&mut self, reads_on_request: bool, after: i64) {
+        let allowance = Allowance { actions: ActionKey::PLANNABLE, reads_on_request };
+        let version = self.target.grant_version;
+        self.ws().enable_target(&self.at(after), &self.target.id, version, allowance, &HERE).unwrap();
+        self.target.grant_version += 1;
+    }
+
+    /// Tugas dari chat dengan perintah membacanya, dan run-nya.
+    fn ordered(&mut self, actions: Vec<Action>, after: i64) -> (String, String) {
+        let task = self.task(ASKED, &[]);
+        let run = self.carry_out(&task, actions, after);
+        (task, run)
+    }
+
+    fn carry_out(&mut self, task: &str, actions: Vec<Action>, after: i64) -> String {
+        self.ws().order_reading(&self.at(after), task).unwrap();
+        self.retry(task, actions, after)
+    }
+
+    fn retry(&mut self, task: &str, actions: Vec<Action>, after: i64) -> String {
+        let plan = self.plan_for(task, actions);
+        let orders = self.ws().waiting_orders(&self.at(after)).unwrap();
+        let order = orders.iter().find(|order| order.task_id == *task).expect("perintahnya menunggu");
+        self.ws().request_ordered(&self.at(after), order, &plan, EPOCH).unwrap()
+    }
+
+    fn waiting(&self, after: i64) -> Vec<String> {
+        let orders = self.ws().waiting_orders(&self.at(after)).unwrap();
+        orders.into_iter().map(|order| order.task_id).collect()
+    }
+
+    /// Run-nya berhenti dengan sebab ini.
+    fn ended(&self, run: &str, status: &str, code: &str) {
+        self.sql(&format!(
+            "UPDATE workflow_step_runs SET status = 'cancelled' WHERE workflow_run_id = '{run}';
+             UPDATE workflow_runs SET status = '{status}', error_code = '{code}', finished_at_ms = {T0} WHERE id = '{run}'"
+        ));
+    }
+
+    /// Perintahnya bukan persetujuan untuk run ini, dan tidak ada langkah yang lolos.
+    fn is_refused(&self, run: &str, after: i64) {
+        assert!(!self.ws().is_ordered(run).unwrap());
+        assert!(!self.ws().ordered_flows().unwrap().contains(&run.to_owned()));
+        assert_eq!(denied(self.ws().go_ahead(&self.at(after), run)), Denied::ApprovalRequired);
+        assert_eq!(self.studio.count("approval_decisions"), 0);
+        assert!(self.permit(after).is_none());
+    }
+}
+
+/// T121. Perintah orangnya menjadi persetujuannya, dengan jurnal yang sama seperti tombolnya.
+#[test]
+fn an_order_from_the_chat_is_the_approval_for_reading() {
+    let mut room = Room::direct();
+    let (_, run) = room.ordered(vec![read()], 2);
+    assert_eq!(room.ws().ordered_flows().unwrap(), std::slice::from_ref(&run));
+    assert!(room.permit(2).is_none(), "belum disetujui apa pun");
+    room.ws().go_ahead(&room.at(2), &run).unwrap();
+    assert!(room.permit(3).expect("langkahnya siap").is_ok(), "lolos semua gerbang");
+    assert_eq!(room.text("SELECT group_concat(DISTINCT channel) FROM approval_decisions"), "telegram");
+    assert_eq!(room.text("SELECT count(*) || '' FROM audit_events WHERE action = 'approval.by_order'"), "1");
+    assert_eq!(room.studio.count("telegram_callback_grants"), 0, "tidak ada tombol yang ikut dibuat");
+}
+
+/// T121. Selain membaca, tidak ada yang ikut. Juga bila hanya satu dari langkahnya yang menulis.
+#[test]
+fn an_order_never_approves_more_than_reading() {
+    let mut room = Room::direct();
+    let send = Action::Invoke { control: control(ControlKind::Button, "Kirim"), expect: None };
+    for actions in [vec![read(), write("a")], vec![Action::Launch, read()], vec![send]] {
+        let (_, run) = room.ordered(actions, 2);
+        room.is_refused(&run, 2);
+    }
+}
+
+/// T121. Aplikasi yang tidak dinyalakan, atau yang izinnya berubah sesudah perintahnya, tetap ditanyakan.
+#[test]
+fn an_order_counts_only_for_an_app_that_was_switched_on() {
+    let mut room = Room::in_charge();
+    let (_, asked) = room.ordered(vec![read()], 2);
+    room.is_refused(&asked, 2);
+
+    let mut room = Room::direct();
+    let (_, run) = room.ordered(vec![read()], 2);
+    assert!(room.ws().is_ordered(&run).unwrap());
+    room.regrant(true, 3);
+    assert!(!room.ws().is_ordered(&run).unwrap(), "izin yang lain dari saat diajukan");
+
+    // Mencabut izinnya mematikannya, dan memberi izin lagi tidak menyalakannya kembali.
+    room.ws().disable_target(&room.at(4), &room.target.id, room.target.grant_version).unwrap();
+    assert!(!room.ws().targets().unwrap()[0].reads_on_request);
+    room.target.grant_version += 1;
+    room.regrant(false, 5);
+    assert!(!room.ws().targets().unwrap()[0].reads_on_request);
+    // Database menolak menyalakannya tanpa bukti kehadiran yang baru.
+    let silently = "UPDATE automation_targets SET reads_on_request = 1";
+    assert!(room.ws().connection().execute_batch(silently).is_err());
+}
+
+/// T121. Hanya kata-kata orangnya sendiri. Tugas yang lahir dari hasil agen bisa berasal dari isi yang dibacanya.
+#[test]
+fn work_that_an_agent_handed_out_is_still_asked() {
+    let mut room = Room::direct();
+    let task = room.task("Rencana promosi", &[]);
+    room.finished(&task, "Bagiannya.\nTUGASKAN @Nara: rangkum isi Obrolan", 2);
+    let news = room.news(2);
+    let made =
+        room.ws().press(&room.at(3), news.last().unwrap().act(Act::AcceptAndDelegate)).unwrap().remove(0);
+    let run = room.carry_out(&made, vec![read()], 4);
+    room.is_refused(&run, 4);
+    // Yang ditanyakan di chat tetap bisa disetujui dengan tombolnya.
+    assert!(room.ws().ask_in_chat(&room.at(4), &run).unwrap().is_some());
+}
+
+/// T121. Run yang tidak diminta lewat perintah tidak ikut, walaupun membaca aplikasi yang sama.
+#[test]
+fn a_run_without_an_order_is_still_asked() {
+    let mut room = Room::direct();
+    let task = room.task(ASKED, &[]);
+    let run = room.reading_for(&task, 2);
+    room.is_refused(&run, 2);
+    // Menempelkan perintah pada run dari desktop ditolak databasenya.
+    room.ws().order_reading(&room.at(2), &task).unwrap();
+    let glue = format!("UPDATE chat_orders SET run_id = '{run}' WHERE task_id = '{task}'");
+    assert!(room.ws().connection().execute_batch(&glue).is_err());
+}
+
+/// T121. Izin chat-nya dicabut: perintah yang menunggu hilang, dan yang sudah diajukan tidak berjalan.
+#[test]
+fn an_order_lives_only_as_long_as_the_chat_that_gave_it() {
+    let mut room = Room::direct();
+    let (_, run) = room.ordered(vec![read()], 2);
+    let waiting = room.task(ASKED, &[]);
+    room.ws().order_reading(&room.at(2), &waiting).unwrap();
+    room.ws().forbid_team(&room.at(3), &room.chat()).unwrap();
+    assert_eq!(room.studio.count("chat_orders"), 0);
+    room.is_refused(&run, 3);
+    let gone = room.ws().order_reading(&room.at(4), &waiting);
+    assert!(gone.is_err(), "chat yang tidak mengelola tim tidak memberi perintah");
+    room.ws().allow_team(&room.at(5), &room.chat(), &HERE).unwrap();
+    assert!(room.waiting(5).is_empty());
+    assert!(!room.ws().is_ordered(&run).unwrap());
+}
+
+/// Sebab yang bisa hilang sendiri dicoba lagi, paling banyak tiga kali. Keputusan orangnya tidak dilawan.
+#[test]
+fn an_order_is_tried_again_only_for_what_passes() {
+    let mut room = Room::direct();
+    let (task, mut run) = room.ordered(vec![read()], 2);
+    assert!(room.waiting(2).is_empty(), "sedang dikerjakan");
+    for (after, code) in [(3, "target_moved"), (4, "device_locked")] {
+        room.ended(&run, "failed", code);
+        assert_eq!(room.waiting(after), std::slice::from_ref(&task));
+        run = room.retry(&task, vec![read()], after);
+    }
+    room.ended(&run, "failed", "target_moved");
+    assert!(room.waiting(5).is_empty(), "sudah tiga kali");
+
+    for (status, code) in [("cancelled", "rejected"), ("blocked", "stopped"), ("failed", "prohibited")] {
+        let (_, run) = room.ordered(vec![read()], 6);
+        room.ended(&run, status, code);
+        assert!(room.waiting(7).is_empty(), "{status} {code}");
+    }
+    // Perintah yang diberikan lagi mulai dari awal, dan yang lama sekali tidak dikerjakan tiba-tiba.
+    room.ws().order_reading(&room.at(8), &task).unwrap();
+    assert_eq!(room.waiting(8), [task]);
+    assert!(room.waiting(8 + DAY).is_empty());
 }

@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 
+use cosmus_platform_bridge::unread_reason;
 use cosmus_storage_sqlite::{Input, InputKind, Job};
 
 /// Tempat untuk teks yang dibaca di satu run cloud, dalam byte. Sisanya untuk permintaan, peran, dan bahan lain.
@@ -35,22 +36,34 @@ pub(crate) fn less_room(job: &Job, room: usize, tokens: i64, limit: i64) -> Opti
     usize::try_from(less).ok().filter(|less| *less >= LEAST_ROOM && *less < used)
 }
 
-/// Menambahkan catatan COSMUS bila ada yang dipotong, supaya pembacanya tahu tanpa bergantung pada modelnya.
+/// Menambahkan catatan COSMUS bila ada yang dipotong atau tidak terbaca, supaya pembacanya tahu tanpa bergantung pada
+/// modelnya.
 pub(crate) fn with_note(text: String, job: &Job, room: usize) -> String {
     let lengths: Vec<_> = readings(job).map(|input| input.text.len()).collect();
     let cut = readings(job).zip(shares(&lengths, room)).filter(|(input, share)| {
         matches!(input.kind, InputKind::Reading { is_cut: true, .. }) || *share < input.text.len()
     });
     let names: Vec<_> = cut.map(|(input, _)| input.label.as_str()).collect();
-    if names.is_empty() {
-        return text;
+    let unread: Vec<_> = readings(job)
+        .filter_map(|input| Some(format!("\n- {}: {}", input.label, unread_reason(&input.text)?)))
+        .collect();
+    let all = lengths.len();
+    let mut noted = text;
+    if !names.is_empty() {
+        noted += &format!(
+            "\n\nCatatan COSMUS: {} dari {all} bacaan terlalu panjang dan hanya sebagian yang dilaporkan: {}.",
+            names.len(),
+            names.join(", ")
+        );
     }
-    format!(
-        "{text}\n\nCatatan COSMUS: {} dari {} bacaan terlalu panjang dan hanya sebagian yang dilaporkan: {}.",
-        names.len(),
-        lengths.len(),
-        names.join(", ")
-    )
+    if !unread.is_empty() {
+        noted += &format!(
+            "\n\nCatatan COSMUS: {} dari {all} bacaan tidak terbaca, jadi tidak ada di laporan ini:{}",
+            unread.len(),
+            unread.concat()
+        );
+    }
+    noted
 }
 
 fn readings(job: &Job) -> impl Iterator<Item = &Input> {

@@ -12,9 +12,15 @@ use cosmus_domain::work::Provider;
 use cosmus_storage_sqlite::{Binding, Registry, Workspace};
 use rusqlite::Connection;
 
-/// `@x` menjadi digest 64 karakter `x`.
+/// Kolom `automation_targets` yang sudah ada sejak migrasi kedua, supaya bahan yang sama berlaku untuk versi lama.
+const COLUMNS: &str = "id, platform, app_identity, signer_identity, binary_digest, sensitivity, display_name, \
+                       capabilities_json, allowed_actions_json, grant_version, reviewed_by, grant_proof_id, enabled, \
+                       updated_at_ms";
+
+/// `@kolom` menjadi [`COLUMNS`], dan `@x` menjadi digest 64 karakter `x`.
 fn sql(text: &str) -> String {
     let mut out = String::new();
+    let text = text.replace("@kolom", COLUMNS);
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
         if c == '@' {
@@ -48,6 +54,7 @@ INSERT INTO presence_proofs VALUES
   ('pp-cloud','own','s1','sso_reauth','enable_cloud','workspace',1000000,1300000),
   ('pp-grant','own','s1','os_local_auth','grant_target','tg',1000000,1300000),
   ('pp-x','own','s1','os_local_auth','grant_target','x',1000000,1300000),
+  ('pp-baca','own','s1','os_local_auth','grant_target','tg',1000000,1300000),
   ('pp-run','own','s1','os_local_auth','automation_run','wr',1000000,1300000),
   ('pp-old','own','s1','os_local_auth','automation_run','wr',500000,800000),
   ('pp-lain','own','s1','os_local_auth','automation_run','wr-lain',1000000,1300000),
@@ -105,7 +112,7 @@ INSERT INTO task_reviews VALUES
   ('rv-no','r-done','tk-done','rev','revision_requested','',1),('rv-yes','r-good','tk-good','rev','approved','',1);
 INSERT INTO audit_events VALUES
   (1,'a1','system',NULL,NULL,'x','y',NULL,'allowed','{}',1,@0,@a),(2,'a2','system',NULL,NULL,'x','y',NULL,'allowed','{}',1,@a,@b);
-INSERT INTO automation_targets VALUES
+INSERT INTO automation_targets (@kolom) VALUES
   ('tg','macos','com.contoh.app','TEAM',NULL,'standard','App','{}','[]',1,'own','pp-grant',1,1);
 INSERT INTO automation_workflows VALUES ('wf','p','alur','Alur','draft',NULL,1,1);
 INSERT INTO workflow_versions VALUES
@@ -163,6 +170,22 @@ const WRITE_BUTTON: &str =
     "INSERT INTO telegram_callback_grants VALUES (@7,'tp','ap-write','approve',1300000,NULL);";
 const SAY_WRITE_CHAT: &str = "INSERT INTO approval_decisions VALUES
   ('ap-write','own','s1','telegram','approve',NULL,@5,@8,1000100,'');";
+/// Aplikasinya boleh langsung dibaca, dan orangnya memerintahkan satu tugas membacanya.
+const DIRECT: &str = "UPDATE automation_targets SET reads_on_request=1, grant_proof_id='pp-baca', grant_version=2 WHERE id='tg';";
+const ORDERED: &str = "INSERT INTO chat_orders VALUES ('tk-done','tp','pp-tim',1000060,NULL);";
+const READING: &str =
+    "INSERT INTO workflow_versions VALUES ('v-lap','wf',3,'own','user','own',1,'{\"report\":{\"task_id\":\"tk-done\"}}',@4,1);
+  INSERT INTO workflow_runs VALUES
+    ('wr-lap','v-lap','own','telegram',NULL,'pending_approval','{}',@e,1,3,1000070,1000070,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL),
+    ('wr-meja','v-lap','own','desktop',NULL,'pending_approval','{}',@e,1,3,1000070,1000070,NULL,NULL,NULL,NULL,0,NULL,NULL,NULL);
+  INSERT INTO workflow_step_runs VALUES
+    ('st-lap','wr-lap',1,'ui.read','read_only','tg',2,@6,@d,NULL,'pending','{}',NULL,NULL,'screen',1);";
+const CARRIED: &str = "UPDATE chat_orders SET run_id='wr-lap';";
+const ASK_ORDER: &str = "INSERT INTO approval_requests VALUES
+    ('ap-lap','wr-lap',NULL,'plan','read_only',@e,@e,'pending',0,'s1',3,1000080,1300000,NULL);
+  INSERT INTO chat_approvals VALUES ('ap-lap','pp-tim');";
+const SAY_ORDER: &str = "INSERT INTO approval_decisions VALUES
+  ('ap-lap','own','s1','telegram','approve',NULL,@e,@e,1000100,'');";
 const CLOUD_BUTTON: &str =
     "INSERT INTO chat_buttons VALUES (@e,'tp','tx','send_cloud','r-cloud',@1,1000000,1300000,NULL);";
 const CLOUD_PRESSED: &str = "UPDATE chat_buttons SET used_at_ms=1000100;";
@@ -184,7 +207,7 @@ const FIRST_DONE: &str = "UPDATE workflow_step_runs SET status='dispatching' WHE
   UPDATE workflow_step_runs SET status='verified' WHERE id='st-read';";
 const WRITE_DONE: &str = "UPDATE workflow_step_runs SET status='dispatching' WHERE id='st-write';
   UPDATE workflow_step_runs SET status='verified' WHERE id='st-write';";
-const ENABLE: &str = "INSERT INTO automation_targets VALUES
+const ENABLE: &str = "INSERT INTO automation_targets (@kolom) VALUES
   ('x','macos','com.lain','A',NULL,'standard','T','{}','[]',1,'own',NULL,0,1);";
 const RUNNING: &str = "UPDATE workflow_runs SET status='running';
   UPDATE workflow_step_runs SET status='ready';";
@@ -451,6 +474,44 @@ const WORKSPACE_ATTACKS: &[Attack] = &[
         &[IN_CHARGE, ASK_WRITE, ASKED_THERE, WRITE_BUTTON, PRESSED, RELEASED], SAY_WRITE_CHAT),
     attack("approval_telegram_needs_its_button", "jawaban untuk pertanyaan dari izin yang sudah diganti",
         &[IN_CHARGE, ASK_WRITE, ASKED_THERE, WRITE_BUTTON, PRESSED, RENEWED], SAY_WRITE_CHAT),
+    attack("approval_telegram_needs_its_button", "membaca tanpa tombol dan tanpa perintah",
+        &[IN_CHARGE, DIRECT, READING, ASK_ORDER], SAY_ORDER),
+    attack("approval_telegram_needs_its_button", "perintah untuk aplikasi yang selalu bertanya",
+        &[IN_CHARGE, "UPDATE automation_targets SET grant_version=2", ORDERED, READING, CARRIED, ASK_ORDER], SAY_ORDER),
+    attack("approval_telegram_needs_its_button", "perintah dari chat yang izinnya sudah dicabut",
+        &[IN_CHARGE, DIRECT, ORDERED, READING, CARRIED, ASK_ORDER, RELEASED], SAY_ORDER),
+    attack("approval_telegram_needs_its_button", "perintah dipakai untuk menulis",
+        &[IN_CHARGE, DIRECT, ORDERED, READING, CARRIED, ASK_ORDER,
+            "INSERT INTO workflow_step_runs VALUES
+              ('st-tulis','wr-lap',2,'ui.set_text','external_send','tg',2,@6,@8,NULL,'pending','{}',NULL,NULL,'screen',2)"],
+        SAY_ORDER),
+    attack("approval_telegram_needs_its_button", "tugas dari hasil agen dianggap perintah orangnya",
+        &[IN_CHARGE, DIRECT, ORDERED, READING, CARRIED, ASK_ORDER,
+            "INSERT INTO delegations VALUES ('tk-done','r-good',1)"],
+        SAY_ORDER),
+    attack("automation_targets_start_asking", "aplikasi baru langsung boleh dibaca", &[],
+        "INSERT INTO automation_targets (@kolom, reads_on_request) VALUES
+           ('x','macos','app','A',NULL,'standard','T','{}','[]',1,'own','pp-x',1,1,1)"),
+    attack("automation_targets_read_with_a_fresh_grant", "langsung baca menyala dengan bukti lama", &[],
+        "UPDATE automation_targets SET reads_on_request=1, grant_version=2 WHERE id='tg'"),
+    attack("automation_targets_read_with_a_fresh_grant", "langsung baca menyala tanpa versi izin baru", &[],
+        "UPDATE automation_targets SET reads_on_request=1, grant_proof_id='pp-baca' WHERE id='tg'"),
+    attack("automation_targets_read_with_a_fresh_grant", "langsung baca bertahan sesudah izinnya dicabut", &[DIRECT],
+        "UPDATE automation_targets SET enabled=0 WHERE id='tg'"),
+    attack("automation_targets_read_with_a_fresh_grant", "langsung baca ikut ke aplikasi dengan penanda tangan lain",
+        &[DIRECT], "UPDATE automation_targets SET signer_identity='LAIN', grant_version=3 WHERE id='tg'"),
+    attack("chat_orders_need_a_manager", "perintah dari chat biasa", &[], ORDERED),
+    attack("chat_orders_need_a_manager", "perintah dari sebelum chat itu mengelola tim", &[IN_CHARGE],
+        "INSERT INTO chat_orders VALUES ('tk-done','tp','pp-tim',1000049,NULL)"),
+    attack("chat_orders_get_one_run", "perintah ditempelkan pada run dari desktop", &[IN_CHARGE, ORDERED, READING],
+        "UPDATE chat_orders SET run_id='wr-meja'"),
+    attack("chat_orders_get_one_run", "perintah ditempelkan pada run untuk pekerjaan lain", &[IN_CHARGE, ORDERED],
+        "UPDATE chat_orders SET run_id='wr-ro'"),
+    attack("chat_orders_get_one_run", "perintah dipindahkan ke tugas lain", &[IN_CHARGE, ORDERED, READING, CARRIED],
+        "UPDATE chat_orders SET task_id='tk-good'"),
+    attack("chat_orders_get_one_run", "perintah lama dikerjakan sehari kemudian",
+        &[IN_CHARGE, ORDERED, READING, "UPDATE workflow_runs SET created_at_ms=1000060+86400001 WHERE id='wr-lap'"],
+        CARRIED),
     attack("step_dispatch_needs_own_approval", "izin mengelola dicabut sebelum langkahnya berjalan",
         &[ASK_PLAN, SAY_PLAN, IN_CHARGE, ASK_WRITE, ASKED_THERE, WRITE_BUTTON, PRESSED, SAY_WRITE_CHAT, USE_ALL, RUNNING,
             FIRST_DONE, RELEASED],
@@ -838,7 +899,7 @@ const WORKSPACE_ATTACKS: &[Attack] = &[
         &["UPDATE workflow_runs SET status='needs_confirmation', finished_at_ms=9 WHERE id='wr'"],
         "UPDATE workflow_runs SET status='queued' WHERE id='wr'"),
     attack("automation_targets_new_grant_proof", "daftarkan aplikasi aktif dengan bukti aplikasi lain", &[],
-        "INSERT INTO automation_targets VALUES ('x','macos','app','A',NULL,'standard','T','{}','[]',1,'own','pp-grant',1,1)"),
+        "INSERT INTO automation_targets (@kolom) VALUES ('x','macos','app','A',NULL,'standard','T','{}','[]',1,'own','pp-grant',1,1)"),
     attack("automation_targets_grant_proof", "aktifkan aplikasi dengan bukti aplikasi lain", &[ENABLE],
         "UPDATE automation_targets SET enabled=1, grant_proof_id='pp-grant', grant_version=2 WHERE id='x'"),
     attack("automation_targets_grant_proof", "aktifkan aplikasi dengan bukti untuk tujuan lain", &[ENABLE],
@@ -1007,8 +1068,8 @@ const WORKSPACE_LIMITS: &[(&str, &str, &str)] = &[
     (
         "aplikasi aktif tanpa bukti kehadiran",
         "DROP TRIGGER automation_targets_new_grant_proof;
-         INSERT INTO automation_targets VALUES ('x','macos','app','A',NULL,'standard','T','{}','[]',1,'own',NULL,1,1)",
-        "INSERT INTO automation_targets VALUES ('x','macos','app','A',NULL,'standard','T','{}','[]',1,'own','pp-x',1,1)",
+         INSERT INTO automation_targets (@kolom) VALUES ('x','macos','app','A',NULL,'standard','T','{}','[]',1,'own',NULL,1,1)",
+        "INSERT INTO automation_targets (@kolom) VALUES ('x','macos','app','A',NULL,'standard','T','{}','[]',1,'own','pp-x',1,1)",
     ),
     (
         "cloud tanpa bukti kehadiran",
@@ -1022,13 +1083,13 @@ const WORKSPACE_LIMITS: &[(&str, &str, &str)] = &[
     ),
     (
         "aplikasi terlarang diaktifkan",
-        "INSERT INTO automation_targets VALUES ('x','macos','com.apple.Terminal','A',NULL,'blocked','T','{}','[]',1,'own','pp-x',1,1)",
-        "INSERT INTO automation_targets VALUES ('x','macos','com.apple.Terminal','A',NULL,'blocked','T','{}','[]',1,'own','pp-x',0,1)",
+        "INSERT INTO automation_targets (@kolom) VALUES ('x','macos','com.apple.Terminal','A',NULL,'blocked','T','{}','[]',1,'own','pp-x',1,1)",
+        "INSERT INTO automation_targets (@kolom) VALUES ('x','macos','com.apple.Terminal','A',NULL,'blocked','T','{}','[]',1,'own','pp-x',0,1)",
     ),
     (
         "aplikasi tanpa penanda tangan diaktifkan",
-        "INSERT INTO automation_targets VALUES ('x','linux','app',NULL,NULL,'standard','T','{}','[]',1,'own','pp-x',1,1)",
-        "INSERT INTO automation_targets VALUES ('x','linux','app',NULL,@1,'standard','T','{}','[]',1,'own','pp-x',1,1)",
+        "INSERT INTO automation_targets (@kolom) VALUES ('x','linux','app',NULL,NULL,'standard','T','{}','[]',1,'own','pp-x',1,1)",
+        "INSERT INTO automation_targets (@kolom) VALUES ('x','linux','app',NULL,@1,'standard','T','{}','[]',1,'own','pp-x',1,1)",
     ),
     (
         "aksi bebas di luar daftar",
@@ -1333,6 +1394,35 @@ fn a_chat_in_charge_works_from_question_to_effect() {
     }
 }
 
+/// Perintah dari chat yang mengelola tim menyetujui pembacaannya tanpa satu tombol pun.
+#[test]
+fn an_order_works_from_the_chat_to_the_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(&dir);
+    for step in [IN_CHARGE, DIRECT, ORDERED, READING, CARRIED, ASK_ORDER, SAY_ORDER, USE_ALL] {
+        ws.connection().execute_batch(&sql(step)).unwrap_or_else(|e| panic!("{e}\n{step}"));
+    }
+}
+
+/// Workspace dari sebelum Langsung baca. Tidak ada aplikasi lama yang tiba-tiba boleh dibaca tanpa ditanyakan.
+#[test]
+fn a_workspace_from_the_twentieth_version_still_asks_for_every_reading() {
+    let (dir, vault) = (tempfile::tempdir().unwrap(), MemoryVault::default());
+    let id = "0198f3a0-0000-7000-8000-000000000001".to_owned();
+    let binding = Binding { workspace_id: id, issuer: "iss".into(), tenant_id: "t1".into() };
+    let old = Workspace::create(dir.path(), &vault, &binding, 1).unwrap();
+    roll_back(old.connection(), 20);
+    old.connection().execute_batch(&sql(WORKSPACE)).unwrap();
+    old.connection().execute_batch(&sql(IN_CHARGE)).unwrap();
+    drop(old);
+    let new = Workspace::open(dir.path(), &vault, &binding).unwrap();
+    let targets = "SELECT count(*) || '/' || sum(reads_on_request) FROM automation_targets WHERE enabled = 1";
+    let read: String = new.connection().query_row(targets, [], |row| row.get(0)).unwrap();
+    assert_eq!(read, "1/0");
+    let fresh_dir = tempfile::tempdir().unwrap();
+    assert_eq!(schema(new.connection()), schema(workspace(&fresh_dir).connection()));
+}
+
 #[test]
 fn deleted_text_leaves_the_search_index() {
     let dir = tempfile::tempdir().unwrap();
@@ -1372,6 +1462,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/workspace/0018_laporan_run.sql"),
     include_str!("../migrations/workspace/0019_telegram_tim.sql"),
     include_str!("../migrations/workspace/0020_lanjutkan_tugas.sql"),
+    include_str!("../migrations/workspace/0021_langsung_baca.sql"),
 ];
 
 /// Membangun ulang database ini dengan migrasi sampai `version` saja. Isinya hanya identitas ruang kerjanya.
@@ -1385,6 +1476,9 @@ fn roll_back(conn: &Connection, version: usize) {
         .unwrap();
     for name in names("trigger") {
         conn.execute_batch(&format!("DROP TRIGGER {name}")).unwrap();
+    }
+    for name in names("view") {
+        conn.execute_batch(&format!("DROP VIEW {name}")).unwrap();
     }
     for name in names("table") {
         conn.execute_batch(&format!("DROP TABLE IF EXISTS {name}")).unwrap();

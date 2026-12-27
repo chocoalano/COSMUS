@@ -65,6 +65,7 @@ pub struct World {
     pub case: Case,
     pub now: i64,
     pub stop: Stop,
+    pub call: Stop,
     pub session: Option<Session>,
     pub lock: Lock,
     pub role: Option<Role>,
@@ -132,11 +133,13 @@ impl World {
             step_approval: (!risk.is_read_only()).then(|| approval("ap-step", Some(STEP), risk)),
             grant: Grant { is_enabled: true, version: 4, app: app(), allowed: ActionKey::ALL.to_vec() },
             plan,
+            is_ordered: false,
         };
         Self {
             case,
             now: NOW,
             stop: Stop { is_engaged: false, epoch: 7 },
+            call: Stop { is_engaged: false, epoch: 5 },
             session: Some(Session { id: SESSION.into(), is_fresh: true }),
             lock: Lock { is_os_interactive: true, is_app_unlocked: true },
             role: Some(Role::Reviewer),
@@ -209,6 +212,9 @@ impl Live for World {
     fn stop(&self) -> Stop {
         self.visit("stop");
         self.stop
+    }
+    fn call(&self) -> Stop {
+        self.call
     }
     fn session(&self) -> Option<Session> {
         self.visit("session");

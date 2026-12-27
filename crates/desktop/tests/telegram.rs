@@ -18,6 +18,7 @@ use cosmus_app_core::{
 };
 use cosmus_approval::{Action, ControlKind};
 use cosmus_desktop::Screen;
+use cosmus_platform_bridge::Outcome;
 use cosmus_presence::{Act, Proof, Purpose};
 use cosmus_storage_sqlite::{Binding, Workspace};
 use gpui::{TestAppContext, px, size};
@@ -453,4 +454,44 @@ fn the_section_fits_the_smallest_window(cx: &mut TestAppContext) {
         let bounds = window.cx.debug_bounds(id).unwrap();
         assert!(bounds.left() >= px(0.) && bounds.right() <= px(720.), "{id}: {bounds:?}");
     }
+}
+
+/// Keluhan 27 Desember 2026. Perintah dari chat menunggu satu izin di Kantor, lalu berlanjut sampai laporannya datang.
+#[gpui::test]
+fn one_press_in_the_office_carries_out_what_the_chat_asked(cx: &mut TestAppContext) {
+    let (mut window, telegram) = paired(cx);
+    window.click("kelola-tim");
+    window.wait_for("Chat ini sekarang boleh mengelola tim");
+    {
+        let mut screen = window.back.screen.screen();
+        screen.talks = vec!["Tim Gudang".into()];
+        screen.end = Some(Outcome::Read("## Tim Gudang\nBudi: kopi 40 kg".into()));
+    }
+    let agents = window.back.app.opened().unwrap().unwrap().office.agents.clone();
+    let agent = agents.iter().find(|agent| agent.is_active).unwrap().name.clone();
+    let order = format!("/task {agent} laporkan isi semua grup WhatsApp");
+    telegram.say(OWNER, &order, window.back.app.now_ms());
+    let heard = |part: &str| telegram.texts(OWNER).iter().any(|text| text.contains(part));
+    until("perintahnya disimpan", || heard("tekan Izinkan di kartu Menunggu izin Anda"));
+
+    window.click("menu-kantor");
+    window.wait_for("Menunggu izin Anda");
+    window.wait_for(&format!("{agent} perlu membaca WhatsApp"));
+    // Belum terbuka di komputer ini.
+    window.click("beri-izin-0");
+    window.wait_for("WhatsApp tidak ditemukan. Buka dulu aplikasinya");
+    assert!(window.back.app.opened().unwrap().unwrap().board.targets.is_empty());
+    window.back.screen.screen().editor_name = "WhatsApp".into();
+    window.click("beri-izin-0");
+    window.wait_for("Belum diizinkan");
+    window.wait_for("siapa pun yang memegang Telegram Anda bisa meminta isi aplikasi ini");
+    assert!(window.back.screen.effects().is_empty(), "belum ada yang dibaca");
+    window.click("izinkan-aplikasi");
+    window.wait_for("Permintaan membaca dari Telegram Anda langsung dikerjakan");
+    until("laporannya sampai", || heard("Hasil “laporkan isi semua grup WhatsApp”"));
+    assert!(!heard("Setujui rencana"), "{:#?}", telegram.texts(OWNER));
+    assert_eq!(window.back.screen.effects().len(), 1);
+    window.click("menu-kantor");
+    window.settle();
+    window.assert_hidden("Menunggu izin Anda");
 }

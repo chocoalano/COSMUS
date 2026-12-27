@@ -201,6 +201,21 @@ async fn a_long_reading_is_cut_to_fit_and_the_report_says_so() {
     assert!(result.contains("Catatan COSMUS: 3 dari 6 bacaan"), "{}", &result[result.len() - 300..]);
 }
 
+/// Model bisa lupa menyebutnya, jadi COSMUS sendiri yang menulisnya.
+#[tokio::test]
+async fn a_conversation_that_was_not_read_is_named_in_the_report() {
+    let room = Room::new(true).await;
+    let text = "## Tim Gudang\nstok 40\n\n## Tim Toko\n[Tidak dibuka: namanya tidak ditemukan di daftar percakapan.]";
+    let tour = StepDraft::new(&room.chat, room.tour().steps[0].action.clone());
+    room.read(&Definition::new(vec![tour]).reporting(Some(room.report())), text).await;
+    let (task, _) = room.done().await;
+    let board = room.desk.look(|view| view.task_id = Some(task.id.clone()));
+    let result = board.detail.as_ref().unwrap().runs[0].result.clone().unwrap();
+    let note = result.split("Catatan COSMUS: ").nth(1).unwrap_or_else(|| panic!("{result}"));
+    assert!(note.starts_with("1 dari 2 bacaan tidak terbaca"), "{note}");
+    assert!(note.contains("Tim Toko: namanya tidak ditemukan") && !note.contains("Tim Gudang"), "{note}");
+}
+
 /// Dari desktop: tugas yang sama dikerjakan lagi dengan isi aplikasinya. T118 dan T119.
 #[tokio::test]
 async fn a_task_without_material_is_read_for_and_done_again() {

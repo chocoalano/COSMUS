@@ -143,6 +143,7 @@ impl Workspace {
 
 /// Mencabut izin mengelola dari chat yang dipilih `filter`, sebuah syarat dengan `?1`. Semua tombolnya ikut mati.
 pub(crate) fn end_managing(tx: &Connection, filter: &str, id: &str) -> Result<(), StoreError> {
+    tx.execute(&format!("DELETE FROM chat_orders WHERE {filter}"), [id])?;
     tx.execute(&format!("DELETE FROM chat_managers WHERE {filter}"), [id])?;
     tx.execute(&format!("DELETE FROM chat_buttons WHERE {filter}"), [id])?;
     tx.execute(
@@ -351,6 +352,7 @@ fn tell(tx: &Connection, chat: &str, news: &News, now_ms: i64) -> Result<bool, S
 }
 
 /// Seluruh hasil sebuah run, atau pengumumannya saja bila bahannya dari aplikasi lain dan belum diminta orangnya.
+/// Perintah untuk langsung membaca juga meminta isinya.
 fn queue_result(
     tx: &Connection,
     chat: &str,
@@ -364,7 +366,7 @@ fn queue_result(
         let news = Team::Task { task_id: result.task_id, event: TaskEvent::Planned, code: None };
         return Ok(queue(tx, chat, key, &about(news), now_ms)?.is_some());
     }
-    if !is_asked && is_from_an_app(tx, run_id)? {
+    if !is_asked && is_from_an_app(tx, run_id)? && !is_all_ordered(tx, run_id)? {
         let held = Team::Held { run_id: run_id.into() };
         return Ok(queue(tx, chat, &format!("{key}:held"), &about(held), now_ms)?.is_some());
     }
@@ -402,22 +404,33 @@ pub(crate) fn is_plan(tx: &Connection, task_id: &str) -> Result<bool, StoreError
 /// Apakah bahan run ini pernah berasal dari aplikasi lain, juga lewat hasil tugas sebelumnya, revisinya, atau agen yang
 /// menugaskannya. Run yang isinya sudah dihapus tidak bisa ditelusuri lagi, jadi dianggap iya.
 pub(crate) fn is_from_an_app(tx: &Connection, run_id: &str) -> Result<bool, StoreError> {
-    let traced = tx
-        .prepare_cached(
-            "WITH RECURSIVE up(run) AS ( \
-               SELECT ?1 \
-               UNION SELECT i.value ->> '$.run_id' FROM up JOIN task_runs r ON r.id = up.run, \
-                 json_each(r.snapshot_json, '$.inputs') i \
-               UNION SELECT r.snapshot_json ->> '$.revises' FROM up JOIN task_runs r ON r.id = up.run \
-                 WHERE r.snapshot_json ->> '$.revises' IS NOT NULL \
-               UNION SELECT g.run_id FROM up JOIN task_runs r ON r.id = up.run \
-                 JOIN delegations g ON g.task_id = r.task_id) \
-             SELECT 1 FROM up JOIN task_runs r ON r.id = up.run WHERE r.snapshot_json = '{}' \
-               OR EXISTS (SELECT 1 FROM flow_reports f WHERE f.task_id = r.task_id) \
-               OR EXISTS (SELECT 1 FROM plan_offers o WHERE o.task_id = r.task_id) LIMIT 1",
-        )?
-        .exists([run_id])?;
-    Ok(traced)
+    let traced = "r.snapshot_json = '{}' OR EXISTS (SELECT 1 FROM flow_reports f WHERE f.task_id = r.task_id) \
+                  OR EXISTS (SELECT 1 FROM plan_offers o WHERE o.task_id = r.task_id)";
+    has_behind(tx, run_id, traced)
+}
+
+/// Semua bacaan di belakang run ini diperintahkan orangnya dari chat ini, dan izin aplikasinya belum berubah.
+fn is_all_ordered(tx: &Connection, run_id: &str) -> Result<bool, StoreError> {
+    let other = "r.snapshot_json = '{}' OR EXISTS (SELECT 1 FROM plan_offers o WHERE o.task_id = r.task_id) \
+                 OR EXISTS (SELECT 1 FROM flow_reports f WHERE f.task_id = r.task_id \
+                   AND f.run_id NOT IN (SELECT run_id FROM ordered_reads))";
+    Ok(!has_behind(tx, run_id, other)?)
+}
+
+/// Apakah run ini atau salah satu yang menjadi bahannya memenuhi `what`, sebuah syarat untuk `task_runs r`.
+fn has_behind(tx: &Connection, run_id: &str, what: &str) -> Result<bool, StoreError> {
+    let sql = format!(
+        "WITH RECURSIVE up(run) AS ( \
+           SELECT ?1 \
+           UNION SELECT i.value ->> '$.run_id' FROM up JOIN task_runs r ON r.id = up.run, \
+             json_each(r.snapshot_json, '$.inputs') i \
+           UNION SELECT r.snapshot_json ->> '$.revises' FROM up JOIN task_runs r ON r.id = up.run \
+             WHERE r.snapshot_json ->> '$.revises' IS NOT NULL \
+           UNION SELECT g.run_id FROM up JOIN task_runs r ON r.id = up.run \
+             JOIN delegations g ON g.task_id = r.task_id) \
+         SELECT 1 FROM up JOIN task_runs r ON r.id = up.run WHERE {what} LIMIT 1"
+    );
+    Ok(tx.prepare_cached(&sql)?.exists([run_id])?)
 }
 
 /// Kosong bila tugasnya sudah dihapus. Judul yang ditulis agen lain dari bahan aplikasi tidak ikut.
@@ -603,6 +616,11 @@ fn consent_of(tx: &Connection, approval_id: &str, now_ms: i64) -> Result<Option<
         step: ordinal.map(|ordinal| (plan.number(ordinal), plan.total())),
         lines: lines.collect::<Option<_>>().ok_or(StoreError::DamagedRow)?,
         risk: steps::risk(risk),
+        can_be_direct: ordinal.is_none() && {
+            let own = "SELECT 1 FROM chat_orders o WHERE o.run_id = ?1 \
+                       AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.task_id = o.task_id)";
+            tx.prepare_cached(own)?.exists([&run_id])?
+        },
         report: asking.report.filter(|_| ordinal.is_none()).map(|report| (report.agent, report.instructions)),
     }))
 }

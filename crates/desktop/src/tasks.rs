@@ -553,7 +553,9 @@ impl Shell {
                     format!("Lengkapi izin {app}"),
                     Look::Primary,
                     is_ready && self.may(Ability::Automate),
-                    cx.listener(move |shell, _, window, cx| shell.complete_app(id.clone(), window, cx)),
+                    cx.listener(move |shell, _, window, cx| {
+                        shell.complete_app(id.clone(), false, window, cx)
+                    }),
                 ),
                 "Yang kurang sudah dipilihkan di sana. Simpan izinnya, lalu kembali ke tugas ini.",
             ),

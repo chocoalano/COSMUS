@@ -48,7 +48,7 @@ impl AppService {
         self.change_with(Need::Fresh, ability, action, body)
     }
 
-    fn change_with<T>(
+    pub(crate) fn change_with<T>(
         &self,
         need: Need,
         ability: Ability,

@@ -147,6 +147,10 @@ impl ActionKey {
     ];
     /// Yang tidak mengubah apa pun di aplikasinya.
     pub const READING: &'static [Self] = &[Self::Read, Self::ScreenRead];
+    /// Yang boleh berjalan atas perintah orangnya sendiri dari chat, tanpa pertanyaan lagi. Menggulir dan membuka
+    /// percakapan ikut, karena tanpa itu isinya tidak terbaca.
+    pub const ON_REQUEST: &'static [Self] =
+        &[Self::Read, Self::ScreenRead, Self::ScreenScroll, Self::ScreenTour];
 }
 
 impl Risk {

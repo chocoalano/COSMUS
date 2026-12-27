@@ -244,6 +244,8 @@ pub struct ConsentFacts {
     pub risk: &'static str,
     /// Agen yang menulis laporannya sesudah ini, dan yang diminta darinya.
     pub report: Option<(Option<String>, String)>,
+    /// Pertanyaannya tidak perlu muncul bila pemiliknya menyalakan Langsung baca untuk aplikasinya.
+    pub can_be_direct: bool,
 }
 
 impl Team {
@@ -331,8 +333,10 @@ pub fn help() -> String {
      /run <kode workflow> - mengajukan workflow\n\
      /cancel <kode run> - membatalkan run\n\
      /status - keadaan COSMUS\n\n\
-     Sebut nama aplikasi yang sudah diizinkan di tugasnya, misalnya WhatsApp, supaya COSMUS menyiapkan pembacaannya \
-     lebih dulu. Persetujuan hanya bisa dijawab selama COSMUS di komputer menyala dan tidak terkunci."
+     Sebut nama aplikasinya di tugas, misalnya WhatsApp. Yang diizinkan dengan Langsung baca dibaca saat itu juga dan \
+     laporannya dikirim ke sini, selama komputernya menyala dan tidak terkunci. Yang lain ditanyakan dulu.\n\n\
+     Mengetik, menekan tombol, dan mengirim selalu ditanyakan. Jawabannya hanya diterima selama COSMUS di komputer tidak \
+     terkunci."
         .into()
 }
 
@@ -387,6 +391,37 @@ pub fn tasks(rows: &[TaskRow], more: usize) -> String {
     text
 }
 
+/// Yang kurang sebelum sebuah aplikasi bisa dibaca, dan yang harus dilakukan orangnya. Kosong bila perintahnya tidak
+/// bisa berlanjut sendiri.
+const fn missing(why: Why) -> Option<(&'static str, &'static str)> {
+    Some(match why {
+        Why::AppNotReady => (
+            "aplikasinya belum diizinkan",
+            "Di komputer, buka Kantor dan tekan Izinkan di kartu Menunggu izin Anda. Cukup sekali untuk tiap aplikasi.",
+        ),
+        Why::AppNotOpen => {
+            ("aplikasinya tidak terbuka atau jendelanya tidak terlihat", "Buka aplikasinya di komputer.")
+        }
+        Why::NeedsControls => {
+            ("COSMUS belum mendapat izin Aksesibilitas", "Di komputer, buka Kantor dan tekan Minta izin.")
+        }
+        Why::NeedsScreen => (
+            "COSMUS belum mendapat izin Perekaman Layar",
+            "Di komputer, buka Kantor dan tekan Minta izin. Buka ulang COSMUS bila sistemnya memintanya.",
+        ),
+        Why::NoTalks => {
+            ("daftar percakapannya tidak terbaca", "Tampilkan daftar percakapannya di jendela aplikasinya.")
+        }
+        Why::Locked => (
+            "COSMUS di komputer terkunci",
+            "Buka kuncinya. Supaya lain kali tetap dikerjakan selagi terkunci, nyalakan Langsung baca di izin aplikasinya.",
+        ),
+        Why::Asleep => ("komputernya terkunci atau sedang tidur", "Buka kunci komputernya."),
+        Why::Stopped => ("otomasi sedang dihentikan", "Di komputer, tekan Izinkan berjalan."),
+        _ => return None,
+    })
+}
+
 pub fn task(facts: &TaskFacts, event: TaskEvent, code: Option<&str>) -> String {
     let (name, reference) = (facts.name(), &facts.reference);
     facts.signed(&match event {
@@ -420,11 +455,20 @@ pub fn task(facts: &TaskFacts, event: TaskEvent, code: Option<&str>) -> String {
             let Some(code) = code else {
                 return facts.signed(&format!(
                     "Bahan untuk {name} belum ada, karena aplikasinya belum dibaca.\n\nKirim /work {reference} untuk \
-                     membacanya. Persetujuannya ditanyakan di sini."
+                     membacanya."
                 ));
             };
-            let why = refusal(Why::parse(code).unwrap_or(Why::Failed));
-            format!("Bahan untuk {name} belum ada. {why}\n\nSesudah itu kirim /work {reference}.")
+            let why = Why::parse(code).unwrap_or(Why::Failed);
+            match missing(why) {
+                Some((cause, remedy)) => format!(
+                    "Menyimpan {name}, karena {cause}.\n\n{remedy} Sesudah itu saya lanjutkan sendiri, jadi tidak \
+                     perlu dikirim ulang."
+                ),
+                None => format!(
+                    "Bahan untuk {name} belum ada. {}\n\nKirim /work {reference} untuk mencoba lagi.",
+                    refusal(why)
+                ),
+            }
         }
     })
 }
@@ -450,7 +494,7 @@ fn reason(code: &str) -> &'static str {
 fn stopped(code: &str) -> &'static str {
     match code {
         "stopped" => "Otomasi sedang dihentikan di komputer.",
-        "paused" | "device_locked" => "COSMUS di komputer terkunci saat langkahnya akan berjalan.",
+        "paused" | "device_locked" => "COSMUS atau komputernya terkunci saat langkahnya akan berjalan.",
         "session_not_fresh" | "session_changed" => "Sesi masuk di komputer perlu diperiksa.",
         "approval_required" | "approval_expired" | "presence_required" | "approver_not_allowed" => {
             "Persetujuannya sudah tidak berlaku. Ajukan lagi."
@@ -580,8 +624,9 @@ pub fn office(event: OfficeEvent, name: Option<&str>, code: Option<&str>) -> Str
     match event {
         OfficeEvent::Locked => signed(
             None,
-            "COSMUS di komputer terkunci. Tugas dengan model di komputer tetap dikerjakan. Membaca aplikasi, mengirim \
-             ke cloud, dan semua persetujuan menunggu sampai kuncinya dibuka.",
+            "COSMUS di komputer terkunci. Tugas dengan model di komputer dan aplikasi dengan izin Langsung baca tetap \
+             dikerjakan selama komputernya sendiri tidak terkunci. Mengirim ke cloud dan semua persetujuan menunggu \
+             sampai kunci COSMUS dibuka.",
         ),
         OfficeEvent::Stopped => signed(
             None,
@@ -668,6 +713,12 @@ pub fn consent(facts: &ConsentFacts) -> Option<String> {
     if let Some((agent, wanted)) = &facts.report {
         let agent = agent.as_deref().unwrap_or("agen yang Anda pilih nanti");
         let _ = write!(text, "\n\nSesudahnya {agent} menulis laporan: {wanted}");
+    }
+    if facts.can_be_direct {
+        text.push_str(
+            "\n\nSupaya aplikasi ini langsung dibaca tanpa ditanya, nyalakan Langsung baca di izin aplikasinya di \
+             komputer.",
+        );
     }
     if facts.step.is_none() {
         text.push_str(

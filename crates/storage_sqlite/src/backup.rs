@@ -235,13 +235,14 @@ impl Workspace {
         tx.execute_batch(
             "UPDATE workspace_preferences SET egress_mode = 'local_only', cloud_proof_id = NULL;
              UPDATE model_profiles SET active = 0 WHERE route = 'cloud';
-             UPDATE automation_targets SET enabled = 0;
+             UPDATE automation_targets SET enabled = 0, reads_on_request = 0;
              UPDATE automation_workflows SET state = 'draft', active_version_id = NULL WHERE state = 'active';
              UPDATE schedules SET state = 'paused', next_due_ms = NULL WHERE state = 'active';
              UPDATE tasks SET starts_for = NULL WHERE starts_for IS NOT NULL AND deleted_at_ms IS NULL;
              UPDATE notification_sources SET state = 'disabled';
              UPDATE notification_rules SET enabled = 0;
              UPDATE telegram_connections SET state = 'disabled';
+             DELETE FROM chat_orders;
              DELETE FROM chat_managers;
              DELETE FROM chat_buttons;
              UPDATE telegram_pairings SET state = 'revoked', grant_read_approval = 0;

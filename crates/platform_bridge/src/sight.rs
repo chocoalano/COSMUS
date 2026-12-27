@@ -26,6 +26,10 @@ const HEADING: f64 = 76.;
 const PICTURE: f64 = 90.;
 /// Awal nama yang cukup untuk mengenali nama yang terpotong di daftarnya.
 const CUT_NAME_CHARS: usize = 4;
+/// Huruf yang boleh terbaca lain di judulnya, paling banyak separuh namanya.
+const MISREAD: usize = 4;
+/// Nama yang lebih pendek dari ini harus terbaca sama persis.
+const LEAST_LETTERS: usize = 4;
 
 /// Waktu di daftar percakapan rata kanan, dan letaknya paling jauh berbeda sebesar ini.
 const EDGE: f64 = 16.;
@@ -141,12 +145,29 @@ impl Sight {
 
     /// Judul percakapan itu, bila sedang terbuka di sebelah kanan daftarnya.
     pub fn heading(&self, name: &str) -> Option<&Line> {
-        let is_heading = |line: &&Line| {
-            !self.is_in_list(line)
-                && line.area.middle() - self.area.y <= HEADING
-                && is_same_name(&line.text, name)
-        };
-        self.lines.iter().find(is_heading)
+        self.headings().find(|line| is_same_name(&line.text, name))
+    }
+
+    fn headings(&self) -> impl Iterator<Item = &Line> {
+        self.lines.iter().filter(|line| !self.is_in_list(line) && line.area.middle() - self.area.y <= HEADING)
+    }
+
+    /// Judul yang tampil sesudah `name` diklik di `before`. Emoji sering terbaca lain di daftar dan di judulnya, jadi
+    /// judul yang hampir sama juga diterima. Yang ditolak adalah judul yang sama dekatnya dengan percakapan lain di
+    /// daftarnya, atau yang sudah terbukti milik salah satu `others`.
+    pub fn opened(&self, name: &str, before: &Self, others: &[String]) -> Option<&Line> {
+        self.heading(name).or_else(|| {
+            let far = |line: &Line| misread(&line.text, name);
+            let title = self.headings().filter(|line| is_near(line, name)).min_by_key(|line| far(line))?;
+            let is_rival =
+                |row: &Line| !looks_same(&row.text, name) && misread(&title.text, &row.text) <= far(title);
+            // Baris yang terpilih berganti warna, dan namanya sendiri bisa ikut terbaca lain. Daftar yang sekarang hanya
+            // dipakai bila namanya masih ada di sana.
+            let now = (!self.listed(name).is_empty()).then_some(self);
+            let has_rival = [Some(before), now].into_iter().flatten().any(|sight| sight.list().any(is_rival))
+                || others.iter().any(|other| looks_same(other, &title.text));
+            (!has_rival).then_some(title)
+        })
     }
 
     /// Hanya yang ada di bawah dan di sebelah kanan judul itu, tanpa daftarnya.
@@ -282,6 +303,35 @@ fn is_same_name(heading: &str, name: &str) -> bool {
     let cut = name.trim_end().strip_suffix('…').or_else(|| name.trim_end().strip_suffix("..."));
     let begins = |start: &str| start.chars().count() >= CUT_NAME_CHARS && plain(heading).starts_with(start);
     looks_same(heading, name) || cut.is_some_and(|start| begins(&plain(start)))
+}
+
+fn letters(text: &str) -> Vec<char> {
+    plain(text).chars().filter(|letter| letter.is_alphanumeric()).collect()
+}
+
+/// Berapa huruf yang berbeda antara judul dan nama itu. Nama yang terpotong dibandingkan dengan awal judulnya.
+fn misread(title: &str, name: &str) -> usize {
+    let is_cut = name.trim_end().ends_with('…') || name.trim_end().ends_with("...");
+    let (title, name) = (letters(title), letters(name));
+    let mut row: Vec<usize> = (0..=name.len()).collect();
+    let mut least = name.len();
+    for (index, letter) in title.iter().enumerate() {
+        let mut before = index;
+        row[0] = index + 1;
+        for (at, other) in name.iter().enumerate() {
+            let swapped = before + usize::from(letter != other);
+            before = row[at + 1];
+            row[at + 1] = swapped.min(before + 1).min(row[at] + 1);
+        }
+        least = least.min(row[name.len()]);
+    }
+    if is_cut && name.len() >= CUT_NAME_CHARS { least } else { row[name.len()] }
+}
+
+fn is_near(title: &Line, name: &str) -> bool {
+    let shortest = letters(&title.text).len().min(letters(name).len());
+    let far = misread(&title.text, name);
+    shortest >= LEAST_LETTERS && far <= MISREAD && far * 2 <= shortest
 }
 
 /// Nama percakapan di daftar sebelah kiri jendelanya, dari atas ke bawah. Dikenali dari waktu pesan terakhirnya, yang
@@ -471,6 +521,61 @@ mod tests {
         assert!(long.heading("Keluarga Besar P...").is_some());
         assert!(long.heading("Keluarga").is_none(), "nama lain dengan awal yang sama");
         assert!(long.heading("Kel…").is_none(), "terlalu pendek untuk dikenali");
+    }
+
+    /// Bacaan macOS yang sungguhan untuk nama beremoji: di daftar, lalu di judulnya.
+    #[test]
+    fn a_name_with_emoji_is_recognised_when_its_heading_reads_differently() {
+        for (name, title) in [
+            ("JUAL BELI MOTOR 8%", "JUAL BELI MOTOR 36"),
+            ("Alumni SMA 3 Angkatan 98", "Alumni SMA 3 % Angkatan 98"),
+            ("• Promo Harian ()", "Promo Harian 1"),
+            ("Futsal e", "Futsal"),
+            ("JUAL BELI MOTOR 8% SURA…", "JUAL BELI MOTOR 36 SURABAYA TIMUR"),
+        ] {
+            let list = [("Tim Gudang", 60.), (name, 100.), ("Budi: stok aman", 116.)];
+            let (before, after) = (talk("Tim Gudang", &list), talk(title, &list));
+            assert_eq!(after.heading(name).map(|line| &line.text), None, "{name}");
+            assert_eq!(
+                after.opened(name, &before, &[]).map(|line| line.text.as_str()),
+                Some(title),
+                "{name}"
+            );
+            // Barisnya sendiri bisa ikut terbaca lain begitu terpilih.
+            let chosen = talk(title, &[("Tim Gudang", 60.), (title, 100.)]);
+            assert!(chosen.opened(name, &before, &[]).is_some(), "{name}");
+            assert!(before.opened(name, &before, &[]).is_none(), "{name}: kliknya tidak membuka apa pun");
+        }
+    }
+
+    #[test]
+    fn a_heading_that_may_belong_to_another_talk_proves_nothing() {
+        let list = [("Warga RT 05", 60.), ("Warga RT 06", 100.)];
+        let before = talk("Tim Gudang", &list);
+        assert!(talk("Warga RT 05", &list).opened("Warga RT 05", &before, &[]).is_some());
+        assert!(
+            talk("Warga RT 06", &list).opened("Warga RT 05", &before, &[]).is_none(),
+            "yang lain terbuka"
+        );
+        assert!(talk("Warga RT 08", &list).opened("Warga RT 05", &before, &[]).is_none(), "sama dekatnya");
+        // Pesan baru menaikkan percakapan lain ke tempat yang diklik.
+        let alone = [("Warga RT 05", 60.)];
+        let moved = talk("Warga RT 06", &[("Warga RT 06", 60.), ("Warga RT 05", 100.)]);
+        assert!(moved.opened("Warga RT 05", &talk("Tim Gudang", &alone), &[]).is_none());
+        // Barisnya sendiri tidak lagi terbaca seperti semula, jadi hanya daftar sebelumnya yang masih bisa dipercaya.
+        let lost = talk("Warga RT 06", &[("Warga RT 06", 100.)]);
+        assert!(lost.opened("Warga RT 05", &before, &[]).is_none());
+        // Kliknya tertelan, dan yang masih tampil adalah percakapan sebelumnya yang sudah tergulung dari daftarnya.
+        let still = talk("Warga RT 06", &alone);
+        assert!(still.opened("Warga RT 05", &still, &["Warga RT 06".into()]).is_none());
+        assert!(talk("HR 1", &[("HR 8", 60.)]).opened("HR 8", &before, &[]).is_none(), "terlalu pendek");
+        assert!(talk("Tim Gudang", &[("Tim Toko", 60.)]).opened("Tim Toko", &before, &[]).is_none());
+    }
+
+    /// Daftar dengan nama-nama itu, dan percakapan yang terbuka di sebelahnya.
+    fn talk(title: &str, list: &[(&str, f64)]) -> Sight {
+        let rows = list.iter().map(|(name, y)| line(name, 40., *y, 80.));
+        sight(rows.chain([line(title, 220., 10., 60.), line("Siap", 200., 116., 20.)]).collect())
     }
 
     #[test]

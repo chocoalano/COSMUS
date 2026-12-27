@@ -180,6 +180,9 @@ impl Live for Room {
     fn stop(&self) -> Stop {
         self.stop.get()
     }
+    fn call(&self) -> Stop {
+        self.stop.get()
+    }
     fn session(&self) -> Option<Session> {
         Some(Session { id: "s-1".into(), is_fresh: true })
     }

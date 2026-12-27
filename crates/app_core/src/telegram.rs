@@ -5,7 +5,7 @@
 //! boleh dilakukan chat yang mengelola tim ada di `team.rs`.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -39,8 +39,8 @@ use crate::{
     AppError, AppService, Open,
     flows::{active, plan_of, stored},
     inbox::local,
+    orders::{Held, Unmet},
     scope::Part,
-    team::ChatErrand,
 };
 
 const SECOND_MS: i64 = 1_000;
@@ -101,6 +101,8 @@ pub struct Telegram {
     /// Yang terbaru lebih dulu.
     pub messages: Vec<ChatMessage>,
     pub reach: Reach,
+    /// Izin yang ditunggu perintah dari chat, masing-masing satu kali.
+    pub unmet: Vec<Unmet>,
 }
 
 /// Hasil terakhir membaca bot sejak ruang kerja ini dibuka.
@@ -152,8 +154,8 @@ pub(crate) struct Line {
     /// Waktu perintah dalam satu menit terakhir.
     recent: VecDeque<i64>,
     is_flooded: bool,
-    /// Tugas yang aplikasinya masih harus dilihat. Dikerjakan sesudah semua update-nya dijawab.
-    pub(crate) errands: Vec<ChatErrand>,
+    /// Perintah membaca yang belum bisa dikerjakan, menurut tugasnya.
+    pub(crate) held: HashMap<String, Held>,
     summarized: Option<NaiveDate>,
 }
 
@@ -197,7 +199,14 @@ impl Telegram {
         let bot = workspace.bot()?;
         let messages = if bot.is_some() { workspace.messages(MESSAGES_SHOWN)? } else { Vec::new() };
         let pairing = line.challenge.as_ref().map(|challenge| challenge.shown.clone());
-        Ok(Self { bot, pairing, messages, reach: line.reach })
+        let mut unmet: Vec<Unmet> = Vec::new();
+        for next in line.held.values().filter_map(|held| held.unmet.as_ref()) {
+            if !unmet.iter().any(|known| (known.needed, &known.app) == (next.needed, &next.app)) {
+                unmet.push(next.clone());
+            }
+        }
+        unmet.sort_by(|a, b| a.app.cmp(&b.app));
+        Ok(Self { bot, pairing, messages, reach: line.reach, unmet })
     }
 }
 
@@ -516,9 +525,9 @@ impl AppService {
             }
         };
         let (presses, is_complete) = self.take_updates(&duty, &updates);
-        self.run_errands(&duty).await;
         on_change();
         self.wake_outbox.notify_one();
+        self.wake_flow.notify_one();
         for press_id in presses {
             // Hanya menghentikan tanda tunggu di tombolnya.
             let _ = self.bots.ask(&token, &Ask::Acknowledge { press_id }).await;
@@ -677,27 +686,16 @@ pub(crate) struct Reply {
     report: Option<Report>,
     /// Run yang dimaksud.
     run: Option<String>,
-    errand: Option<ChatErrand>,
 }
 
 impl Reply {
     pub(crate) fn done(report: Report) -> Self {
-        Self { end: UpdateEnd::Accepted, report: Some(report), run: None, errand: None }
+        Self { end: UpdateEnd::Accepted, report: Some(report), run: None }
     }
 
     /// Akibatnya sudah diceritakan kabar tim.
     pub(crate) const fn silent() -> Self {
-        Self { end: UpdateEnd::Accepted, report: None, run: None, errand: None }
-    }
-
-    /// Alasan perintahnya ditolak.
-    pub(crate) fn refusal(self) -> Option<Why> {
-        if let Some(Report::Refused { why }) = self.report { Some(why) } else { None }
-    }
-
-    /// Dijawab sesudah aplikasinya dilihat.
-    pub(crate) fn later(errand: ChatErrand) -> Self {
-        Self { errand: Some(errand), ..Self::silent() }
+        Self { end: UpdateEnd::Accepted, report: None, run: None }
     }
 
     fn about(run: String, report: impl FnOnce(String) -> Report) -> Self {
@@ -708,7 +706,7 @@ impl Reply {
 
 impl From<Why> for Reply {
     fn from(why: Why) -> Self {
-        Self { end: UpdateEnd::Rejected, report: Some(Report::Refused { why }), run: None, errand: None }
+        Self { end: UpdateEnd::Rejected, report: Some(Report::Refused { why }), run: None }
     }
 }
 
@@ -769,7 +767,7 @@ impl Served<'_> {
                 (self.limited(open, |open| self.obey(open, chat, text, update.id))?, Digest::of_text(text))
             }
             Event::Press { data, .. } => {
-                (self.limited(open, |open| self.decide(open, chat, data, update.id))?, Digest::of_text(data))
+                (self.limited(open, |open| self.decide(open, chat, data))?, Digest::of_text(data))
             }
             Event::Other => unreachable!("sudah dilewati di atas"),
         };
@@ -783,7 +781,6 @@ impl Served<'_> {
             replies: reply.report.as_slice(),
         };
         open.workspace.finish_update(&handled, now_ms)?;
-        open.line.errands.extend(reply.errand);
         if lists_runs && (chat.can_approve || chat.manages_team) {
             self.ask_questions(&open.workspace, chat)?;
         }
@@ -1005,16 +1002,10 @@ impl Served<'_> {
         Ok(Reply::about(run, |reference| Report::Cancelled { reference }))
     }
 
-    fn decide(
-        &self,
-        open: &mut Open,
-        chat: &ChatPairing,
-        data: &str,
-        update_id: i64,
-    ) -> Result<Reply, StoreError> {
+    fn decide(&self, open: &mut Open, chat: &ChatPairing, data: &str) -> Result<Reply, StoreError> {
         let workspace = &open.workspace;
         if let Some((act, asked)) = workspace.work_button(&self.by, data)? {
-            return explained(self.press(workspace, data, act, &asked, update_id));
+            return explained(self.press(workspace, data, act, &asked));
         }
         let expired = if chat.manages_team { Why::OldButton } else { Why::Expired };
         if let Some(why) = self.may(workspace, Ability::Approve, "telegram.decide")? {

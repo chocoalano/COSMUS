@@ -32,6 +32,7 @@ use crate::{
     macos_hand::{self as hand, Hand},
     pages::Pages,
     sight::{self, Area, Line, Sight},
+    unread::notes::{HALTED, LEFT, REFUSED, TWINS, UNLISTED},
 };
 
 /// Waktu tunggu jawaban OS untuk satu permintaan.
@@ -58,8 +59,6 @@ const SEEK_DOWN: usize = 10;
 /// Isi satu percakapan. Sisanya untuk nama dan keterangannya.
 const TALK_CHARS: usize = READ_CHARS - LABEL_CHARS - 100;
 const CUT_TALK: &str = "[Percakapan ini lebih panjang dari yang dibaca. Sebagian isinya tidak ada di sini.]";
-const UNLISTED: &str = "[Tidak dibuka: namanya tidak ditemukan di daftar percakapan.]";
-const TWINS: &str = "[Tidak dibuka: ada lebih dari satu percakapan dengan nama ini.]";
 const WINDOWS: usize = 8;
 /// Yang lebih kecil dari ini hanya hiasan, bukan jendela isi.
 const SMALLEST: f64 = 40.;
@@ -381,7 +380,7 @@ fn unheaded(text: &str) -> String {
 /// Satu jendela yang digulir selama satu langkah. Jendelanya harus tetap yang sama sampai selesai.
 ///
 /// Letak gulirannya bukan akibat yang harus dipastikan orang, jadi yang berhenti di tengah dicatat gagal tanpa teks, dan
-/// boleh diajukan lagi.
+/// boleh diajukan lagi. Kunjungan ke beberapa percakapan menyerahkan yang sudah terbaca.
 struct Visit<'a> {
     eye: &'a Eye,
     screen: &'a Screen,
@@ -453,7 +452,14 @@ impl Visit<'_> {
         first: Sight,
         part: impl Fn(Sight) -> Option<Sight>,
     ) -> Result<String, BridgeError> {
-        let look = || part(self.look()?.0).ok_or(BridgeError::Moved);
+        let look = || match part(self.look()?.0) {
+            Some(seen) => Ok(seen),
+            None => {
+                // Tulisannya bisa sesekali tidak terbaca di satu gambar.
+                thread::sleep(GLIDE);
+                part(self.look()?.0).ok_or(BridgeError::Moved)
+            }
+        };
         let mut pages = Pages::new(way, part(first).ok_or(BridgeError::Moved)?);
         for _ in 1..most {
             if pages.is_full() {
@@ -471,45 +477,72 @@ impl Visit<'_> {
         Ok(pages.text().chars().take(READ_CHARS + 1).collect())
     }
 
-    /// Membuka tiap percakapan dan membacanya. Klik yang tidak terbukti membuka percakapannya berakhir belum pasti.
+    /// Membuka tiap percakapan dan membacanya. Yang tidak boleh diklik dilewati. Sesudah klik yang tidak terbukti
+    /// membuka percakapannya, tidak ada lagi yang diklik. Yang sudah terbaca tetap diserahkan, kecuali bila orangnya
+    /// menghentikan atau mencabut izinnya. Bila belum ada yang terbaca, klik yang tidak terbukti berakhir belum pasti.
     fn tour(&self, names: &[String], pages: (Way, u8)) -> Result<Outcome, BridgeError> {
         let mut texts = Vec::new();
-        let mut has_opened = false;
+        let mut titles = Vec::new();
+        let mut has_halted = false;
         for name in names {
-            let text = match self.open(name) {
-                Ok(Some(sight)) => {
-                    has_opened = true;
-                    let at = sight.heading(name).map_or(self.at, |heading| self.beside(heading));
-                    let text = self.read(pages, at, sight, |sight| sight.under_heading(name))?;
-                    if text.chars().count() > TALK_CHARS {
-                        // Yang dibuang adalah yang terjauh dari layar pertamanya.
-                        let over = text.chars().count() - TALK_CHARS;
-                        let skipped = if pages.0 == Way::Up { over } else { 0 };
-                        let kept: String = text.chars().skip(skipped).take(TALK_CHARS).collect();
-                        format!("{CUT_TALK}\n{kept}")
-                    } else {
-                        text
-                    }
-                }
-                Ok(None) => return Ok(Outcome::Uncertain),
+            if has_halted {
+                texts.push(format!("## {name}\n{LEFT}"));
+                continue;
+            }
+            let text = match self.talk(name, pages, &mut titles) {
+                Ok(Some(text)) => text,
                 Err(BridgeError::NotFound) => UNLISTED.to_owned(),
                 Err(BridgeError::Ambiguous) => TWINS.to_owned(),
-                Err(error) => return Err(error),
+                Err(BridgeError::NotWritable) => REFUSED.to_owned(),
+                Err(error) if titles.is_empty() || is_withdrawn(error) => return Err(error),
+                Ok(None) if titles.is_empty() => return Ok(Outcome::Uncertain),
+                Ok(None) | Err(_) => {
+                    has_halted = true;
+                    HALTED.to_owned()
+                }
             };
             texts.push(format!("## {name}\n{}", unheaded(&text)));
         }
-        if has_opened { Ok(Outcome::Read(texts.join("\n\n"))) } else { Err(BridgeError::NotFound) }
+        if titles.is_empty() { Err(BridgeError::NotFound) } else { Ok(Outcome::Read(texts.join("\n\n"))) }
     }
 
-    /// Layar dengan percakapan itu terbuka. `None` bila sudah diklik tetapi judulnya tidak pernah muncul. `Err` berarti
-    /// belum diklik.
-    fn open(&self, name: &str) -> Result<Option<Sight>, BridgeError> {
+    /// Isi satu percakapan. `None` seperti di [`Self::open`]. Judulnya ditambahkan ke `titles` sesudah terbaca.
+    fn talk(
+        &self,
+        name: &str,
+        pages: (Way, u8),
+        titles: &mut Vec<String>,
+    ) -> Result<Option<String>, BridgeError> {
+        let Some((sight, title)) = self.open(name, titles)? else { return Ok(None) };
+        let at = sight.heading(&title).map_or(self.at, |heading| self.beside(heading));
+        // Percakapannya sudah terbuka, jadi yang gagal sesudah ini bukan lagi soal barisnya di daftar.
+        let text = self
+            .read(pages, at, sight, |sight| sight.under_heading(&title))
+            .map_err(|error| if is_withdrawn(error) { error } else { BridgeError::Moved })?;
+        titles.push(title);
+        let length = text.chars().count();
+        if length <= TALK_CHARS {
+            return Ok(Some(text));
+        }
+        // Yang dibuang adalah yang terjauh dari layar pertamanya.
+        let skipped = if pages.0 == Way::Up { length - TALK_CHARS } else { 0 };
+        let kept: String = text.chars().skip(skipped).take(TALK_CHARS).collect();
+        Ok(Some(format!("{CUT_TALK}\n{kept}")))
+    }
+
+    /// Layar dengan percakapan itu terbuka, dan judulnya seperti yang terbaca di sana. `None` bila sudah diklik tetapi
+    /// judulnya tidak pernah muncul. `Err` berarti belum diklik. `others` adalah judul yang sudah dibuka sebelumnya.
+    fn open(&self, name: &str, others: &[String]) -> Result<Option<(Sight, String)>, BridgeError> {
         let (sight, since) = self.seek(name)?;
-        if sight.heading(name).is_some() {
-            return Ok(Some(sight));
+        if let Some(title) = sight.heading(name).map(|line| line.text.clone()) {
+            return Ok(Some((sight, title)));
         }
         let [row] = sight.listed(name)[..] else { return Err(BridgeError::Ambiguous) };
-        let at = pressable(self.screen, &self.window, &sight, row)?;
+        let at = pressable(self.screen, &self.window, &sight, row).map_err(|error| match error {
+            // Hanya baris ini yang ditolak, bukan jendelanya.
+            BridgeError::Moved => BridgeError::NotWritable,
+            error => error,
+        })?;
         (self.before)()?;
         let now = self.eye.only(self.title)?;
         if (now.id, now.area) != (self.window.id, self.window.area) {
@@ -521,23 +554,25 @@ impl Visit<'_> {
         (self.before)()?;
         self.hand().click(self.window.id, at)?;
         let until = Instant::now() + OPENING;
-        while Instant::now() < until {
+        loop {
             thread::sleep(SETTLE);
-            match self.look() {
-                Ok((sight, _)) if sight.heading(name).is_some() => {
-                    // Pesan terbarunya bisa menyusul sesudah judulnya.
-                    thread::sleep(GLIDE);
-                    return Ok(self
-                        .look()
-                        .ok()
-                        .map(|(sight, _)| sight)
-                        .filter(|now| now.heading(name).is_some()));
-                }
-                Ok(_) => {}
-                Err(_) => return Ok(None),
+            let Ok((now, since)) = self.look() else { return Ok(None) };
+            let is_last = since >= until;
+            // Judul yang hanya mirip dan sudah tampil sebelum diklik mungkin milik percakapan yang belum tergantikan.
+            let title = now
+                .opened(name, &sight, others)
+                .map(|line| line.text.clone())
+                .filter(|title| is_last || sight.heading(title).is_none());
+            if let Some(title) = title {
+                // Pesan terbarunya bisa menyusul sesudah judulnya.
+                thread::sleep(GLIDE);
+                let settled = self.look().ok().map(|(sight, _)| sight);
+                return Ok(settled.filter(|now| now.heading(&title).is_some()).map(|now| (now, title)));
+            }
+            if is_last {
+                return Ok(None);
             }
         }
-        Ok(None)
     }
 
     /// Layar yang menampilkan percakapan itu, terbuka atau di daftarnya. Daftarnya digulir ke atas lebih dulu, karena
@@ -568,6 +603,14 @@ impl Visit<'_> {
     fn beside(&self, heading: &Line) -> (f64, f64) {
         (f64::midpoint(heading.area.x, self.window.area.right()), self.window.area.middle())
     }
+}
+
+/// Dihentikan atau dicabut orangnya, jadi tidak ada yang diserahkan.
+fn is_withdrawn(error: BridgeError) -> bool {
+    matches!(
+        error,
+        BridgeError::Withdrawn | BridgeError::PermissionMissing | BridgeError::ScreenPermissionMissing
+    )
 }
 
 fn listed(sight: &Sight) -> Vec<String> {

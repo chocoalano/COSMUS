@@ -24,8 +24,8 @@ use cosmus_platform_bridge::{BridgeError, Desktop, FoundApp, OsSession, Outcome,
 use cosmus_presence::Act;
 use cosmus_sso_client::Confirmation;
 use cosmus_storage_sqlite::{
-    AppGrant, Ask, Flow, NOTHING_LEFT, NewProof, ReadText, Registry, StepEnd, StoreError, Verdict, Wanted,
-    Workflow, Workspace,
+    Allowance, AppGrant, Ask, Flow, NOTHING_LEFT, NewProof, ReadText, Registry, StepEnd, StoreError, Verdict,
+    Wanted, Workflow, Workspace,
 };
 use cosmus_workflow_engine::{Definition, FlowError, Report, SeenText, Stuck};
 use tokio::{select, task::spawn_blocking, time::sleep};
@@ -90,9 +90,10 @@ impl AppService {
         &self,
         id: &str,
         expected_version: u32,
-        allowed: &[ActionKey],
+        allowance: impl Into<Allowance<'_>>,
         proof: Confirmation,
     ) -> Result<(), AppError> {
+        let allowance = allowance.into();
         self.confirmed(&proof, Act::on(Purpose::GrantTarget, id))?;
         let grant = self.grant(Ability::Automate, "target.enable", id)?;
         self.verified_app(&grant.app).await?;
@@ -101,8 +102,10 @@ impl AppService {
             if seen.app != grant.app {
                 return Err(Denied::TargetChanged.into());
             }
-            workspace.enable_target(by, id, expected_version, allowed, &stored(&proof))
-        })
+            workspace.enable_target(by, id, expected_version, allowance, &stored(&proof))
+        })?;
+        self.retry_orders();
+        Ok(())
     }
 
     pub fn disable_target(&self, id: &str, expected_version: u32) -> Result<(), AppError> {
@@ -463,17 +466,18 @@ impl AppService {
         })?;
         self.sessions.release_automation(&proof)?;
         self.settle();
+        self.retry_orders();
         Ok(())
     }
 
     /// Epoch terakhir ketika orang menghentikan otomasi. Yang tidak bisa dibaca dianggap baru saja terjadi.
     pub(crate) fn last_call(&self) -> i64 {
-        self.registry().automation_call().map_or(i64::MAX, |(_, epoch)| epoch)
+        read_call(&self.registry).epoch
     }
 
     /// Apakah orang yang menghentikan otomasinya. Yang tidak bisa dibaca dianggap begitu.
     pub fn is_called_off(&self) -> bool {
-        self.registry().automation_call().map_or(true, |(is_called, _)| is_called)
+        read_call(&self.registry).is_engaged
     }
 
     /// Mengakhiri run dari epoch sebelumnya, atau menyimpan sisanya bila aplikasinya hanya terkunci. Mengembalikan
@@ -498,6 +502,22 @@ fn read_stop(registry: &Mutex<Registry>) -> Stop {
     let registry = registry.lock().unwrap_or_else(PoisonError::into_inner);
     let (is_engaged, epoch) = registry.automation_stop().unwrap_or((true, 0));
     Stop { is_engaged, epoch }
+}
+
+/// Penghentian oleh orangnya saja. Yang tidak bisa dibaca dianggap baru saja terjadi.
+fn read_call(registry: &Mutex<Registry>) -> Stop {
+    let registry = registry.lock().unwrap_or_else(PoisonError::into_inner);
+    let (is_engaged, epoch) = registry.automation_call().unwrap_or((true, i64::MAX));
+    Stop { is_engaged, epoch }
+}
+
+/// Seperti gerbang 1, untuk langkah yang sudah lolos.
+fn is_running(registry: &Mutex<Registry>, epoch: i64, is_ordered: bool) -> bool {
+    if is_ordered {
+        let call = read_call(registry);
+        return !call.is_engaged && call.epoch <= epoch;
+    }
+    read_stop(registry) == Stop { is_engaged: false, epoch }
 }
 
 // Pelaksana
@@ -591,10 +611,14 @@ impl AppService {
         if self.note_spot().await {
             on_change();
         }
+        let (has_tried, has_moved) = (self.follow_orders().await, self.go_ahead());
+        if has_tried || has_moved {
+            on_change();
+        }
         let Some((workspace_id, case)) = self.next_case() else { return false };
         let step = case.plan.step(case.ordinal).cloned();
         let seen = match step {
-            Some(step) => self.look_for(step, case.epoch).await,
+            Some(step) => self.look_for(step, &case).await,
             None => Seen::default(),
         };
         let permit = self.permit_step(&workspace_id, &case, seen);
@@ -605,19 +629,18 @@ impl AppService {
         self.keep_anchors().await;
 
         let step_id = permit.scope().step_run_id.clone();
-        let (registry, epoch) = (self.registry.clone(), case.epoch);
+        let (registry, epoch, is_ordered) = (self.registry.clone(), case.epoch, case.only_reads_on_request());
         let is_withdrawn = Arc::new(AtomicBool::new(false));
         let withdrawn = is_withdrawn.clone();
-        let may_go_on = move || {
-            !withdrawn.load(Ordering::Acquire) && read_stop(&registry) == Stop { is_engaged: false, epoch }
-        };
+        let may_go_on =
+            move || !withdrawn.load(Ordering::Acquire) && is_running(&registry, epoch, is_ordered);
         let mut performing = pin!(self.on_desktop(move |desktop| desktop.perform(permit, &may_go_on)));
         // Ketikan panjang berlangsung beberapa detik. Run yang dibatalkan atau layar yang terkunci menghentikannya.
         let outcome = loop {
             select! {
                 // Bila pelaksananya gagal di tengah jalan, tidak ada yang tahu apakah efeknya sudah terjadi.
                 outcome = &mut performing => break outcome.unwrap_or(Outcome::Uncertain),
-                () = sleep(RECHECK) => if !self.is_still_allowed(&workspace_id, &step_id) {
+                () = sleep(RECHECK) => if !self.is_still_allowed(&workspace_id, &step_id, &case) {
                     is_withdrawn.store(true, Ordering::Release);
                 },
             }
@@ -704,11 +727,20 @@ impl AppService {
         self.asked.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Langkahnya belum dibatalkan, dan orangnya masih ada.
-    fn is_still_allowed(&self, workspace_id: &str, step_id: &str) -> bool {
-        let is_unlocked = self.sessions.status().is_ok_and(|status| status.lock.is_none());
-        let is_dispatching = |open: &mut Open, _| open.workspace.is_dispatching(step_id);
-        is_unlocked && self.within(workspace_id, is_dispatching).is_ok_and(|is_dispatching| is_dispatching)
+    /// Langkahnya belum dibatalkan, dan orangnya masih ada. Pembacaan atas perintah dari chat cukup dengan Mac yang
+    /// terbuka, dan berhenti begitu izinnya dicabut.
+    fn is_still_allowed(&self, workspace_id: &str, step_id: &str, case: &Case) -> bool {
+        let is_ordered = case.only_reads_on_request();
+        let is_open = if is_ordered {
+            self.desktop.session() == OsSession::Interactive
+        } else {
+            self.sessions.status().is_ok_and(|status| status.lock.is_none())
+        };
+        let is_wanted = |open: &mut Open, _| {
+            let is_meant = !is_ordered || open.workspace.is_ordered(&case.run_id)?;
+            Ok(is_meant && open.workspace.is_dispatching(step_id)?)
+        };
+        is_open && self.within(workspace_id, is_wanted).is_ok_and(|is_wanted| is_wanted)
     }
 
     fn next_case(&self) -> Option<(String, Case)> {
@@ -725,13 +757,13 @@ impl AppService {
     }
 
     /// Mencari aplikasi dan kontrolnya. Berhenti menunggu begitu otomasi dihentikan.
-    async fn look_for(&self, step: Step, epoch: i64) -> Seen {
+    async fn look_for(&self, step: Step, case: &Case) -> Seen {
         let since = Instant::now();
         let patience = Duration::from_secs(step.wait_s.unwrap_or(APPEAR_SECONDS).into());
         loop {
             let wanted = step.clone();
             let seen = self.on_desktop(move |desktop| Seen::of(desktop, &wanted)).await.unwrap_or_default();
-            let is_released = self.automation_stop() == Stop { is_engaged: false, epoch };
+            let is_released = is_running(&self.registry, case.epoch, case.only_reads_on_request());
             if seen.is_settled(&step.action)
                 || !is_released
                 || self.is_blind(&step.action)
@@ -793,6 +825,10 @@ impl Live for Room<'_> {
 
     fn stop(&self) -> Stop {
         self.app.automation_stop()
+    }
+
+    fn call(&self) -> Stop {
+        read_call(&self.app.registry)
     }
 
     fn session(&self) -> Option<Session> {

@@ -82,6 +82,8 @@ cosmus_domain::keyed! {
         NeedsControls = "needs_controls",
         NeedsScreen = "needs_screen",
         NoTalks = "no_talks",
+        /// Komputernya sendiri terkunci atau tidur. COSMUS yang terkunci adalah [`Why::Locked`].
+        Asleep = "asleep",
         NoResult = "no_result",
         /// Tombol kerja yang sudah dipakai, kedaluwarsa, atau diganti.
         OldButton = "old_button",
@@ -490,31 +492,16 @@ pub(crate) const fn refusal(why: Why) -> &'static str {
              Pengaturan."
         }
         Why::Changed => "Isinya berubah sejak ditanyakan, jadi tidak ada yang dikirim. Kirim /work lagi.",
-        Why::AppNotReady => {
-            "Aplikasi yang Anda sebut belum bisa dibaca, karena belum diizinkan. Di komputer, buka Tugas, lalu Workflow \
-             dan jadwal. Pilih aplikasinya di bagian Aplikasi, lalu tekan Izinkan. Bila tugasnya tidak perlu membaca \
-             aplikasi itu, kirim lagi tanpa menyebut namanya."
-        }
-        Why::AppNotOpen => {
-            "Aplikasi yang Anda sebut belum bisa dibaca, karena tidak terbuka atau jendelanya tidak terlihat. Buka \
-             aplikasinya di komputer, lalu kirim lagi."
-        }
-        Why::NeedsControls => {
-            "Aplikasinya belum bisa dibaca, karena COSMUS belum mendapat izin Aksesibilitas. Di komputer, buka Tugas, \
-             lalu Workflow dan jadwal, dan tekan Minta izin. Sesudah itu kirim lagi."
-        }
-        Why::NeedsScreen => {
-            "Aplikasinya belum bisa dibaca, karena COSMUS belum mendapat izin Perekaman Layar. Di komputer, buka Tugas, \
-             lalu Workflow dan jadwal, dan tekan Minta izin. Buka ulang COSMUS bila sistemnya memintanya, lalu kirim \
-             lagi."
-        }
+        Why::AppNotReady => "Aplikasinya belum diizinkan di komputer.",
+        Why::AppNotOpen => "Aplikasinya tidak terbuka atau jendelanya tidak terlihat.",
+        Why::NeedsControls => "COSMUS belum mendapat izin Aksesibilitas di komputer.",
+        Why::NeedsScreen => "COSMUS belum mendapat izin Perekaman Layar di komputer.",
+        Why::Asleep => "Komputernya terkunci atau sedang tidur.",
         Why::NoResult => "Tugas itu belum punya hasil.",
         Why::OldButton => {
             "Tombol ini tidak berlaku lagi. Minta lagi persetujuannya dengan /approvals, hasilnya dengan /result, atau \
              pengirimannya ke cloud dengan /work."
         }
-        Why::NoTalks => {
-            "Daftar percakapannya tidak terbaca. Tampilkan daftar percakapannya di jendela aplikasinya, lalu kirim lagi."
-        }
+        Why::NoTalks => "Daftar percakapannya tidak terbaca.",
     }
 }

@@ -7,32 +7,35 @@ Untuk pemilik ruang kerja yang ingin agen menulis laporan dari percakapan WhatsA
 Buka halaman **Kantor**. Kartu **Siapkan tim Anda** menampilkan yang masih kurang, masing-masing dengan satu tombol:
 
 1. **Pasang model**, atau hubungkan model cloud di Pengaturan.
-2. **Pilih aplikasi**. Pilih WhatsApp. Izin untuk membacanya sudah dipilihkan, jadi cukup tekan **Izinkan**.
+2. **Pilih aplikasi**. Pilih WhatsApp, lalu tekan **Izinkan**. Izin untuk membacanya dan **Langsung baca saat saya minta** sudah dipilihkan.
 3. **Minta izin** untuk Aksesibilitas, lalu untuk Perekaman Layar. Nyalakan COSMUS di Pengaturan Sistem. Buka ulang COSMUS bila macOS memintanya.
 4. **Atur Telegram**. Hubungkan bot Anda, lalu nyalakan **Kelola tim dari chat ini**.
 
-## Setiap kali COSMUS dibuka
+Dengan **Langsung baca**, permintaan Anda dari Telegram dikerjakan tanpa pertanyaan lagi. Siapa pun yang memegang Telegram Anda juga bisa meminta isi WhatsApp. Bila Anda lebih suka ditanya setiap kali, matikan pilihan itu sebelum menekan **Izinkan**.
 
-Tekan **Izinkan berjalan** di bagian atas jendela. Otomasi selalu berhenti saat COSMUS baru dibuka atau terkunci, dan Telegram mengabarkannya.
+## Supaya bisa dibaca kapan saja
 
-Biarkan WhatsApp terbuka dengan daftar percakapannya terlihat. Hanya yang tampil di daftar itu yang dibaca, paling banyak 20. Untuk memuat lebih banyak grup, perbesar jendelanya atau tampilkan grup saja.
+- Biarkan COSMUS dan WhatsApp terbuka, dengan daftar percakapannya terlihat. Hanya yang tampil di daftar itu yang dibaca, paling banyak 20. Untuk memuat lebih banyak grup, perbesar jendelanya atau tampilkan grup saja.
+- Layar COSMUS boleh terkunci. Mac-nya sendiri jangan terkunci atau tidur.
 
 ## Meminta laporan
 
-1. Kirim di Telegram: `/task Raka Laporkan isi semua chat grup WhatsApp hari ini`. Ganti Raka dengan nama agen Anda. Daftarnya ada di `/agents`.
-2. Bot menyebut percakapan yang akan dibuka. Tekan **Setujui**, lalu **Setujui** lagi untuk tiap langkah membacanya.
-3. Agennya menulis laporan. Bila modelnya di cloud, bot menanyakan pengirimannya dulu.
-4. Bot memberi tahu bahwa laporannya siap dan bahannya berasal dari aplikasi lain. Tekan **Kirim isi** untuk menerimanya.
+Kirim di Telegram: `/task Raka Laporkan isi semua chat grup WhatsApp hari ini`. Ganti Raka dengan nama agen Anda. Daftarnya ada di `/agents`.
 
-Pesan yang dibuka bisa tercatat sudah dibaca, dan pengirimnya bisa melihatnya.
+Agennya mengabari saat menerima, mulai membaca, dan selesai. Laporannya datang sebagai pesan berikutnya. Selama membaca, jendela WhatsApp tampil ke depan dan percakapannya dibuka satu per satu, jadi jangan dipakai dulu. Pesan yang dibuka bisa tercatat sudah dibaca, dan pengirimnya bisa melihatnya.
+
+Bila agennya memakai model cloud, bot menanyakan pengirimannya dulu. Tekan **Kirim ke cloud** selagi COSMUS tidak terkunci.
 
 ## Bila tugasnya tertahan
 
-| Yang tampil | Yang dilakukan |
+| Yang tampil di Telegram | Yang dilakukan |
 | --- | --- |
-| **Bahan belum ada** | Tekan **Baca aplikasinya dan lanjutkan**. Tugas yang sama dikerjakan lagi sesudah aplikasinya dibaca. |
-| **Butuh bantuan Anda** | Baca sebabnya, lalu balas dengan yang dibutuhkan: `/revise <kode> <keterangan>`. |
-| Aplikasinya belum diizinkan, tidak terbuka, atau izin sistemnya kurang | Ikuti pesannya, lalu kirim tugasnya lagi. |
-| COSMUS sedang terkunci | Buka kuncinya di komputer. Persetujuan tidak bisa dijawab selama terkunci. |
+| **Menyimpan** tugasnya, karena aplikasi atau izinnya belum ada | Di komputer, buka Kantor dan tekan tombol di kartu **Menunggu izin Anda**. Pekerjaannya dilanjutkan sendiri, jadi tidak perlu dikirim ulang. |
+| **Menyimpan** tugasnya, karena aplikasinya tidak terbuka atau daftarnya tidak terbaca | Buka aplikasinya dan tampilkan daftar percakapannya. Pekerjaannya dilanjutkan dalam sekitar satu menit. |
+| **Setujui rencana** | **Langsung baca** belum menyala, atau tugasnya diberikan oleh agen lain. Tekan **Setujui**. |
+| **Bahan belum ada** | Tekan **Baca aplikasinya dan lanjutkan**. |
+| **Belum bisa mengerjakan** | Baca sebabnya, lalu balas dengan yang dibutuhkan: `/revise <kode> <keterangan>`. |
+
+Tugas yang tersimpan menunggu paling lama 24 jam.
 
 `/tasks` menampilkan semua tugas yang belum selesai beserta kodenya.

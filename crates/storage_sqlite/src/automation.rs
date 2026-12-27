@@ -20,6 +20,7 @@ use crate::{
     audit::Entry,
     chat::managing,
     inbox::HAS_LATER,
+    orders::is_ordered,
     telegram::own_chat,
     word,
     work::{journal, open_project, title},
@@ -40,6 +41,21 @@ pub struct AppGrant {
     pub allowed: Vec<ActionKey>,
     pub version: u32,
     pub is_enabled: bool,
+    /// Perintah dari chat yang mengelola tim cukup untuk membacanya, tanpa pertanyaan lagi.
+    pub reads_on_request: bool,
+}
+
+/// Yang diizinkan pada satu aplikasi. Daftar aksinya saja berarti setiap run ditanyakan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Allowance<'a> {
+    pub actions: &'a [ActionKey],
+    pub reads_on_request: bool,
+}
+
+impl<'a, T: AsRef<[ActionKey]> + ?Sized> From<&'a T> for Allowance<'a> {
+    fn from(actions: &'a T) -> Self {
+        Self { actions: actions.as_ref(), reads_on_request: false }
+    }
 }
 
 /// Bukti kehadiran yang baru diberikan untuk tindakan ini.
@@ -245,7 +261,8 @@ impl Workspace {
             Some((id, _)) => {
                 tx.execute(
                     "UPDATE automation_targets SET signer_identity = ?2, display_name = ?3, enabled = 0, \
-                     allowed_actions_json = '[]', grant_version = grant_version + 1, updated_at_ms = ?4 WHERE id = ?1",
+                     reads_on_request = 0, allowed_actions_json = '[]', grant_version = grant_version + 1, \
+                     updated_at_ms = ?4 WHERE id = ?1",
                     params![id, signer, name, by.now_ms],
                 )?;
                 id
@@ -267,20 +284,24 @@ impl Workspace {
     }
 
     /// Mengizinkan aksi tertentu pada satu aplikasi. Run yang memakai izin lama tidak bisa dijalankan lagi.
-    pub fn enable_target(
+    pub fn enable_target<'a>(
         &self,
         by: &Actor<'_>,
         id: &str,
         expected_version: u32,
-        allowed: &[ActionKey],
+        allowance: impl Into<Allowance<'a>>,
         proof: &NewProof<'_>,
     ) -> Result<(), StoreError> {
+        let Allowance { actions: allowed, reads_on_request } = allowance.into();
         let tx = self.conn.unchecked_transaction()?;
         let target = targets(&tx)?.into_iter().find(|target| target.id == id).ok_or(StoreError::Missing)?;
         if target.version != expected_version {
             return Err(StoreError::VersionConflict);
         }
         if allowed.is_empty() || !allowed.iter().all(|action| ActionKey::PLANNABLE.contains(action)) {
+            return Err(StoreError::InvalidState);
+        }
+        if reads_on_request && !allowed.iter().any(|action| ActionKey::ON_REQUEST.contains(action)) {
             return Err(StoreError::InvalidState);
         }
         let is_reading = allowed.iter().all(|action| ActionKey::READING.contains(action));
@@ -293,10 +314,12 @@ impl Workspace {
         let words: Vec<_> = allowed.iter().map(|action| action.as_str()).collect();
         tx.execute(
             "UPDATE automation_targets SET enabled = 1, allowed_actions_json = ?2, grant_proof_id = ?3, \
-             reviewed_by = ?4, grant_version = grant_version + 1, updated_at_ms = ?5 WHERE id = ?1",
-            params![id, json!(words).to_string(), proof_id, by.principal_id, by.now_ms],
+             reviewed_by = ?4, grant_version = grant_version + 1, updated_at_ms = ?5, reads_on_request = ?6 \
+             WHERE id = ?1",
+            params![id, json!(words).to_string(), proof_id, by.principal_id, by.now_ms, reads_on_request],
         )?;
-        let details = json!({ "actions": words, "method": proof.method });
+        let details =
+            json!({ "actions": words, "method": proof.method, "reads_on_request": reads_on_request });
         self.note(&tx, Some(by), by.now_ms, "target.enable", ("target", id), details)?;
         tx.commit()?;
         Ok(())
@@ -305,8 +328,8 @@ impl Workspace {
     pub fn disable_target(&self, by: &Actor<'_>, id: &str, expected_version: u32) -> Result<(), StoreError> {
         let tx = self.conn.unchecked_transaction()?;
         let changed = tx.execute(
-            "UPDATE automation_targets SET enabled = 0, grant_version = grant_version + 1, updated_at_ms = ?3 \
-             WHERE id = ?1 AND grant_version = ?2",
+            "UPDATE automation_targets SET enabled = 0, reads_on_request = 0, grant_version = grant_version + 1, \
+             updated_at_ms = ?3 WHERE id = ?1 AND grant_version = ?2",
             params![id, expected_version, by.now_ms],
         )?;
         if changed == 0 {
@@ -646,7 +669,12 @@ impl Workspace {
         (code, epoch): (&str, i64),
         now_ms: i64,
     ) -> Result<(), StoreError> {
+        let is_ordered = is_ordered(tx, run_id)?;
         self.end_flow(tx, None, run_id, (FlowStatus::Blocked, Some(code)), now_ms)?;
+        // Perintahnya sendiri yang mengulang pembacaannya, jadi sisanya tidak ditanyakan.
+        if is_ordered {
+            return Ok(());
+        }
         let flow = self.flow(run_id)?.ok_or(StoreError::Missing)?;
         let Some(plan) = flow.can_resume().then(|| flow.plan.rest(flow.done())).flatten() else {
             return Ok(());
@@ -981,6 +1009,7 @@ impl Workspace {
                 &run_id,
             )?,
             step_approval: approval(&self.conn, "a.step_run_id = ?1 AND a.state = 'approved'", &step_run_id)?,
+            is_ordered: is_ordered(&self.conn, &run_id)?,
             run_id,
             step_run_id,
             ordinal,
@@ -1112,18 +1141,21 @@ impl Workspace {
 
     /// Mengikuti penghentian. Yang diajukan sebelum `called`, yaitu epoch terakhir ketika orang menghentikan otomasi,
     /// diakhiri. Sesudah itu, penghentian karena aplikasi terkunci atau baru dibuka mengakhiri run yang sudah
-    /// disetujui dan menyimpan sisanya sebagai usulan. Persetujuan lama tidak hidup lagi pada keduanya.
+    /// disetujui dan menyimpan sisanya sebagai usulan. Persetujuan lama tidak hidup lagi pada keduanya. Pembacaan yang
+    /// diperintahkan dari chat hanya mengikuti orangnya.
     pub fn halt_flows(&self, epoch: i64, called: i64, now_ms: i64) -> Result<usize, StoreError> {
         let tx = self.conn.unchecked_transaction()?;
         let ended = unfinished(&tx, "(kill_switch_epoch < ?1 OR kill_switch_epoch > ?2)", [called, epoch])?;
         for id in &ended {
             self.end_flow(&tx, None, id, (FlowStatus::Blocked, Some(Denied::Stopped.as_str())), now_ms)?;
         }
-        let paused = unfinished(&tx, "kill_switch_epoch <> ?1 AND started_at_ms IS NOT NULL", [epoch])?;
+        let own = "id NOT IN (SELECT run_id FROM ordered_reads)";
+        let paused = format!("kill_switch_epoch <> ?1 AND started_at_ms IS NOT NULL AND {own}");
+        let paused = unfinished(&tx, &paused, [epoch])?;
         for id in &paused {
             self.pause(&tx, id, ("paused", epoch), now_ms)?;
         }
-        let waiting = unfinished(&tx, "kill_switch_epoch < ?1", [epoch])?;
+        let waiting = unfinished(&tx, &format!("kill_switch_epoch < ?1 AND {own}"), [epoch])?;
         for id in &waiting {
             revoke_open(&tx, id)?;
             tx.execute(
@@ -1615,7 +1647,7 @@ fn is_current(tx: &Connection, plan: &Plan) -> Result<(), StoreError> {
 pub(crate) fn targets(conn: &Connection) -> Result<Vec<AppGrant>, StoreError> {
     let mut statement = conn.prepare(
         "SELECT id, display_name, platform, app_identity, signer_identity, allowed_actions_json, grant_version, \
-         enabled FROM automation_targets ORDER BY display_name, id",
+         enabled, reads_on_request FROM automation_targets ORDER BY display_name, id",
     )?;
     let rows = statement.query_map([], |row| {
         let actions: Vec<String> =
@@ -1632,6 +1664,7 @@ pub(crate) fn targets(conn: &Connection) -> Result<Vec<AppGrant>, StoreError> {
             allowed: allowed.ok_or(rusqlite::Error::InvalidQuery)?,
             version: row.get(6)?,
             is_enabled: row.get(7)?,
+            reads_on_request: row.get(8)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)

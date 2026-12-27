@@ -288,6 +288,7 @@ fn an_app_starts_without_any_right_and_gets_only_what_was_chosen(cx: &mut TestAp
     let target = board(&window).targets[0].clone();
     let allowed = vec![ActionKey::Read, ActionKey::SetText, ActionKey::ScreenRead, ActionKey::ScreenScroll];
     assert_eq!((target.is_enabled, target.allowed), (true, allowed));
+    assert!(!target.reads_on_request, "selain aplikasi percakapan, Langsung baca dipilih orangnya");
     assert_eq!(asked(&window).last(), Some(&Act::on(Purpose::GrantTarget, &target.id)));
 
     window.click("cabut-aplikasi");

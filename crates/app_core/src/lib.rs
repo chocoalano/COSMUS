@@ -16,6 +16,7 @@ mod journal;
 mod material;
 mod models;
 mod monitor;
+mod orders;
 #[cfg(feature = "pilot")]
 pub mod pilot;
 mod plans;
@@ -89,9 +90,9 @@ pub use cosmus_sso_client::{
 };
 pub use cosmus_storage_sqlite::{
     Activity, ActivityFilter, ActivityKind, ActivityPage, Affected, Agent, AgentDraft, AgentLoad, AgentRole,
-    AppGrant, AppSight, Archive, ArchivedTask, Ask, AskedReport, Assignment, AuditEntry, BackupState,
-    BotLink, Call, ChatMessage, ChatPairing, CloudModel, CopyKind, CrewError, DeviceSettings, Document,
-    EgressRefusal, Fire, Flow, FlowStep, HandOver, Hit, Impact, InstalledModel, Item, Lack, Ledger,
+    Allowance, AppGrant, AppSight, Archive, ArchivedTask, Ask, AskedReport, Assignment, AuditEntry,
+    BackupState, BotLink, Call, ChatMessage, ChatPairing, CloudModel, CopyKind, CrewError, DeviceSettings,
+    Document, EgressRefusal, Fire, Flow, FlowStep, HandOver, Hit, Impact, InstalledModel, Item, Lack, Ledger,
     LedgerEntry, LedgerFilter, LocalCopy, Made, ModelProfile, NOTHING_LEFT, NewReview, News, Notification,
     NotificationSource, OfficePreferences, Outcome, Place, Planned, PlannedTask, Principal, Project, Pulse,
     ReportOf, ReportPolicy, Restored, RoleDraft, Rule, RuleAction, RuleDraft, RuleMatch, Run, Schedule,
@@ -115,6 +116,7 @@ pub use models::{LocalParts, Resident};
 use monitor::Monitor;
 use monitor::native_meters;
 pub use monitor::{Load, Sample, Worker, WorkerState};
+pub use orders::{Needed, Unmet};
 pub use plans::{Look, PlanRequest};
 pub use readiness::{Reader, Readiness};
 pub use scope::Part;

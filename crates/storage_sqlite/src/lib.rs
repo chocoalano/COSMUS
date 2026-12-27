@@ -16,6 +16,7 @@ mod history;
 mod inbox;
 mod ledger;
 mod models;
+mod orders;
 #[cfg(feature = "pilot")]
 mod pilot;
 mod plans;
@@ -48,8 +49,8 @@ pub use agents::{
 pub use anchor::{Continuity, Head};
 pub use audit::AuditEntry;
 pub use automation::{
-    AppGrant, Ask, AskedReport, Flow, FlowStep, Made, NOTHING_LEFT, NewProof, ReadText, StepEnd, Verdict,
-    Workflow, WorkflowVersion,
+    Allowance, AppGrant, Ask, AskedReport, Flow, FlowStep, Made, NOTHING_LEFT, NewProof, ReadText, StepEnd,
+    Verdict, Workflow, WorkflowVersion,
 };
 pub use backup::{BackupState, Restored, StagedBackup, is_strong};
 pub use chat::{Does, FoundTask};
@@ -66,6 +67,7 @@ pub use ledger::{Call, CallEnd, Ledger, LedgerEntry, LedgerFilter, Recorded, Usa
 pub use models::{
     InstalledModel, LoadCheck, NewModel, NewTransfer, Origin, Transfer, TransferSource, TransferState,
 };
+pub use orders::Order;
 #[cfg(feature = "pilot")]
 pub use pilot::{ConsentEntry, DeliveryStep, LicenseEntry, PilotStore};
 pub use plans::{AppSight, Sight, Suggestion};
@@ -113,6 +115,7 @@ const WORKSPACE_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/workspace/0018_laporan_run.sql"),
     include_str!("../migrations/workspace/0019_telegram_tim.sql"),
     include_str!("../migrations/workspace/0020_lanjutkan_tugas.sql"),
+    include_str!("../migrations/workspace/0021_langsung_baca.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]

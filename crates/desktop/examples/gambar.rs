@@ -1,5 +1,5 @@
 //! Menyimpan gambar tiap layar untuk diperiksa mata: `cargo run -p cosmus-desktop --example gambar -- <folder>`.
-//! Dengan `perkenalan`, `kaca`, `agen`, `cloud`, `model`, `otomasi`, `lewat-layar`, `persiapan`, `bahan`, `inbox`, atau `telegram` sesudah
+//! Dengan `perkenalan`, `kaca`, `agen`, `cloud`, `model`, `otomasi`, `lewat-layar`, `persiapan`, `langsung-baca`, `bahan`, `inbox`, atau `telegram` sesudah
 //! foldernya, hanya layar bagian itu yang diambil. Gambar `kaca` tembus pandang, jadi letakkan di atas sebuah wallpaper saat memeriksanya.
 //! Memakai ESAS palsu dan vault di memori. Jendelanya berada di luar layar, dan karena itu kantornya tidur: OS menganggap
 //! jendelanya tidak terlihat. Kantor yang bergerak ada di contoh `peraga`.
@@ -26,7 +26,7 @@ use cosmus_app_core::{
     DeviceSettings, Expect, NewModel, NewReview, OfficeView, PlanRequest, ReportPolicy, RuleAction,
     RuleDraft, RuleFilter, Source, SourceKey, SourcePolicy, StepDraft, TaskDraft, Terms, Theme, View,
     automation::ActionKey,
-    new_id,
+    managing_team, new_id,
     notices::{Hours, Priority},
     rules::{Decision, Provider, Region, TaskStatus, Template},
     whole_workspace,
@@ -42,6 +42,9 @@ use secrecy::SecretString;
 
 /// Izinkan atau hentikan. Profil uji coba tidak punya keduanya.
 const AUTOMATION: usize = if cfg!(feature = "pilot") { 0 } else { 1 };
+
+/// Tab sampai tombol izin pertama di Kantor, sesudah header, rail, dan dua tombol judulnya.
+const WAITED_PERMISSION: usize = AUTOMATION + 14;
 
 struct Camera {
     cx: VisualTestAppContext,
@@ -980,6 +983,48 @@ fn telegram(camera: &mut Camera) {
     camera.shoot_later(office, "22h-kantor-berhenti");
 }
 
+/// Perintah dari Telegram yang menunggu izin, lalu izin **Langsung baca** yang sudah dipilihkan.
+fn order(camera: &mut Camera) {
+    let small = size(px(720.), px(560.));
+    let server = FakeTelegram::start();
+    let back = Backstage::with_telegram(server.base());
+    (back.screen.screen().permission, back.screen.screen().screen_permission) =
+        (Permission::Missing, Permission::Missing);
+    back.screen.screen().editor_name = "WhatsApp".into();
+    back.sign_in(|a| a.userinfo["tenants"] = tenants(&["Alfa Sentosa"]));
+    let app = &back.app;
+    let id = app.create_workspace("Alfa Sentosa", "Kampanye kopi", &new_id()).unwrap();
+    app.open_workspace(&id).unwrap();
+    // Pekerja layanan mulai bersama jendela pertama.
+    camera.open(&back, wide());
+    let bot = || app.opened().unwrap().unwrap().board.telegram.clone();
+    let proof = |act: Act| Confirmation::Os(Proof::for_test(act, Duration::ZERO));
+    back.runtime.block_on(app.connect_bot(&TOKEN.into())).unwrap();
+    let link = bot().bot.unwrap().id;
+    app.begin_pairing(&link, proof(Act::on(Purpose::PairTelegram, &link))).unwrap();
+    server.say(OWNER, &format!("/start {}", bot().pairing.unwrap().code), app.now_ms());
+    until("calonnya tampil", || bot().pairing.is_some_and(|pairing| pairing.candidate.is_some()));
+    app.confirm_pairing(OWNER).unwrap();
+    let chat = bot().bot.unwrap().chat.unwrap().id;
+    app.allow_chat_team(&chat, proof(managing_team(&chat))).unwrap();
+    let agent = app.opened().unwrap().unwrap().office.agents[0].name.clone();
+    server.say(OWNER, &format!("/task {agent} laporkan isi semua grup WhatsApp"), app.now_ms());
+    until("izinnya ditunggu", || !bot().unmet.is_empty());
+    let shoot = |camera: &mut Camera, name: &str| {
+        for (area, name) in [(wide(), name.to_owned()), (small, format!("{name}-720"))] {
+            let window = camera.open(&back, area);
+            camera.shoot_later(window, &name);
+        }
+    };
+    shoot(camera, "40-menunggu-izin");
+    for (area, name) in [(wide(), "40b-izinkan"), (small, "40b-izinkan-720")] {
+        let window = camera.open(&back, area);
+        camera.tab(window, WAITED_PERMISSION);
+        camera.press(window, "enter");
+        camera.shoot_later(window, name);
+    }
+}
+
 fn main() {
     let folder = PathBuf::from(std::env::args().nth(1).expect("folder tujuan"));
     std::fs::create_dir_all(&folder).unwrap();
@@ -1017,6 +1062,9 @@ fn main() {
     }
     if wants("persiapan") {
         setup(&mut camera);
+    }
+    if wants("langsung-baca") {
+        order(&mut camera);
     }
     if wants("bahan") {
         material(&mut camera);

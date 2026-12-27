@@ -359,7 +359,7 @@ fn nothing_that_was_allowed_is_still_allowed_after_a_restore() {
          INSERT INTO tasks VALUES ('tk','{project}','{agent}','T','x','model','running',10,1,1,1,'general',NULL,'{own}',NULL,'normal');
          INSERT INTO task_runs VALUES ('rc','tk','{project}','{agent}','{own}','ready','running','cloud','awan',1,'m',9,9,1,'{d1}','{{}}','kk',1,1,NULL,NULL,NULL);
          INSERT INTO egress_approvals VALUES ('eg','rc','{own}','s','{d1}',1000000,2800000,NULL,'pe');
-         INSERT INTO automation_targets VALUES ('tg','macos','com.contoh','TEAM',NULL,'standard','A','{{}}','[]',1,'{own}','pp',1,1);
+         INSERT INTO automation_targets VALUES ('tg','macos','com.contoh','TEAM',NULL,'standard','A','{{}}','[]',1,'{own}','pp',1,1,0);
          INSERT INTO automation_workflows VALUES ('wf','{project}','alur','Alur','draft',NULL,1,1);
          INSERT INTO workflow_versions VALUES ('v','wf',1,'{own}','user','{own}',1,'{{}}','{d1}',1);
          UPDATE automation_workflows SET state='active', active_version_id='v';
@@ -389,6 +389,9 @@ fn nothing_that_was_allowed_is_still_allowed_after_a_restore() {
          INSERT INTO telegram_outbox VALUES ('tx','tp','k','{{\"kind\":\"test\"}}','queued',0,NULL,1,1);
          INSERT INTO presence_proofs VALUES ('pm','{own}','s','os_local_auth','pair_telegram','tp/team',1000000,1300000);
          INSERT INTO chat_managers VALUES ('tp','pm',1000002,0);
+         INSERT INTO presence_proofs VALUES ('pr','{own}','s','os_local_auth','grant_target','tg',1000000,1300000);
+         UPDATE automation_targets SET reads_on_request = 1, grant_proof_id = 'pr', grant_version = 2;
+         INSERT INTO chat_orders VALUES ('{queued}','tp','pm',1000002,NULL);
          INSERT INTO chat_buttons VALUES ('{d2}','tp','tx','show_result','rc','{d1}',1000003,1300000,NULL);",
         project = studio.project,
         agent = studio.agents[0],
@@ -402,6 +405,8 @@ fn nothing_that_was_allowed_is_still_allowed_after_a_restore() {
         "workspace_preferences WHERE egress_mode <> 'local_only' OR cloud_proof_id IS NOT NULL",
         "model_profiles WHERE route = 'cloud' AND active = 1",
         "automation_targets WHERE enabled = 1",
+        "automation_targets WHERE reads_on_request = 1",
+        "chat_orders",
         "automation_workflows WHERE state = 'active'",
         "schedules WHERE state = 'active' OR next_due_ms IS NOT NULL",
         "tasks WHERE starts_for IS NOT NULL",

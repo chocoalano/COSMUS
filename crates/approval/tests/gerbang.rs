@@ -7,7 +7,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{NOW, Recorder, World, app, read, send, write};
-use cosmus_approval::{Action, Denied, Digest, Mark, Place, Session, Signer};
+use cosmus_approval::{Action, Denied, Digest, Mark, Place, Session, Signer, Stop, Way};
 use cosmus_domain::{
     automation::{ActionKey, ApprovalState, Channel, Purpose, Risk},
     work::Role,
@@ -337,6 +337,67 @@ fn a_chat_in_charge_replaces_the_desk_and_nothing_else() {
         spoil(&mut world);
         assert_eq!(world.authorize().unwrap_err(), *denied, "gerbang {gate}: {name}");
     }
+}
+
+/// Membaca percakapan atas perintah orangnya dari chat, selagi COSMUS terkunci dan otomasinya ikut berhenti.
+fn ordered(action: Action) -> World {
+    let mut world = answered_in_chat(action);
+    world.case.is_ordered = true;
+    world.lock.is_app_unlocked = false;
+    world.stop = Stop { is_engaged: true, epoch: 9 };
+    world
+}
+
+fn tour() -> Action {
+    Action::ScreenTour { window: None, names: vec!["Tim Toko".into()], way: Way::Up, pages: 2 }
+}
+
+/// T121. Keputusan pemilik 27 Desember 2026: tetap membaca selama Mac-nya terbuka.
+#[test]
+fn an_ordered_reading_goes_on_behind_the_app_lock() {
+    assert!(ordered(tour()).authorize().is_ok());
+    let mut unlocked = ordered(tour());
+    (unlocked.lock.is_app_unlocked, unlocked.stop) = (true, Stop { is_engaged: false, epoch: 7 });
+    assert!(unlocked.authorize().is_ok());
+
+    let refused: &[(&str, Spoil, Denied)] = &[
+        ("bukan perintah orangnya", |w| w.case.is_ordered = false, Denied::Stopped),
+        ("orangnya menghentikan otomasi", |w| w.call.is_engaged = true, Denied::Stopped),
+        ("dihentikan orangnya sesudah diajukan", |w| w.call.epoch = 8, Denied::Stopped),
+        ("disetujui sebelum penghentian", |w| w.step_approval().epoch = 4, Denied::Stopped),
+        ("epoch yang belum pernah ada", |w| w.case.epoch = 10, Denied::Stopped),
+        ("Mac-nya terkunci", |w| w.lock.is_os_interactive = false, Denied::DeviceLocked),
+        (
+            "chat-nya tidak lagi mengelola tim",
+            |w| {
+                w.step_approval().decided.as_mut().unwrap().is_chat_in_charge = false;
+            },
+            Denied::ApprovalRequired,
+        ),
+        ("belum disetujui", |w| w.case.step_approval = None, Denied::ApprovalRequired),
+        ("izin aplikasinya dicabut", |w| w.case.grant.is_enabled = false, Denied::TargetDisabled),
+    ];
+    for (name, spoil, denied) in refused {
+        let mut world = ordered(tour());
+        spoil(&mut world);
+        assert_eq!(world.authorize().unwrap_err(), *denied, "{name}");
+    }
+}
+
+/// Catatan di database saja tidak cukup: gerbangnya melihat sendiri bahwa seluruh rencananya membaca.
+#[test]
+fn an_order_never_covers_a_step_that_writes_presses_or_opens() {
+    for action in [write("x"), send(), Action::Launch] {
+        let mut world = ordered(action.clone());
+        assert_eq!(world.authorize().unwrap_err(), Denied::Stopped, "{action:?}");
+        world.stop = Stop { is_engaged: false, epoch: 7 };
+        assert_eq!(world.authorize().unwrap_err(), Denied::DeviceLocked, "{action:?}");
+    }
+    // Langkah tulis di belakang langkah baca juga membatalkannya.
+    let mut mixed = ordered(write("x"));
+    (mixed.case.ordinal, mixed.case.step_approval) = (1, None);
+    mixed.case.step_digest = mixed.case.plan.scope_digest(1).unwrap();
+    assert_eq!(mixed.authorize().unwrap_err(), Denied::Stopped);
 }
 
 #[test]
