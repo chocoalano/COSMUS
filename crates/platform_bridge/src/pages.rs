@@ -80,8 +80,10 @@ impl Pages {
         // Di kolom yang bergulir, baris berikutnya yang berbunyi sama bisa jatuh tepat di tempat baris sebelumnya. Yang
         // lama ketahuan bergeser, atau yang baru ketahuan berasal dari tempat lain.
         // Selisihnya dua kali lipat, karena geserannya sendiri hasil dua pembacaan.
-        let came_from = |line: &Line, among: &[Line], shift| {
-            among.iter().any(|other| is_twin(line, other, shift, 2. * NEAR))
+        let came_from = |line: &Line, among: &[Line], shift: f64| {
+            among.iter().any(|other| {
+                is_twin(line, other, shift, 2. * NEAR) && is_nearer(line.area.y - other.area.y, shift)
+            })
         };
         let is_still = |line: &&Line| {
             let is_passing = |shift: f64| {
@@ -94,9 +96,7 @@ impl Pages {
         };
         let (still, new): (Vec<&Line>, Vec<&Line>) = now.iter().partition(is_still);
         self.shift += shift.unwrap_or_else(|| {
-            let beside = |line: &&&Line| new.iter().any(|new| shares_column(line, new.area.x));
-            if still.iter().filter(beside).count() > new.len() {
-                // Hanya beberapa baris yang berganti di tempatnya, seperti jam atau baris yang tadinya terpotong.
+            if !self.has_jumped(now, &still, &new) {
                 return 0.;
             }
             // Tanpa satu pun baris yang sama, layarnya dianggap bersambung tepat di ujung yang sebelumnya.
@@ -139,6 +139,21 @@ impl Pages {
         has_more
     }
 
+    /// Isinya berganti seluruhnya. Kalau tidak, hanya beberapa baris yang terbaca lain di tempatnya, seperti jam atau
+    /// baris yang terpotong. Sebelum yang diam diketahui, yang dihitung hanya yang sekolom dengan yang berganti.
+    fn has_jumped(&self, now: &[Line], still: &[&Line], new: &[&Line]) -> bool {
+        let is_there = |line: &Line, among: &[Line]| {
+            has_twin(line, among, 0.) || among.iter().any(|other| is_flicker(line, other))
+        };
+        let gone: Vec<&Line> = self.last.iter().filter(|line| !is_there(line, now)).collect();
+        let changed = || gone.iter().chain(new).map(|line| line.area);
+        let from = changed().map(|area| area.x).fold(f64::INFINITY, f64::min);
+        let to = changed().map(Area::right).fold(f64::NEG_INFINITY, f64::max);
+        let is_among = |line: &Line| self.has_moved || line.area.x < to && from < line.area.right();
+        let stays = still.iter().filter(|line| !is_there(line, &self.still) && is_among(line)).count();
+        gone.len().max(new.len()) > stays
+    }
+
     /// Lebih panjang dari [`READ_CHARS`] bila ada yang harus dibuang, supaya penyimpan tahu teksnya terpotong. Yang
     /// dibuang adalah yang terjauh dari layar pertama.
     pub fn text(self) -> String {
@@ -177,15 +192,13 @@ fn shift_of(way: Way, old: &[Line], now: &[Line]) -> Option<f64> {
     };
     let votes = now.iter().filter_map(|line| Some((line.area.x, only(line, now)? - only(line, old)?)));
     let votes: Vec<(f64, f64)> = votes.collect();
-    let count = |wanted: f64, is_beside: &dyn Fn(f64) -> bool| {
-        votes.iter().filter(|(x, shift)| (shift - wanted).abs() <= NEAR && is_beside(*x)).count()
-    };
     let strength = |wanted: f64| {
-        let beside = |x: f64| {
-            votes.iter().any(|(other, shift)| (shift - wanted).abs() <= NEAR && (x - other).abs() <= NEAR)
-        };
-        let moved = count(wanted, &|_| true);
-        (moved >= count(0., &beside)).then_some(moved)
+        let has_moved = |shift: f64| (shift - wanted).abs() <= NEAR && is_nearer(shift, wanted);
+        let beside = |x: f64| votes.iter().any(|(at, shift)| has_moved(*shift) && (x - at).abs() <= NEAR);
+        let moved = votes.iter().filter(|(_, shift)| has_moved(*shift)).count();
+        let stayed =
+            votes.iter().filter(|(x, shift)| shift.abs() <= NEAR && !has_moved(*shift) && beside(*x)).count();
+        (moved >= stayed).then_some(moved)
     };
     let is_wanted = |shift: f64| shift.abs() > NEAR && (way == Way::Up) == (shift > 0.);
     let known = votes.iter().filter(|(_, shift)| is_wanted(*shift));
@@ -195,6 +208,11 @@ fn shift_of(way: Way, old: &[Line], now: &[Line]) -> Option<f64> {
         one.cmp(other).then_with(|| by_other.abs().total_cmp(&by.abs()))
     });
     best.map(|(_, shift)| shift)
+}
+
+/// Lebih dekat ke geserannya daripada ke tempat semula. Geseran terakhir sebelum ujung bisa sependek getaran bacanya.
+fn is_nearer(moved: f64, shift: f64) -> bool {
+    (moved - shift).abs() < moved.abs()
 }
 
 /// Sekolom dengan tulisan yang mulai di `x`.
@@ -285,10 +303,12 @@ mod tests {
     }
 
     fn body(text: &str) -> Vec<&str> {
-        let skip = ["Grup Keluarga", "Budi", "Tulis pesan"];
-        let mut lines: Vec<_> = text.lines().filter(|line| !skip.contains(line)).collect();
-        // "Siap" di daftar samping tampil lebih dulu bersama yang tetap.
-        assert_eq!(lines.remove(0), "Siap");
+        let mut lines: Vec<_> = text.lines().collect();
+        // Masing-masing hanya sekali, dan "Siap" di daftar samping tampil sebelum yang di percakapan.
+        for still in ["Grup Keluarga", "Budi", "Siap", "Tulis pesan"] {
+            let index = lines.iter().position(|line| *line == still).unwrap();
+            lines.remove(index);
+        }
         lines
     }
 
@@ -344,6 +364,49 @@ mod tests {
         }
     }
 
+    /// Pembacaan macOS yang sebenarnya atas jendela di `tests/gulir_macos.rs`. Letak yang bergetar dan baris terpotong
+    /// yang tiap kali terbaca lain tidak tertiru oleh layar buatan.
+    #[test]
+    fn what_macos_really_read_becomes_one_text() {
+        let words = ["Rapat jam", "Laporan toko", "Siap", "Kirim barang", "Stok gudang"];
+        let row = |n: usize| if n % 5 == 2 { "Siap".into() } else { format!("{} {}", words[n % 5], n + 100) };
+        let talk: Vec<String> = (0..40).map(row).collect();
+        let sights =
+            [include_str!("../tests/rekaman/gulir-330.txt"), include_str!("../tests/rekaman/gulir-40.txt")];
+        for (way, sights) in sights.into_iter().flat_map(recorded) {
+            let mut sights = sights.into_iter();
+            let mut pages = Pages::new(way, sights.next().unwrap());
+            for sight in sights {
+                pages.add(sight);
+            }
+            let text = pages.text();
+            let (still, body) = text.split_once("Tulis pesan\n").unwrap();
+            assert_eq!(body.lines().collect::<Vec<_>>(), talk, "{way:?}");
+            assert_eq!(still.matches("Grup Keluarga").count(), 2, "judul dan daftarnya: {still}");
+        }
+    }
+
+    /// Tiap baris rekaman berisi `UP`, `DOWN` atau `ADD` dengan letak jendelanya, atau `L` dengan letak dan tulisannya.
+    fn recorded(record: &str) -> Vec<(Way, Vec<Sight>)> {
+        let mut runs: Vec<(Way, Vec<Sight>)> = Vec::new();
+        for line in record.lines() {
+            let parts: Vec<&str> = line.splitn(6, '|').collect();
+            let at = |index: usize| parts[index].parse::<f64>().unwrap();
+            let area = Area { x: at(1), y: at(2), width: at(3), height: at(4) };
+            match parts[0] {
+                "UP" => runs.push((Way::Up, Vec::new())),
+                "DOWN" => runs.push((Way::Down, Vec::new())),
+                _ => {}
+            }
+            let sights = &mut runs.last_mut().unwrap().1;
+            match parts.get(5) {
+                Some(text) => sights.last_mut().unwrap().lines.push(Line { text: (*text).into(), area }),
+                None => sights.push(Sight { area, lines: Vec::new() }),
+            }
+        }
+        runs
+    }
+
     #[test]
     fn the_end_is_noticed() {
         let talk = talk(20);
@@ -358,15 +421,51 @@ mod tests {
         assert_eq!(pages.text(), whole);
     }
 
-    /// Geseran yang melewati semua yang terlihat tidak menghilangkan apa yang sudah dibaca.
+    /// Geseran yang melewati semua yang terlihat tidak menghilangkan apa yang sudah dibaca, walaupun daftar di sampingnya
+    /// lebih panjang dari isinya.
     #[test]
     fn screens_without_a_common_line_are_put_one_after_the_other() {
         let talk: Vec<String> = (0..60).map(|n| format!("Pesan nomor {n}")).collect();
-        let mut pages = Pages::new(Way::Down, screen(&talk, 0.));
-        assert!(pages.add(screen(&talk, 660.)));
-        let text = pages.text();
-        let first = text.find("Pesan nomor 3\n").unwrap();
-        assert!(first < text.find("Pesan nomor 33").unwrap(), "{text}");
+        let beside = |offset: f64| {
+            let mut sight = screen(&talk, offset);
+            sight.lines.extend((0..25).map(|row| Line {
+                text: format!("Obrolan {row}"),
+                area: Area {
+                    x: WINDOW.x + 10.,
+                    y: WINDOW.y + 16. * f64::from(row),
+                    width: 120.,
+                    height: 12.,
+                },
+            }));
+            sight
+        };
+        // Sekali melompat pada geseran pertama, sekali sesudah yang diam diketahui.
+        for (before, first, then) in [(&[][..], 3, 33), (&[154.][..], 10, 40)] {
+            let mut pages = Pages::new(Way::Down, beside(0.));
+            before.iter().for_each(|offset| assert!(pages.add(beside(*offset))));
+            assert!(pages.add(beside(before.iter().sum::<f64>() + 660.)));
+            let text = pages.text();
+            let at = |number: usize| text.find(&format!("Pesan nomor {number}\n"));
+            assert!(at(first).is_some() && at(first) < at(then), "{text}");
+        }
+    }
+
+    /// Satu tulisan yang bergetar lebih jauh dari biasanya tidak membuat layar yang diam dianggap bergeser.
+    #[test]
+    fn a_shaky_reading_is_not_a_scroll() {
+        let read = |moved: [f64; 5]| -> Vec<Line> {
+            let line = |(row, by): (usize, f64)| Line {
+                text: format!("Pesan nomor {row}"),
+                area: Area { x: 300., y: 100. + 22. * row as f64 + by, width: 90., height: 14. },
+            };
+            moved.into_iter().enumerate().map(line).collect()
+        };
+        let old = read([0.; 5]);
+        for (way, sign) in [(Way::Up, 1.), (Way::Down, -1.)] {
+            let shift = |moved: [f64; 5]| shift_of(way, &old, &read(moved.map(|by| by * sign)));
+            assert_eq!(shift([0.6, 1.2, 4.4, 1.8, 0.6]), None);
+            assert!(shift([5.4, 6.2, 5.8, 6., 5.1]).is_some(), "geseran terakhir yang pendek");
+        }
     }
 
     /// Yang terlalu panjang membuang yang terjauh dari layar pertama, dan mengakuinya.
