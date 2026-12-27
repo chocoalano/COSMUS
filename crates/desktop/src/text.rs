@@ -1927,6 +1927,8 @@ pub fn audit_action(action: &str) -> &str {
         "telegram.press" => "Menekan tombol kerja di Telegram",
         "telegram.show_result" => "Mengirim isi hasil ke Telegram",
         "task.delegate" => "Menugaskan agen lain dari sebuah hasil",
+        "task.go_on" => "Mengerjakan isi hasil yang disetujui",
+        "task.read_first" => "Membaca aplikasi untuk sebuah tugas",
         "telegram.forbid_approval" => "Mencabut izin menjawab dari chat",
         "telegram.approvals" => "Meminta daftar persetujuan dari Telegram",
         "telegram.run" => "Mengajukan run dari Telegram",

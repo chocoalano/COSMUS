@@ -55,6 +55,8 @@ pub(crate) struct Builder {
     /// Yang diminta dari agen sesudah semua langkahnya selesai membaca. Kosong berarti tanpa laporan.
     report: Entity<TextField>,
     reporter: Option<String>,
+    /// Tugas yang dilanjutkan laporannya.
+    continued: Option<String>,
 }
 
 impl Builder {
@@ -68,9 +70,9 @@ impl Builder {
     ) -> Self {
         let (steps, report) =
             definition.map(|definition| (definition.steps, definition.report)).unwrap_or_default();
-        let (asked, reporter) = match report {
-            Some(FlowReport { instructions, agent_id }) => (instructions, Some(agent_id)),
-            None => (String::new(), reporter),
+        let (asked, reporter, continued) = match report {
+            Some(FlowReport { instructions, agent_id, task_id }) => (instructions, Some(agent_id), task_id),
+            None => (String::new(), reporter, None),
         };
         let mut field = |id, kind, label, rows, chars| {
             cx.new(|cx| TextField::new(id, kind, label, label, chars, cx).rows(rows))
@@ -115,6 +117,7 @@ impl Builder {
                     .holding(&asked)
             }),
             reporter,
+            continued,
         }
     }
 
@@ -126,7 +129,10 @@ impl Builder {
         let instructions = self.report.read(cx).text().trim().to_owned();
         let report = match &self.reporter {
             _ if instructions.is_empty() || !self.reads() => None,
-            Some(agent_id) => Some(FlowReport { instructions, agent_id: agent_id.clone() }),
+            Some(agent_id) => {
+                let task_id = self.continued.clone();
+                Some(FlowReport { instructions, agent_id: agent_id.clone(), task_id })
+            }
             None => return Err(Notice::new(Tone::Attention, "Pilih agen yang menulis laporannya.")),
         };
         Ok(Definition::new(self.steps.clone()).reporting(report))

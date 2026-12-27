@@ -769,7 +769,7 @@ impl Served<'_> {
                 (self.limited(open, |open| self.obey(open, chat, text, update.id))?, Digest::of_text(text))
             }
             Event::Press { data, .. } => {
-                (self.limited(open, |open| self.decide(open, chat, data))?, Digest::of_text(data))
+                (self.limited(open, |open| self.decide(open, chat, data, update.id))?, Digest::of_text(data))
             }
             Event::Other => unreachable!("sudah dilewati di atas"),
         };
@@ -1005,10 +1005,16 @@ impl Served<'_> {
         Ok(Reply::about(run, |reference| Report::Cancelled { reference }))
     }
 
-    fn decide(&self, open: &mut Open, chat: &ChatPairing, data: &str) -> Result<Reply, StoreError> {
+    fn decide(
+        &self,
+        open: &mut Open,
+        chat: &ChatPairing,
+        data: &str,
+        update_id: i64,
+    ) -> Result<Reply, StoreError> {
         let workspace = &open.workspace;
         if let Some((act, asked)) = workspace.work_button(&self.by, data)? {
-            return explained(self.press(workspace, data, act, &asked));
+            return explained(self.press(workspace, data, act, &asked, update_id));
         }
         let expired = if chat.manages_team { Why::OldButton } else { Why::Expired };
         if let Some(why) = self.may(workspace, Ability::Approve, "telegram.decide")? {

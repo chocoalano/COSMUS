@@ -4,9 +4,9 @@
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use cosmus_app_core::{
-    AppError, AppGrant, AppService, Board, Errand, Hit, Model, ModelProfile, NewReview, OpenedWorkspace,
-    PAGE_CHARS, Part, Source, SuggestError, Task, TaskDraft, Terms, UsedSource, View, app_to_read, is_date,
-    new_id,
+    AppError, AppGrant, AppService, Board, Continued, Errand, Hit, Model, ModelProfile, NewReview,
+    OpenedWorkspace, PAGE_CHARS, Part, Source, SuggestError, Task, TaskDraft, Terms, UsedSource, View,
+    app_to_read, is_date, new_id,
     rules::{
         Ability, Decision, INSTRUCTION_CHARS, NOTE_CHARS, Priority, Role, Route, TITLE_CHARS, TaskStatus,
         Template,
@@ -512,7 +512,8 @@ impl Shell {
         if let (Some(target_id), Some(text)) = (source, self.written(cx)) {
             match form.agent_id {
                 Some(agent_id) => {
-                    self.read_first(Errand { project_id, target_id, agent_id, text }, window, cx);
+                    let errand = Errand { project_id, target_id, agent_id, text, task_id: None };
+                    self.read_first(errand, window, cx);
                 }
                 None => {
                     let text = "Pilih agen yang menulis laporannya.";
@@ -704,6 +705,48 @@ impl Shell {
             shell.notice = Some(Notice::new(Tone::Good, text));
         };
         self.act("Menyimpan keputusan…", work, then, window, cx);
+    }
+
+    /// Menyetujui hasilnya, lalu mengerjakan isinya sebagai tugas baru.
+    pub(crate) fn accept_and_go_on(&mut self, run_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(expected_version) = self.chosen_task().map(|task| task.version) else { return };
+        let Some(note) = self.desk.as_ref().map(|desk| desk.note.read(cx).text().to_owned()) else { return };
+        let work = move |app: &AppService| {
+            let decision = Decision::Approved;
+            app.accept_and_go_on(&NewReview { run_id: &run_id, expected_version, decision, note: &note })
+        };
+        self.act("Menyimpan keputusan…", work, Self::continue_with, window, cx);
+    }
+
+    /// Mengerjakan isi hasil yang sudah disetujui sebelumnya.
+    pub(crate) fn go_on(&mut self, run_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let work = move |app: &AppService| app.go_on(&run_id);
+        self.act("Membuat tugas lanjutan…", work, Self::continue_with, window, cx);
+    }
+
+    /// Membuka tugas lanjutannya, dan langsung menyiapkan pembacaan aplikasinya bila bahannya belum ada.
+    fn continue_with(&mut self, next: Continued, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_task(next.task_id.clone(), window, cx);
+        let text = "Disetujui. Ini tugas lanjutannya, dengan hasil tadi sebagai bahannya.";
+        self.notice = Some(Notice::new(Tone::Good, text));
+        if next.reads_first && self.may(Ability::Automate) && self.offers(Part::Apps) {
+            self.read_into(next.task_id, window, cx);
+        }
+    }
+
+    /// Melihat aplikasi yang belum dibaca untuk sebuah tugas, lalu langsung menanyakan persetujuannya.
+    pub(crate) fn read_into(&mut self, task_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let note = self.desk.as_ref().map(|desk| desk.note.read(cx).text().to_owned()).unwrap_or_default();
+        let key = new_id();
+        let work = async move |feed: Arc<Feed>| feed.app.read_into_task(&task_id, &note, &key).await;
+        let then = |shell: &mut Self, asked, window: &mut Window, cx: &mut Context<Self>| match asked {
+            Ok(run) => {
+                shell.forget_choices(window, cx);
+                shell.open_consent(run, window, cx);
+            }
+            Err(error) => shell.notice = Some(text::app_error(&error)),
+        };
+        self.run_async("Melihat aplikasinya…", work, then, window, cx);
     }
 
     pub(crate) fn show_run(&mut self, id: String, cx: &mut Context<Self>) {

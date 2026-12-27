@@ -63,7 +63,7 @@ pub use cosmus_approval::{
     Action, App, Control, ControlKind, Denied as StepDenied, Expect, Mark, Pane, Place as Side, Plan,
     PlanError as RejectedPlan, Signer, Standing, Step, Stop, Way, standing,
 };
-pub use cosmus_domain::errand::{names_a_talk_app, wants_reading};
+pub use cosmus_domain::errand::{talk_app, wants_reading};
 pub use cosmus_domain::model::{Device, Fit, Level, Reason};
 pub use cosmus_domain::{
     OfficeView, SessionState, Tenant, Theme,
@@ -90,8 +90,8 @@ pub use cosmus_storage_sqlite::{
     Activity, ActivityFilter, ActivityKind, ActivityPage, Affected, Agent, AgentDraft, AgentLoad, AgentRole,
     AppGrant, AppSight, Archive, ArchivedTask, Ask, AskedReport, Assignment, AuditEntry, BackupState,
     BotLink, Call, ChatMessage, ChatPairing, CloudModel, CopyKind, CrewError, DeviceSettings, Document,
-    EgressRefusal, Fire, Flow, FlowStep, HandOver, Hit, Impact, InstalledModel, Item, Ledger, LedgerEntry,
-    LedgerFilter, LocalCopy, Made, ModelProfile, NOTHING_LEFT, NewReview, News, Notification,
+    EgressRefusal, Fire, Flow, FlowStep, HandOver, Hit, Impact, InstalledModel, Item, Lack, Ledger,
+    LedgerEntry, LedgerFilter, LocalCopy, Made, ModelProfile, NOTHING_LEFT, NewReview, News, Notification,
     NotificationSource, OfficePreferences, Outcome, Place, Planned, PlannedTask, Principal, Project, Pulse,
     ReportOf, ReportPolicy, Restored, RoleDraft, Rule, RuleAction, RuleDraft, RuleMatch, Run, Schedule,
     Source, StoreError, Subject, Task, TaskDetail, TaskDraft, Terms, TransferSource, TransferState,
@@ -119,7 +119,7 @@ pub use readiness::{Reader, Readiness};
 pub use scope::Part;
 pub use settings::{Offered, Settings, SettingsError, parse_env};
 pub use sync::sync_service;
-pub use team::proposed_orders;
+pub use team::{Continued, proposed_orders};
 use telegram::Line;
 pub use telegram::{BotError, Pairing, Reach, Telegram, managing_team};
 use transfers::Errands;

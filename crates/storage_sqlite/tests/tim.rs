@@ -1,5 +1,5 @@
 //! Chat yang mengelola tim: izinnya, kabarnya, hasil dari aplikasi lain, persetujuan, pengiriman ke cloud, dan tugas
-//! dari agen lain. AC-07, AC-18, AC-20, AC-23. T112 sampai T116.
+//! dari agen lain. AC-07, AC-18, AC-20, AC-23. T112 sampai T116, T118, dan T119.
 
 mod common;
 
@@ -14,8 +14,8 @@ use cosmus_domain::{
     work::{Decision, Provider, Role, TaskStatus, Template},
 };
 use cosmus_storage_sqlite::{
-    Actor, Button, Does, EgressRefusal, Finish, How, Limits, NewConnection, NewProof, NewReview, NewRole,
-    RunRequest, SendEnd, StepEnd, StoreError, TaskDraft, Workspace,
+    Actor, Button, Does, EgressRefusal, Finish, How, Limits, NewConnection, NewDocument, NewProof, NewReview,
+    NewRole, RunRequest, SendEnd, Source, StepEnd, StoreError, TaskDraft, Wanted, Workspace,
 };
 use cosmus_telegram_bridge::{
     Bot, Report, Sender, Team, reference,
@@ -306,7 +306,8 @@ fn every_step_of_a_task_is_told_and_its_result_arrives_whole() {
     assert_eq!(whole.matches("tidak boleh terpotong").count(), 200);
     let (last, before) = parts.split_last().unwrap();
     assert!(before.iter().all(|letter| letter.keys.is_empty()));
-    assert_eq!(last.keys.len(), 1);
+    let keys: Vec<_> = last.keys.iter().map(|(does, _)| *does).collect();
+    assert_eq!(keys, [Does::Act(Act::AcceptResult), Does::Act(Act::AcceptAndGoOn)]);
     assert!(room.news(4).is_empty(), "tidak dikirim dua kali");
 
     let accept = last.key(Does::Act(Act::AcceptResult));
@@ -314,7 +315,7 @@ fn every_step_of_a_task_is_told_and_its_result_arrives_whole() {
     let by = Actor { principal_id: &stranger.id, ..room.at(5) };
     assert!(room.ws().press(&by, accept).is_err());
     assert!(matches!(room.ws().press(&room.at(5), "tebakan"), Err(StoreError::Missing)));
-    assert_eq!(room.ws().press(&room.at(5), accept).unwrap(), Act::AcceptResult);
+    assert_eq!(room.ws().press(&room.at(5), accept).unwrap(), None);
     assert_eq!(room.status(&task), TaskStatus::Approved);
     assert!(room.ws().press(&room.at(6), accept).is_err(), "sekali pakai");
     let news = room.news(6);
@@ -382,7 +383,7 @@ fn what_came_from_an_app_waits_for_a_button_wherever_it_travels() {
     room.ws().resend_result(&room.at(62), &third).unwrap();
     assert!(room.sent(62).iter().all(|letter| !letter.text.contains("45 ribu")), "juga bila diminta lagi");
 
-    assert_eq!(room.ws().press(&room.at(63), held.key(Does::Act(Act::ShowResult))).unwrap(), Act::ShowResult);
+    assert_eq!(room.ws().press(&room.at(63), held.key(Does::Act(Act::ShowResult))).unwrap(), None);
     let shown = room.sent(63);
     assert!(shown.len() == 1 && shown[0].text.contains(SECRET), "{shown:?}");
     assert_eq!(room.studio.count("audit_events WHERE action = 'telegram.show_result'"), 1);
@@ -635,7 +636,7 @@ fn a_chat_that_lost_its_say_sends_nothing() {
 
     let offer = Offer::new();
     let (_, decline) = offer.asked(2);
-    assert_eq!(offer.room.ws().press(&offer.room.at(3), &decline).unwrap(), Act::DeclineCloud);
+    assert_eq!(offer.room.ws().press(&offer.room.at(3), &decline).unwrap(), None);
     // Tugasnya berubah sebelum pertanyaannya terkirim.
     let (room, task) = (&offer.room, &offer.question.task_id);
     room.ws().tell_chat("lama", Team::Cloud(offer.question.clone()), T0 + 4).unwrap();
@@ -679,10 +680,11 @@ fn only_a_finished_run_is_reported_and_never_in_the_cloud_by_itself() {
         digest: &question.digest,
     };
     let agent = room.studio.agents[0].as_str();
-    let refused = room.ws().create_report(&due[0], ("Rangkum.", agent), Some(&how), T0 + 3);
+    let wanted = Wanted { instructions: "Rangkum.", agent_id: agent, task_id: None };
+    let refused = room.ws().create_report(&due[0], wanted, Some(&how), T0 + 3);
     assert_eq!(denied(refused), Denied::PresenceRequired);
     assert_eq!((room.studio.count("flow_reports"), room.studio.count("task_runs")), (0, 0));
-    room.ws().create_report(&due[0], ("Rangkum.", agent), None, T0 + 4).unwrap();
+    room.ws().create_report(&due[0], wanted, None, T0 + 4).unwrap();
     assert_eq!((room.studio.count("flow_reports"), room.studio.count("task_runs")), (1, 0));
 }
 
@@ -775,6 +777,277 @@ fn the_lists_show_who_does_what() {
     assert!(sent[0].text.contains("Raka · ") && sent[0].text.contains("Mengerjakan “Naskah”"));
     assert!(sent[0].text.contains("1 perlu ditinjau") && sent[0].text.contains("Sari · "));
     assert!(sent[1].text.contains("Brief") && sent[1].text.contains(reference(&busy)));
+}
+
+// Melanjutkan tugas
+
+impl Letter {
+    fn acts(&self) -> Vec<Act> {
+        let act = |(does, _): &(Does, String)| if let Does::Act(act) = does { Some(*act) } else { None };
+        self.keys.iter().filter_map(act).collect()
+    }
+
+    fn act(&self, act: Act) -> &str {
+        self.key(Does::Act(act))
+    }
+}
+
+impl Room {
+    /// Pembacaan aplikasi yang diajukan untuk melanjutkan `task`.
+    fn reading_for(&mut self, task: &str, after: i64) -> String {
+        let workflow =
+            self.ws().create_workflow(&self.at(0), &self.studio.project, "Baca", &new_id()).unwrap();
+        let definition = format!(r#"{{"schema":1,"report":{{"task_id":"{task}"}}}}"#);
+        let version = self.ws().save_workflow_version(&self.at(0), &workflow, 1, &definition).unwrap();
+        self.ws().activate_workflow(&self.at(0), &workflow, 2, &version).unwrap();
+        self.version = version;
+        let plan =
+            Plan { definition_digest: Digest::of_text(&definition).to_string(), ..self.plan(vec![read()]) };
+        self.ws().request_flow(&self.at(after), &plan, EPOCH, &new_id()).unwrap()
+    }
+
+    /// Pembacaannya selesai, dan bacaannya diberikan. Hasilnya tugas yang menerimanya.
+    fn read_out(&self, run: &str, task: &str, after: i64) -> String {
+        let at = T0 + after;
+        self.sql(&format!(
+            "UPDATE workflow_runs SET status = 'succeeded', finished_at_ms = {at} WHERE id = '{run}'"
+        ));
+        let due = self.ws().due_reports(at).unwrap();
+        let agent_id = self.studio.agents[1].as_str();
+        let wanted = Wanted { instructions: "Tulis hasilnya.", agent_id, task_id: Some(task) };
+        self.ws().create_report(&due[0], wanted, None, at).unwrap()
+    }
+
+    fn unoffered(&self, after: i64) -> Vec<String> {
+        let tasks = self.ws().unoffered_tasks(&self.at(after)).unwrap();
+        tasks.into_iter().map(|task| task.id).collect()
+    }
+
+    fn followers(&self) -> Vec<String> {
+        let ready = self.ws().followers(&self.studio.owner.id).unwrap();
+        ready.into_iter().map(|task| task.task_id).collect()
+    }
+}
+
+/// Keluhan yang melahirkannya: rencana yang disetujui tidak pernah dikerjakan.
+#[test]
+fn an_approved_plan_is_carried_out_by_the_same_agent() {
+    let room = Room::in_charge();
+    let task = room.task("Rencana promosi", &[]);
+    let run = room.finished(&task, "Rencananya: tulis tiga naskah kopi.", 2);
+    let news = room.news(2);
+    let last = news.last().unwrap();
+    assert!(last.text.contains("Setujui dan kerjakan juga membuat tugas lanjutan"), "{}", last.text);
+    let next = room.ws().press(&room.at(3), last.act(Act::AcceptAndGoOn)).unwrap().unwrap();
+    assert_eq!((room.status(&task), room.status(&next)), (TaskStatus::Approved, TaskStatus::Ready));
+    let (old, new) = (room.studio.seen(&task), room.studio.seen(&next));
+    assert_eq!((new.title.as_str(), &new.agent_id), ("Kerjakan: Rencana promosi", &old.agent_id));
+    assert!(new.instructions.ends_with(&old.instructions) && new.instructions.contains("bukan rencana baru"));
+    assert_eq!(
+        room.followers(),
+        std::slice::from_ref(&next),
+        "langsung dikerjakan bila modelnya ada di perangkat ini"
+    );
+    assert_eq!(room.unoffered(3), std::slice::from_ref(&next), "atau ditawarkan ke cloud");
+    let code = reference(&next);
+    let told = format!("Raka · {}\nMenerima “Kerjakan: Rencana promosi” ({code}).", room.role("Raka"));
+    assert!(room.news(4).iter().any(|letter| letter.text == told), "tidak disebut dari dirinya sendiri");
+
+    room.studio.start(&next, 5);
+    let job = room.ws().claim_run(T0 + 5).unwrap().unwrap();
+    assert_eq!(job.inputs[0].text, "Rencananya: tulis tiga naskah kopi.");
+    room.ws().finish_run(&job.run_id, Finish::Succeeded { text: "Tiga naskahnya." }, T0 + 5).unwrap();
+
+    // Satu hasil dilanjutkan satu kali, dan judulnya tidak bertumpuk.
+    assert!(!room.ws().task_detail(&task).unwrap().can_go_on);
+    assert!(matches!(room.ws().go_on(&room.at(6), &run), Err(StoreError::InvalidState)));
+    room.studio.review(&next, &job.run_id, Decision::Approved);
+    assert!(room.ws().task_detail(&next).unwrap().can_go_on);
+    let third = room.ws().go_on(&room.at(60), &job.run_id).unwrap();
+    let third = room.studio.seen(&third);
+    assert_eq!((third.title, third.instructions), (new.title, new.instructions));
+    assert_eq!(room.studio.count("audit_events WHERE action = 'task.go_on'"), 2);
+}
+
+#[test]
+fn only_an_approved_result_goes_on() {
+    let room = Room::in_charge();
+    let task = room.task("Rencana promosi", &[]);
+    let run = room.finished(&task, "Rencananya.", 2);
+    let expected_version = room.studio.seen(&task).version;
+    let decision = Decision::RevisionRequested;
+    let review = NewReview { run_id: &run, expected_version, decision, note: "Tambahkan harga." };
+    assert!(matches!(room.ws().accept_and_go_on(&room.at(3), &review), Err(StoreError::InvalidState)));
+    assert!(matches!(room.ws().go_on(&room.at(3), &run), Err(StoreError::InvalidState)));
+    assert_eq!((room.studio.count("tasks"), room.status(&task)), (1, TaskStatus::Review));
+
+    // Laporan dari aplikasi sudah berisi hasil akhirnya.
+    let report = room.task("Laporan: Kabar toko", &[]);
+    room.mark_as_report(&report);
+    let run = room.finished(&report, SECRET, 4);
+    room.studio.review(&report, &run, Decision::Approved);
+    assert!(!room.ws().task_detail(&report).unwrap().can_go_on);
+    assert!(matches!(room.ws().go_on(&room.at(60), &run), Err(StoreError::InvalidState)));
+}
+
+/// T118. Hasil tanpa bahan mengakuinya, dan lanjutannya tidak mulai sendiri sebelum aplikasinya dibaca.
+#[test]
+fn a_result_written_without_its_app_says_so_and_waits_for_reading() {
+    let mut room = Room::in_charge();
+    let task = room.task("Rangkum semua isi Obrolan", &[]);
+    let lack = room.ws().lack_of(&task).unwrap().unwrap();
+    assert_eq!((lack.app.as_str(), &lack.target_id), ("Obrolan", &Some(room.target.id.clone())));
+    room.finished(&task, "Laporannya belum ada, karena isi obrolannya tidak ada di bahan.", 2);
+    let news = room.news(2);
+    let last = news.last().unwrap();
+    assert!(last.text.contains("Bahan belum ada: hasil ini ditulis tanpa membaca Obrolan."), "{}", last.text);
+    assert_eq!(last.acts(), [Act::ReadAndGoOn, Act::AcceptResult, Act::AcceptAndGoOn]);
+
+    let next = room.ws().press(&room.at(3), last.act(Act::AcceptAndGoOn)).unwrap().unwrap();
+    assert!(room.ws().lack_of(&next).unwrap().is_some_and(|lack| lack.run_id.is_none()));
+    assert!(room.followers().is_empty() && room.unoffered(3).is_empty(), "tidak bekerja tanpa bahan");
+    let run = room.reading_for(&next, 4);
+    assert_eq!(
+        room.ws().lack_of(&next).unwrap().unwrap().run_id,
+        Some(run.clone()),
+        "tidak diajukan dua kali"
+    );
+    assert_eq!(room.read_out(&run, &next, 5), next, "bacaannya masuk ke tugas yang sama");
+    assert_eq!((room.studio.count("tasks"), room.ws().lack_of(&next).unwrap()), (2, None));
+    assert_eq!(room.unoffered(6), std::slice::from_ref(&next));
+    room.finished(&next, SECRET, 7);
+    let news = room.news(7);
+    assert!(news.iter().all(|letter| !letter.text.contains("45 ribu")), "{news:?}");
+    assert_eq!(news.last().unwrap().acts(), [Act::ShowResult]);
+}
+
+/// Tugas yang sama dikerjakan lagi dengan isinya, tanpa menyetujui hasil yang belum punya bahan.
+#[test]
+fn reading_the_app_later_reopens_the_same_task() {
+    let mut room = Room::in_charge();
+    let task = room.task("Rangkum semua isi Obrolan", &[]);
+    room.finished(&task, "Belum bisa dikerjakan.", 2);
+    let news = room.news(2);
+    let read = news.last().unwrap().act(Act::ReadAndGoOn);
+    assert_eq!(room.ws().press(&room.at(3), read).unwrap(), Some(task.clone()));
+    assert_eq!((room.status(&task), room.studio.count("tasks")), (TaskStatus::RevisionRequested, 1));
+    assert_eq!(room.studio.count("xp_events"), 0);
+    assert!(room.unoffered(3).is_empty(), "menunggu bacaannya");
+    let run = room.reading_for(&task, 4);
+    assert_eq!(room.read_out(&run, &task, 5), task);
+    assert_eq!(room.unoffered(6), std::slice::from_ref(&task));
+    room.studio.start(&task, 7);
+    let job = room.ws().claim_run(T0 + 7).unwrap().unwrap();
+    assert!(job.revision.unwrap().note.contains("Tulis hasil lengkapnya"));
+    room.ws().finish_run(&job.run_id, Finish::Succeeded { text: SECRET }, T0 + 7).unwrap();
+    assert!(room.unoffered(8).is_empty(), "bacaannya sudah dipakai");
+
+    // Catatan orangnya ikut, dan yang bahannya sudah ada tidak bisa dibuka lagi lewat jalan ini.
+    assert!(matches!(room.ws().reopen_for_reading(&room.at(8), &task, ""), Err(StoreError::InvalidState)));
+    let other = room.task("Laporkan isi Obrolan", &[]);
+    let first = room.finished(&other, "Belum ada.", 9);
+    room.ws().reopen_for_reading(&room.at(10), &other, "Urutkan per orang.").unwrap();
+    let detail = room.ws().task_detail(&other).unwrap();
+    let note = &detail.runs.iter().find(|run| run.id == first).unwrap().review.as_ref().unwrap().note;
+    assert!(note.starts_with("Urutkan per orang.\n\n") && note.contains("dari isi yang dibaca"), "{note}");
+}
+
+/// Bacaan untuk tugas yang sudah berubah nasibnya tetap menjadi laporan, bukan hilang atau masuk ke tempat lain.
+#[test]
+fn a_reading_never_lands_in_a_task_that_cannot_take_it() {
+    for fate in ["deleted", "approved", "elsewhere", "running"] {
+        let mut room = Room::in_charge();
+        let task = room.task("Rangkum semua isi Obrolan", &[]);
+        let run = room.reading_for(&task, 2);
+        match fate {
+            "deleted" => {
+                let version = room.studio.seen(&task).version;
+                room.ws().archive_task(&room.at(3), &task, version, &[]).unwrap();
+                room.ws().delete_task(&room.at(4), &task, version + 1, &[]).unwrap();
+            }
+            "approved" => {
+                let done = room.finished(&task, "Belum ada.", 3);
+                room.studio.review(&task, &done, Decision::Approved);
+            }
+            "elsewhere" => {
+                let other = room.ws().create_project(&room.at(3), "Lain", &new_id()).unwrap();
+                room.sql(&format!("UPDATE tasks SET project_id = '{other}' WHERE id = '{task}'"));
+            }
+            _ => {
+                room.studio.start(&task, 3);
+            }
+        }
+        let made = room.read_out(&run, &task, 60);
+        assert_ne!(made, task, "{fate}");
+        let title = room.text(&format!("SELECT title FROM tasks WHERE id = '{made}'"));
+        assert_eq!((title.as_str(), room.studio.count("flow_reports")), ("Laporan: Baca", 1), "{fate}");
+    }
+}
+
+/// Tanpa izin aplikasinya, yang ditawarkan hanya yang tidak buntu.
+#[test]
+fn an_app_that_is_not_allowed_yet_offers_no_dead_end() {
+    let room = Room::in_charge();
+    let task = room.task("Rangkum grup Slack hari ini", &[]);
+    let lack = room.ws().lack_of(&task).unwrap().unwrap();
+    assert_eq!((lack.app.as_str(), lack.target_id), ("Slack", None));
+    room.finished(&task, "Belum ada bahannya.", 2);
+    let news = room.news(2);
+    let last = news.last().unwrap();
+    assert!(last.text.contains("Izinkan Slack dulu di halaman Workflow di komputer"), "{}", last.text);
+    assert_eq!(last.acts(), [Act::AcceptResult]);
+}
+
+#[test]
+fn material_that_is_there_or_on_its_way_is_not_missing() {
+    let room = Room::in_charge();
+    // Tidak meminta apa pun dibaca, atau menyebut aplikasinya hanya sebagai tujuan.
+    for title in ["Tulis caption untuk Obrolan", "Rangkum penjualan lalu kirim ke Obrolan", "Rangkum rapat"] {
+        assert_eq!(room.ws().lack_of(&room.task(title, &[])).unwrap(), None, "{title}");
+    }
+    // Hasil tugas sebelumnya masih ditunggu, lalu datang dari aplikasi.
+    let report = room.task("Laporan: Kabar toko", &[]);
+    room.mark_as_report(&report);
+    let next = room.task("Rangkum isi Obrolan", std::slice::from_ref(&report));
+    assert_eq!(room.ws().lack_of(&next).unwrap(), None);
+    let run = room.finished(&report, SECRET, 3);
+    room.studio.review(&report, &run, Decision::Approved);
+    assert_eq!(room.ws().lack_of(&next).unwrap(), None);
+    // Hasil sebelumnya datang, tetapi juga tanpa bahan.
+    let empty = room.task("Rencana", &[]);
+    let after = room.task("Rangkum isi Obrolan", std::slice::from_ref(&empty));
+    let run = room.finished(&empty, "Belum ada.", 60);
+    room.studio.review(&empty, &run, Decision::Approved);
+    assert!(room.ws().lack_of(&after).unwrap().is_some());
+    // Orangnya memilih dokumen sebagai bahannya.
+    let copy = NewDocument { title: "Salinan obrolan", kind: "text", text: "Budi: harga 45 ribu" };
+    room.ws().import_document(&room.at(61), &room.studio.project, &copy, &new_id()).unwrap();
+    let version_id = room.ws().documents(&room.studio.project).unwrap().remove(0).latest.id;
+    let source = Source { version_id, start: 0, end: 4 };
+    room.studio.try_start(&after, 61, &[source], &new_id()).unwrap();
+    let run = room.ws().claim_run(T0 + 61).unwrap().unwrap().run_id;
+    room.ws().finish_run(&run, Finish::Succeeded { text: "Rangkumannya." }, T0 + 61).unwrap();
+    assert_eq!(room.ws().lack_of(&after).unwrap(), None);
+}
+
+/// Lanjutannya tetap tahu asal bahannya, walaupun hubungannya dilepas.
+#[test]
+fn work_that_goes_on_from_an_app_keeps_hiding_its_words() {
+    let room = Room::in_charge();
+    let report = room.task("Laporan: Kabar toko", &[]);
+    room.mark_as_report(&report);
+    let run = room.finished(&report, SECRET, 3);
+    room.studio.review(&report, &run, Decision::Approved);
+    let plan = room.task("Rencana balasan", std::slice::from_ref(&report));
+    let run = room.finished(&plan, "Rencana: balas 45 ribu", 60);
+    room.news(60);
+    room.studio.review(&plan, &run, Decision::Approved);
+    let next = room.ws().go_on(&room.at(61), &run).unwrap();
+    room.sql("DELETE FROM task_dependencies");
+    room.finished(&next, "Balasan: 45 ribu", 62);
+    let news = room.news(62);
+    assert!(news.iter().all(|letter| !letter.text.contains("45 ribu")), "{news:?}");
+    assert_eq!(news.last().unwrap().acts(), [Act::ShowResult]);
 }
 
 // Mencari tugas

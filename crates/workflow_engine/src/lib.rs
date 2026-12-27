@@ -64,6 +64,15 @@ pub struct Definition {
 pub struct Report {
     pub instructions: String,
     pub agent_id: String,
+    /// Tugas yang dilanjutkan dengan bacaannya. Kosong untuk tugas baru.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+}
+
+impl Report {
+    pub fn new(instructions: impl Into<String>, agent_id: impl Into<String>) -> Self {
+        Self { instructions: instructions.into(), agent_id: agent_id.into(), task_id: None }
+    }
 }
 
 /// Nasib satu langkah di antara dua versi.
@@ -171,11 +180,12 @@ impl Definition {
         })
     }
 
-    fn can_report(&self, Report { instructions, agent_id }: &Report) -> bool {
+    fn can_report(&self, Report { instructions, agent_id, task_id }: &Report) -> bool {
         self.steps.iter().any(|step| step.action.is_reading())
             && !instructions.trim().is_empty()
             && is_note(instructions, NOTE_CHARS)
             && !agent_id.is_empty()
+            && task_id.as_deref() != Some("")
     }
 
     fn can_repeat(&self, Again { first, last, times }: Again) -> bool {

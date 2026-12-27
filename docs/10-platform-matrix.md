@@ -266,7 +266,7 @@ Waktu di mesin uji, build pengembangan: daftar jendela 27 ms, gambar 37 ms, dan 
 
 Pengenal tulisan macOS beberapa kali gagal dimuat di mesin uji ini pada 26 Desember 2026. Program kecil yang hanya memanggil Vision gagal dengan kesalahan yang sama (`e5rtError 13`), dengan Neural Engine, GPU, maupun CPU, sesudah menunggu 65 sampai 108 detik. Saat itu swap terpakai 16,6 dari 17,4 GB. Pada hari yang sama pukul 17.35, dengan memori yang longgar 51 persen, pengenalnya bekerja lagi tanpa Mac dimulai ulang: gambar bawaan terbaca sesudah 55 detik, lalu 89 ms untuk pembacaan berikutnya, dan ketiga belas pemeriksaan pada jendela asli lulus. Kekurangan memori tetap dugaan. Sejak itu COSMUS memeriksa pengenalnya sendiri, mencoba lagi dengan jeda 30 detik sampai 10 menit, dan tidak menyebut otomasi siap sebelum pemeriksaannya lolos.
 
-Membaca sambil menggulir dan membuka percakapan menurut namanya diuji pada jendela milik tes sendiri (`platform_bridge/tests/gulir_macos.rs`). Laporan dari hasil bacaannya diuji di `app_core/tests/laporan.rs`. Usulan langkah dari model tidak menawarkan keduanya.
+Membaca sambil menggulir dan membuka percakapan menurut namanya diuji pada jendela milik tes sendiri (`platform_bridge/tests/gulir_macos.rs`). Tes itu menggulir dan mengklik sungguhan, jadi hanya dijalankan di mesin CI. Pada 27 Desember 2026 ia lulus tiga kali berturut-turut di macOS 26, dan pemeriksaan nama kembar serta judul percakapan tertangkap ketika dimatikan. Satu kelemahan yang diketahui: dua pesan pendek yang isinya sama persis dan berjarak tepat satu guliran bisa terbaca sebagai satu. Laporan dari hasil bacaannya diuji di `app_core/tests/laporan.rs`. Usulan langkah dari model tidak menawarkan keduanya.
 
 Yang sengaja belum ada: mengetik dan menekan di browser, menyeret, pintasan papan ketik, ikon tanpa tulisan, dan rencana yang dijalankan tanpa ditinjau.
 
@@ -324,7 +324,7 @@ Untuk membuktikan tesnya bisa gagal, 80 perubahan yang masing-masing mematikan s
 | Judul berisi kunci, tautan, atau sebutan akun | Disamarkan |
 | Ruang kerja dipulihkan dari cadangan | Bot mati dan chat dicabut |
 
-Chat yang diizinkan mengelola tim diuji terpisah, di `storage_sqlite/tests/tim.rs`, `app_core/tests/kelola_tim.rs`, dan `desktop/tests/telegram.rs`:
+Chat yang diizinkan mengelola tim diuji terpisah, di `storage_sqlite/tests/tim.rs`, `app_core/tests/kelola_tim.rs`, `app_core/tests/laporan.rs`, dan `desktop/tests/{telegram,pekerjaan,usulan}.rs`:
 
 | Yang diuji | Hasil |
 | --- | --- |
@@ -336,8 +336,13 @@ Chat yang diizinkan mengelola tim diuji terpisah, di `storage_sqlite/tests/tim.r
 | Pemulihan dari cadangan | Izin mengelola tim dan tombolnya terhapus |
 | Tugas yang menyebut aplikasi | Percakapannya ditanyakan dulu. Agen baru bekerja setelah isinya dibaca |
 | Aplikasi yang belum diizinkan, tidak terbaca, atau COSMUS terkunci | Dijelaskan, tanpa tugas, run, atau panggilan model |
+| **Setujui dan kerjakan**, di aplikasi dan di chat | Hasilnya disetujui dan satu tugas lanjutan dikerjakan agen yang sama. Isi aplikasi lain tetap tertahan. **Setujui** saja tidak memulai apa pun |
+| Hasil yang ditulis tanpa isi aplikasinya | Ditandai **Bahan belum ada**. Sesudah aplikasinya dibaca, tugas yang sama dikerjakan lagi, dan tidak lahir tugas kedua |
+| Tugas yang dihapus, disetujui, dipindah, atau dikerjakan selagi aplikasinya dibaca | Bacaannya menjadi laporan tersendiri, dan tugas itu tidak berubah |
 
 Dua puluh dua kontrolnya dimatikan satu per satu pada 27 Desember 2026. Lima lolos pada percobaan pertama. Empat adalah celah tes: jejak lewat penugasan, bahan yang sudah dihapus, menugaskan tanpa persetujuan, dan laporan dari run yang tidak selesai. Tesnya dilengkapi, lalu keempatnya tertangkap. Yang kelima, isi cloud yang berubah, dijaga lapis kedua di penyimpanan, dan tertangkap ketika kedua lapisnya dimatikan.
+
+Delapan belas kontrol untuk **Setujui dan kerjakan** dan **Bahan belum ada** juga dimatikan satu per satu pada hari yang sama. Tujuh belas tertangkap. Yang lolos, tugas yang sudah dihapus, dijaga lapis kedua karena tugas selalu diarsipkan sebelum dihapus, dan tertangkap ketika kedua lapisnya dimatikan.
 
 Mengenali daftar percakapan diuji pada letak tulisan buatan tes. WhatsApp yang asli belum pernah dibaca, karena izin Perekaman Layar dan Aksesibilitasnya diberikan orang.
 
@@ -395,6 +400,7 @@ cargo test -p cosmus-platform-bridge --test buka_macos -- --ignored # membuka da
 cargo run -p cosmus-desktop --example gambar -- /tmp/layar otomasi  # gambar layar otomasi saja
 cargo run -p cosmus-desktop --example gambar -- /tmp/layar lewat-layar # gambar layar untuk bekerja lewat layar saja
 cargo test -p cosmus-platform-bridge --test layar_macos             # membaca, mengetik, dan menekan di jendela tes yang asli
+cargo run -p cosmus-desktop --example gambar -- /tmp/layar bahan    # gambar hasil tanpa bahan dan tugas lanjutannya
 cargo run -p cosmus-desktop --example gambar -- /tmp/layar inbox    # gambar layar Inbox saja
 cargo run -p cosmus-desktop --example gambar -- /tmp/layar telegram # gambar layar Telegram saja
 cargo run -p cosmus-platform-bridge --example sesi                  # kunci layar selama program berjalan

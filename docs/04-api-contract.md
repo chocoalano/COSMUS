@@ -87,7 +87,9 @@ PIN dimasukkan lewat dialog native dan hanya diteruskan sebagai handle. Tidak ad
 | `POST /v1/workspaces/{w}/tasks/{t}/runs` | `expected_version, route, model_profile_id?, expected_profile_version?, context[], limits?, egress_digest?` | `202` run `queued` dan snapshot model/rute. |
 | `GET /v1/workspaces/{w}/runs/{r}` | — | `200` status, hasil bila berhasil, penggunaan per panggilan dan rujukan versi. |
 | `POST /v1/workspaces/{w}/runs/{r}/cancel` | `reason?` | `202` permintaan pembatalan; status akhir diamati lewat run/event. |
-| `POST /v1/workspaces/{w}/runs/{r}/review` | `expected_version, decision, note?` | `200` keputusan, status tugas, dan `xp_awarded`. Revisi atas pengerjaan di perangkat ini langsung mengantrekan run baru. Dengan `delegate`, persetujuannya juga membuat tugas yang diusulkan hasil itu untuk agen lain. |
+| `POST /v1/workspaces/{w}/runs/{r}/review` | `expected_version, decision, note?` | `200` keputusan, status tugas, dan `xp_awarded`. Revisi atas pengerjaan di perangkat ini langsung mengantrekan run baru. Dengan `delegate`, persetujuannya juga membuat tugas yang diusulkan hasil itu untuk agen lain. Dengan `go_on`, persetujuannya juga membuat satu tugas lanjutan untuk agen yang sama, dengan hasil itu sebagai bahannya. |
+| `POST /v1/workspaces/{w}/runs/{r}/go-on` | — | `201` satu tugas lanjutan dari hasil yang sudah disetujui. `INVALID_STATE` bila hasilnya bukan yang disetujui, atau lanjutannya sudah ada. |
+| `POST /v1/workspaces/{w}/tasks/{t}/read-first` | `note?, request_key` | `201` run `pending_approval` yang membaca aplikasi untuk tugas yang bahannya belum ada. Hasil yang sedang ditinjau dikembalikan sebagai revisi. Yang sudah diajukan dikembalikan apa adanya. Sesudah selesai, tugas yang sama dikerjakan lagi dengan isinya. |
 | `GET /v1/workspaces/{w}/schedules` | — | `200` jadwal yang belum dihapus, saat berikutnya, dan lima hasil terakhir. |
 | `POST /v1/workspaces/{w}/projects/{p}/schedules` | `work, timing, catches_up, request_key` | `201` jadwal aktif. `work` berisi workflow dengan jawabannya, atau tugas dengan cuplikannya. Jawaban yang tidak cocok dengan workflow-nya dan waktu yang sudah lewat ditolak dengan `INVALID_INPUT`. |
 | `PUT /v1/workspaces/{w}/schedules/{s}` | `expected_version, work, timing, catches_up` | `200` jadwal terbaru. Workflow yang dijadwalkan tidak bisa diganti dengan workflow lain. |
@@ -317,11 +319,11 @@ Perintah berikut hanya dilayani untuk chat yang mengelola tim. Kode tugas adalah
 | `/task <agen> <tugas>` atau `@agen tugas` | Buat tugas di proyek **Dari Telegram** dan kerjakan di perangkat ini. Tanpa model lokal, pengirimannya ke cloud ditanyakan. Bila tugasnya menyebut aplikasi terdaftar sebagai sumbernya, ajukan dulu workflow yang membacanya. |
 | `/tasks` | Tugas yang belum selesai, dengan agen dan kodenya. |
 | `/result <kode>` | Kirim lagi hasil terakhirnya. |
-| `/revise <kode> <catatan>` | Minta revisi dan langsung kerjakan lagi. |
+| `/revise <kode> <catatan>` | Minta revisi dan langsung kerjakan lagi. Bila bahannya belum ada, aplikasinya dibaca dulu. |
 | `/accept <kode>` | Setujui hasilnya. |
-| `/work <kode> [cloud]` | Kerjakan tugas yang siap. |
+| `/work <kode> [cloud]` | Kerjakan tugas yang siap. Bila bahannya belum ada, aplikasinya dibaca dulu. |
 | `/approvals` | Tanyakan lagi semua yang menunggu, dengan nilai lengkapnya. |
-| Tombol kerja | **Setujui**, **Setujui dan tugaskan**, **Kirim isi**, **Kirim ke cloud**, dan **Jangan kirim**. Terikat pada pesan yang memuatnya. Tombol cloud berlaku lima menit, yang lain 24 jam. **Kirim isi** dan **Kirim ke cloud** ditolak selama aplikasi terkunci, dan tombolnya belum terpakai. |
+| Tombol kerja | **Setujui**, **Setujui dan kerjakan**, **Setujui dan tugaskan**, **Baca aplikasinya dan lanjutkan**, **Kirim isi**, **Kirim ke cloud**, dan **Jangan kirim**. Terikat pada pesan yang memuatnya. Tombol cloud berlaku lima menit, yang lain 24 jam. **Kirim isi** dan **Kirim ke cloud** ditolak selama aplikasi terkunci, dan tombolnya belum terpakai. Begitu juga tombol yang perlu membaca aplikasi, selama terkunci atau otomasinya berhenti. |
 
 Update diproses berurutan, dan `(connection_id, update_id)` hanya diproses satu kali. Perintah harus sama persis dan paling panjang 160 byte, kecuali `/task` dan `/revise` yang memuat teks bebas. ID Telegram disimpan sebagai teks desimal. Paling banyak 20 perintah per menit dilayani. Yang pertama di atas itu diberi tahu, dan sisanya tidak dijawab. Pesan dari grup, orang lain, bot lain, atau yang diteruskan dilewati tanpa jawaban dan tanpa catatan. Perintah yang lebih tua dari 2 menit dibuang, dan jumlahnya disebut dalam satu balasan. [Telegram Bot API](https://core.telegram.org/bots/api)
 

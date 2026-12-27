@@ -1,6 +1,6 @@
 //! Menyimpan gambar tiap layar untuk diperiksa mata: `cargo run -p cosmus-desktop --example gambar -- <folder>`.
-//! Dengan `perkenalan`, `kaca`, `agen`, `cloud`, `model`, `otomasi`, `lewat-layar`, `inbox`, atau `telegram` sesudah foldernya, hanya
-//! layar bagian itu yang diambil. Gambar `kaca` tembus pandang, jadi letakkan di atas sebuah wallpaper saat memeriksanya.
+//! Dengan `perkenalan`, `kaca`, `agen`, `cloud`, `model`, `otomasi`, `lewat-layar`, `bahan`, `inbox`, atau `telegram` sesudah
+//! foldernya, hanya layar bagian itu yang diambil. Gambar `kaca` tembus pandang, jadi letakkan di atas sebuah wallpaper saat memeriksanya.
 //! Memakai ESAS palsu dan vault di memori. Jendelanya berada di luar layar, dan karena itu kantornya tidur: OS menganggap
 //! jendelanya tidak terlihat. Kantor yang bergerak ada di contoh `peraga`.
 
@@ -24,11 +24,11 @@ use common::{
 use cosmus_app_core::{
     Action, AgendaAccess, AppService, Confirmation, ControlKind, Definition, Delivery, Device,
     DeviceSettings, Expect, NewModel, NewReview, OfficeView, PlanRequest, ReportPolicy, RuleAction,
-    RuleDraft, RuleFilter, Source, SourceKey, SourcePolicy, StepDraft, Theme, View,
+    RuleDraft, RuleFilter, Source, SourceKey, SourcePolicy, StepDraft, TaskDraft, Terms, Theme, View,
     automation::ActionKey,
     new_id,
     notices::{Hours, Priority},
-    rules::{Decision, Provider, Region, TaskStatus},
+    rules::{Decision, Provider, Region, TaskStatus, Template},
     whole_workspace,
 };
 use cosmus_approval::{Mark, Place};
@@ -686,6 +686,70 @@ fn on_screen(camera: &mut Camera) {
     }
 }
 
+/// Hasil yang ditulis tanpa isi aplikasinya, dan rencana yang bisa disetujui lalu dikerjakan.
+fn material(camera: &mut Camera) {
+    let model = Planner::new();
+    let back = Backstage::with_model(model.clone());
+    back.sign_in(|a| a.userinfo["tenants"] = tenants(&["Alfa Sentosa"]));
+    let app = &back.app;
+    let id = app.create_workspace("Alfa Sentosa", "Kampanye kopi", &new_id()).unwrap();
+    app.open_workspace(&id).unwrap();
+    let project = app.create_project("Kampanye", &new_id()).unwrap();
+    let proof = |act: Act| Confirmation::Os(Proof::for_test(act, Duration::ZERO));
+    app.release_automation(proof(Purpose::ReleaseStop.into())).unwrap();
+    let target = back.runtime.block_on(app.register_app(&editor().id)).unwrap();
+    let grant = proof(Act::on(Purpose::GrantTarget, &target));
+    back.runtime.block_on(app.enable_target(&target, 1, ActionKey::PLANNABLE, grant)).unwrap();
+    let agent = app.opened().unwrap().unwrap().office.agents[0].id.clone();
+    let board = || app.opened().unwrap().unwrap().board;
+    // Pekerja layanan mulai bersama jendela pertama.
+    camera.open(&back, wide());
+    let finished = |title: &str, instructions: &str, answer: &str| {
+        model.says(Some(answer));
+        let draft = TaskDraft {
+            title,
+            instructions,
+            agent_id: Some(&agent),
+            template: Template::General,
+            waits_for: &[],
+            terms: Terms::default(),
+        };
+        let task_id = app.create_task(&project, &draft, &new_id()).unwrap();
+        let run_id = app.start_task(&task_id, 1, None, &[], &new_id()).unwrap();
+        let is_done =
+            || board().tasks.iter().any(|task| task.id == task_id && task.status == TaskStatus::Review);
+        until("hasilnya siap", is_done);
+        let view = View { task_id: Some(task_id), ..board().view.clone() };
+        app.look(view).unwrap();
+        run_id
+    };
+    let mut shoot = |name: &str| {
+        for (area, name) in [
+            (size(px(1280.), px(1500.)), name.to_owned()),
+            (size(px(720.), px(1500.)), format!("{name}-720")),
+        ] {
+            let window = camera.open(&back, area);
+            camera.turn_past(window, 1, Screen::Tasks);
+            camera.shoot_later(window, &name);
+        }
+    };
+    finished(
+        "Rangkum semua grup di Editor kerja",
+        "Baca semua grup, lalu laporkan yang perlu ditindaklanjuti.",
+        "Jawaban singkat: laporannya belum ada, karena isi percakapannya belum saya terima.",
+    );
+    shoot("24-bahan-belum-ada");
+    let plan = "Rencana: 1. Pilih tiga gerai. 2. Tulis naskahnya. 3. Susun jadwal tayang.";
+    let run_id = finished("Rencana promosi", "Susun rencana promosi kopi susu.", plan);
+    shoot("24b-setujui-dan-kerjakan");
+    let chosen = board().view.task_id.clone();
+    let expected_version =
+        board().tasks.iter().find(|task| Some(&task.id) == chosen.as_ref()).unwrap().version;
+    let review = NewReview { run_id: &run_id, expected_version, decision: Decision::Approved, note: "" };
+    app.review(&review).unwrap();
+    shoot("24c-kerjakan-isinya");
+}
+
 /// Inbox dengan agenda tiruan. Header dan rail punya sembilan tombol, lalu tiga bagian Inbox.
 fn inbox(camera: &mut Camera) {
     const FIRST: usize = 9;
@@ -873,6 +937,9 @@ fn main() {
     }
     if wants("lewat-layar") {
         on_screen(&mut camera);
+    }
+    if wants("bahan") {
+        material(&mut camera);
     }
     if wants("inbox") {
         inbox(&mut camera);

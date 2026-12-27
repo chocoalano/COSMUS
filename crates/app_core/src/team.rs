@@ -12,7 +12,8 @@ use cosmus_domain::{
     work::{Ability, Decision, Priority, Role, TaskStatus, Template},
 };
 use cosmus_storage_sqlite::{
-    Actor, Agent, FoundTask, ModelProfile, NewReview, RunRequest, StoreError, TaskDraft, Terms, Workspace,
+    Actor, Agent, FoundTask, Lack, ModelProfile, NewReview, RunRequest, StoreError, TaskDraft, Terms,
+    Workspace,
 };
 use cosmus_telegram_bridge::{
     Command, Report, Team, Why,
@@ -37,7 +38,17 @@ pub(crate) struct ChatErrand {
     text: String,
     /// Aplikasi terdaftar yang disebutnya.
     target_id: Option<String>,
+    /// Tugas yang sudah ada, dan proyeknya.
+    task: Option<(String, String)>,
     update_id: i64,
+}
+
+/// Tugas yang melanjutkan sebuah hasil yang disetujui.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Continued {
+    pub task_id: String,
+    /// Aplikasinya harus dibaca dulu, dan sudah didaftarkan.
+    pub reads_first: bool,
 }
 
 /// Yang ditemukan sesudah melihat aplikasinya.
@@ -76,16 +87,22 @@ impl AppService {
             return if is_blind { Err(Denied::TargetDisabled.into()) } else { Ok(Prepared::NoApp) };
         };
         let key = format!("telegram:{}", errand.update_id);
-        let project_id = self.change(Ability::ChangeWork, "telegram.task", |workspace, by| {
-            chat_project(workspace, by, &key)
-        })?;
+        let (project_id, task_id) = match errand.task.clone() {
+            Some((project_id, task_id)) => (project_id, Some(task_id)),
+            None => {
+                let project = self.change(Ability::ChangeWork, "telegram.task", |workspace, by| {
+                    chat_project(workspace, by, &key)
+                })?;
+                (project, None)
+            }
+        };
         let (agent_id, text) = (errand.agent_id.clone(), errand.text.clone());
-        let errand = Errand { project_id, target_id, agent_id, text };
+        let errand = Errand { project_id, target_id, agent_id, text, task_id };
         self.reading_workflow(&errand, &key).await.map(Prepared::Workflow)
     }
 
     /// Meminta revisi, lalu langsung mengerjakannya lagi dengan bahan yang sama. `false` bila harus dimulai orangnya:
-    /// pengerjaan sebelumnya di cloud, atau modelnya tidak ada lagi di perangkat ini.
+    /// pengerjaan sebelumnya di cloud, modelnya tidak ada lagi di perangkat ini, atau bahannya masih harus dibaca.
     pub fn revise(&self, task_id: &str, review: &NewReview<'_>) -> Result<bool, AppError> {
         self.change(Ability::Review, "task.review", |workspace, by| {
             workspace.review(by, review)?;
@@ -96,6 +113,9 @@ impl AppService {
             let Some(task) = workspace.found_task(task_id)?.filter(|task| !task.was_cloud) else {
                 return Ok(false);
             };
+            if workspace.lack_of(task_id)?.is_some_and(|lack| lack.target_id.is_some()) {
+                return Ok(false);
+            }
             // Catatannya sudah tersimpan, jadi kegagalan memulai tidak menggagalkan revisinya.
             self.start_here(workspace, by, &task, &new_id())
                 .or_else(|error| if error.is_storage_down() { Err(error) } else { Ok(false) })
@@ -105,6 +125,20 @@ impl AppService {
     /// Menyetujui hasil dan membuat tugas yang diusulkannya untuk agen lain. Hasilnya jumlah tugas yang dibuat.
     pub fn accept_and_delegate(&self, review: &NewReview<'_>) -> Result<usize, AppError> {
         self.change(Ability::Review, "task.review", |workspace, by| workspace.accept_and_delegate(by, review))
+    }
+
+    /// Menyetujui hasil dan membuat tugas yang mengerjakan isinya.
+    pub fn accept_and_go_on(&self, review: &NewReview<'_>) -> Result<Continued, AppError> {
+        self.change(Ability::Review, "task.review", |workspace, by| {
+            workspace.accept_and_go_on(by, review).and_then(|id| continued(workspace, id))
+        })
+    }
+
+    /// Mengerjakan isi hasil yang sudah disetujui sebelumnya.
+    pub fn go_on(&self, run_id: &str) -> Result<Continued, AppError> {
+        self.change(Ability::ChangeWork, "task.go_on", |workspace, by| {
+            workspace.go_on(by, run_id).and_then(|id| continued(workspace, id))
+        })
     }
 
     /// Mengerjakannya di perangkat ini. `false` bila tidak ada model untuk itu.
@@ -225,7 +259,10 @@ impl Served<'_> {
                 {
                     return Ok(Why::WrongStage.into());
                 }
-                self.work(workspace, &task, is_cloud, update_id)
+                match readable(workspace, &task.id)? {
+                    Some(lack) => self.read_into(workspace, task.id, lack, update_id),
+                    None => self.work(workspace, &task, is_cloud, update_id),
+                }
             }
             _ => Ok(Why::UnknownCommand.into()),
         }
@@ -244,21 +281,48 @@ impl Served<'_> {
         }
         if wants_reading(order) {
             let target_id = app_to_read(order, &workspace.targets()?).map(|grant| grant.id.clone());
-            if target_id.is_some() {
-                if let Some(why) = self.is_entitled(workspace, Ability::Automate, "telegram.task")? {
-                    return Ok(why.into());
-                }
-                if self.is_locked {
-                    return Ok(Why::Locked.into());
-                }
-                if self.app.automation_stop().is_engaged {
-                    return Ok(Why::Stopped.into());
-                }
+            if target_id.is_some()
+                && let Some(why) = self.cannot_read(workspace)?
+            {
+                return Ok(why.into());
             }
             let (agent_id, text) = (agent.id.clone(), order.to_owned());
-            return Ok(Reply::later(ChatErrand { agent_id, text, target_id, update_id }));
+            return Ok(Reply::later(ChatErrand { agent_id, text, target_id, task: None, update_id }));
         }
         self.give(workspace, &agent.id, order, update_id)
+    }
+
+    /// Mengapa aplikasi lain belum boleh dilihat sekarang.
+    fn cannot_read(&self, workspace: &Workspace) -> Result<Option<Why>, StoreError> {
+        if let Some(why) = self.is_entitled(workspace, Ability::Automate, "telegram.task")? {
+            return Ok(Some(why));
+        }
+        let held = if self.is_locked {
+            Some(Why::Locked)
+        } else {
+            self.app.automation_stop().is_engaged.then_some(Why::Stopped)
+        };
+        Ok(held)
+    }
+
+    /// Menyiapkan pembacaan aplikasi untuk tugas yang bahannya belum ada. Yang sudah diajukan ditanyakan lagi.
+    fn read_into(
+        &self,
+        workspace: &Workspace,
+        task_id: String,
+        lack: Lack,
+        update_id: i64,
+    ) -> Result<Reply, StoreError> {
+        if let Some(why) = self.cannot_read(workspace)? {
+            return Ok(Reply::done(Report::Team { about: unread(task_id, why) }));
+        }
+        if let Some(run_id) = &lack.run_id {
+            self.ask(workspace, run_id)?;
+            return Ok(Reply::silent());
+        }
+        let Lack { project_id, agent_id, text, target_id, .. } = lack;
+        let task = Some((project_id, task_id));
+        Ok(Reply::later(ChatErrand { agent_id, text, target_id, task, update_id }))
     }
 
     /// Menjawab tugas yang aplikasinya sudah dilihat.
@@ -281,7 +345,11 @@ impl Served<'_> {
         };
         if let Some(why) = settled.unwrap_or_else(Some) {
             let key = format!("errand:{}", errand.update_id);
-            workspace.tell_chat(&key, Team::Refused { why }, self.by.now_ms)?;
+            let about = match &errand.task {
+                Some((_, task_id)) => unread(task_id.clone(), why),
+                None => Team::Refused { why },
+            };
+            workspace.tell_chat(&key, about, self.by.now_ms)?;
         }
         Ok(())
     }
@@ -344,7 +412,10 @@ impl Served<'_> {
             Ok(task) => task,
             Err(why) => return Ok(why.into()),
         };
-        self.work(workspace, &task, task.was_cloud, update_id)
+        match readable(workspace, &task.id)? {
+            Some(lack) => self.read_into(workspace, task.id, lack, update_id),
+            None => self.work(workspace, &task, task.was_cloud, update_id),
+        }
     }
 
     /// Meninjau hasil terakhir sebuah tugas. Hasilnya tugas itu sesudah ditinjau.
@@ -403,18 +474,30 @@ impl Served<'_> {
         data: &str,
         act: Act,
         asked: &Report,
+        update_id: i64,
     ) -> Result<Reply, StoreError> {
-        let needed = match act {
-            Act::SendCloud | Act::DeclineCloud | Act::ShowResult => Ability::ChangeWork,
-            Act::AcceptResult | Act::AcceptAndDelegate => Ability::Review,
+        let needed: &[Ability] = match act {
+            Act::SendCloud | Act::DeclineCloud | Act::ShowResult => &[Ability::ChangeWork],
+            Act::AcceptResult | Act::AcceptAndDelegate => &[Ability::Review],
+            Act::AcceptAndGoOn | Act::ReadAndGoOn => &[Ability::Review, Ability::ChangeWork],
         };
-        if let Some(why) = self.is_entitled(workspace, needed, "telegram.press")? {
-            return Ok(why.into());
+        for ability in needed {
+            if let Some(why) = self.is_entitled(workspace, *ability, "telegram.press")? {
+                return Ok(why.into());
+            }
         }
         let question = match asked.team() {
             Some(Team::Cloud(question)) => Some(question),
             _ => None,
         };
+        // Tombolnya tidak terpakai selama aplikasinya belum boleh dilihat, jadi bisa ditekan lagi.
+        if matches!(act, Act::AcceptAndGoOn | Act::ReadAndGoOn)
+            && let Some(Team::Result { run_id, .. }) = asked.team()
+            && workspace.lack_behind(run_id)?.is_some()
+            && let Some(why) = self.cannot_read(workspace)?
+        {
+            return Ok(why.into());
+        }
         match (act, question) {
             // Isi aplikasi lain tidak keluar selagi terkunci. Tombolnya tidak terpakai, jadi bisa ditekan lagi.
             (Act::ShowResult, _) if self.is_locked => Ok(Why::Locked.into()),
@@ -432,8 +515,12 @@ impl Served<'_> {
                 Ok(Reply::done(Report::Team { about: news }))
             }
             _ => {
-                workspace.press(&self.by, data)?;
-                Ok(Reply::silent())
+                // Tugas lanjutan yang bahannya sudah ada mulai sendiri, atau ditawarkan ke cloud oleh `brief`.
+                let Some(next) = workspace.press(&self.by, data)? else { return Ok(Reply::silent()) };
+                match readable(workspace, &next)? {
+                    Some(lack) => self.read_into(workspace, next, lack, update_id),
+                    None => Ok(Reply::silent()),
+                }
             }
         }
     }
@@ -476,6 +563,20 @@ pub fn proposed_orders(text: &str, agents: &[Agent]) -> Vec<(String, String)> {
     let names: Vec<_> =
         agents.iter().filter(|agent| agent.is_active).map(|agent| agent.name.as_str()).collect();
     orders(text, &names).into_iter().map(|order| (names[order.agent].to_owned(), order.text)).collect()
+}
+
+fn continued(workspace: &Workspace, task_id: String) -> Result<Continued, StoreError> {
+    let reads_first = readable(workspace, &task_id)?.is_some();
+    Ok(Continued { task_id, reads_first })
+}
+
+/// Bahan yang belum ada, dan aplikasinya sudah didaftarkan.
+fn readable(workspace: &Workspace, task_id: &str) -> Result<Option<Lack>, StoreError> {
+    Ok(workspace.lack_of(task_id)?.filter(|lack| lack.target_id.is_some()))
+}
+
+fn unread(task_id: String, why: Why) -> Team {
+    Team::Task { task_id, event: TaskEvent::Unread, code: Some(why.as_str().into()) }
 }
 
 fn chat_project(workspace: &Workspace, by: &Actor<'_>, key: &str) -> Result<String, StoreError> {

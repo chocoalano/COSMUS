@@ -4,11 +4,13 @@
 use cosmus_approval::{Action, Denied, Pane, Way};
 use cosmus_domain::{
     automation::{ActionKey, TOUR_NAMES},
-    errand::{is_about_talks, mentions, names_a_talk_app, wants_reading},
+    errand::{is_about_talks, mentions, talk_app, wants_reading},
+    plain,
     work::Ability,
 };
 use cosmus_platform_bridge::Permission;
-use cosmus_storage_sqlite::AppGrant;
+use cosmus_storage_sqlite::{AppGrant, Lack, StoreError};
+use cosmus_telegram_bridge::reference;
 use cosmus_workflow_engine::{Definition, Report, StepDraft};
 
 use crate::{
@@ -31,6 +33,8 @@ pub struct Errand {
     pub target_id: String,
     pub agent_id: String,
     pub text: String,
+    /// Tugas yang sudah ada dan menunggu bahannya. Kosong untuk tugas baru.
+    pub task_id: Option<String>,
 }
 
 /// Aplikasi terdaftar yang harus dibaca untuk tugas ini.
@@ -39,6 +43,33 @@ pub fn app_to_read<'a>(text: &str, apps: &'a [AppGrant]) -> Option<&'a AppGrant>
 }
 
 impl AppService {
+    /// Mengajukan pembacaan aplikasi yang diminta tugas ini, lalu tugas yang sama dikerjakan dengan isinya. Hasil yang
+    /// sedang ditinjau dikembalikan sebagai revisi dengan `note`, sesudah aplikasinya ternyata bisa dilihat.
+    pub async fn read_into_task(
+        &self,
+        task_id: &str,
+        note: &str,
+        request_key: &str,
+    ) -> Result<String, AppError> {
+        if self.automation_stop().is_engaged {
+            return Err(Denied::Stopped.into());
+        }
+        let lack = self
+            .change(Ability::Automate, "task.read_first", |workspace, _| workspace.lack_of(task_id))?
+            .ok_or(StoreError::InvalidState)?;
+        let Lack { project_id, agent_id, text, target_id, run_id, .. } = lack;
+        if let Some(run_id) = run_id {
+            return Ok(run_id);
+        }
+        let target_id = target_id.ok_or(Denied::TargetDisabled)?;
+        let errand = Errand { project_id, target_id, agent_id, text, task_id: Some(task_id.into()) };
+        let workflow = self.reading_workflow(&errand, request_key).await?;
+        self.change(Ability::Review, "task.review", |workspace, by| {
+            workspace.reopen_for_reading(by, task_id, note)
+        })?;
+        self.request_flow(&workflow, &[], request_key)
+    }
+
     /// Mengajukan pembacaannya. Hasilnya run yang menunggu persetujuan. Belum ada yang diklik atau dibaca isinya.
     pub async fn read_for_task(&self, errand: &Errand, request_key: &str) -> Result<String, AppError> {
         let workflow = self.reading_workflow(errand, request_key).await?;
@@ -47,7 +78,7 @@ impl AppService {
 
     /// Aplikasi yang harus dibaca untuk tugas ini belum pernah didaftarkan.
     pub(crate) async fn has_unregistered_source(&self, text: &str) -> bool {
-        if names_a_talk_app(text) {
+        if talk_app(text).is_some() {
             return true;
         }
         let running = self.on_desktop(|desktop| desktop.running()).await.unwrap_or_default();
@@ -62,11 +93,24 @@ impl AppService {
     ) -> Result<String, AppError> {
         let grant = self.grant(Ability::Automate, "target.inspect", &errand.target_id)?;
         let steps = self.reading_steps(&grant, &errand.text).await?;
-        let report = Report { instructions: errand.text.trim().into(), agent_id: errand.agent_id.clone() };
+        let (title, instructions) = match &errand.task_id {
+            None => {
+                let lines = errand.text.lines().map(str::trim);
+                let first = lines.into_iter().find(|line| !line.is_empty()).unwrap_or_default();
+                (first.chars().take(TITLE_CHARS).collect(), errand.text.trim().to_owned())
+            }
+            // Isi tugasnya tetap di tugasnya.
+            Some(id) => {
+                let (app, code) = (plain(&grant.name), reference(id));
+                let title = format!("Baca {app} untuk tugas {code}").chars().take(TITLE_CHARS).collect();
+                (title, format!("Tulis hasil tugas {code} dari isi {app} yang dibaca."))
+            }
+        };
+        let mut report = Report::new(instructions, &errand.agent_id);
+        report.task_id.clone_from(&errand.task_id);
         let definition = Definition::new(steps).reporting(Some(report));
         definition.check()?;
-        let first = errand.text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
-        let title: String = first.chars().take(TITLE_CHARS).collect();
+        let title: String = title;
         let id = self.create_workflow(&errand.project_id, &title, request_key)?;
         self.change(Ability::Automate, "workflow.activate", |workspace, by| {
             let version =

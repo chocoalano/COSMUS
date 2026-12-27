@@ -4,7 +4,10 @@
 use cosmus_domain::work::TaskStatus;
 use cosmus_telegram_bridge::{
     Command, Misread, Report, TEXT_CHARS, Team, Why,
-    team::{self, AgentLine, CloudQuestion, ConsentFacts, FlowEvent, TaskEvent, TaskFacts, TaskRow},
+    team::{
+        self, Act, AgentLine, Choices, CloudQuestion, ConsentFacts, FlowEvent, Missing, TaskEvent, TaskFacts,
+        TaskRow,
+    },
 };
 use proptest::prelude::*;
 
@@ -142,14 +145,40 @@ fn a_result_ends_with_what_the_person_can_do() {
     let long = "Baris laporan yang cukup panjang.\n".repeat(300);
     let count = team::parts(&long).len();
     assert!(count > 2);
-    let page = |part| team::result(&facts(), &long, part, true, 2);
+    let choices = Choices { orders: 2, ..Choices::default() };
+    let page = |part| team::result(&facts(), &long, part, Some(&choices));
     assert!(!page(1).unwrap().contains("/revise"));
     let last = page(count).unwrap();
     assert!(last.contains("/revise 1a2b3c4d") && last.contains("2 tugas untuk agen lain"), "{last}");
     assert_eq!((page(0), page(count + 1)), (None, None));
     assert!((1..=count).all(|part| units(&page(part).unwrap()) <= TEXT_CHARS));
-    let old = team::result(&facts(), "Selesai", 1, false, 0).unwrap();
+    let old = team::result(&facts(), "Selesai", 1, None).unwrap();
     assert!(old.contains("Selesai") && !old.contains("/revise"), "{old}");
+}
+
+/// T118 dan T119. Tandanya selalu ikut, dan tombolnya tidak pernah menjadi jalan buntu.
+#[test]
+fn a_result_without_material_says_what_comes_next() {
+    let missing = |is_allowed| Some(Missing { app: "WhatsApp".into(), is_allowed });
+    let show = |choices: &Choices| team::result(&facts(), "Belum bisa.", 1, Some(choices)).unwrap();
+    let ready = Choices { orders: 0, can_go_on: true, missing: missing(true) };
+    let text = show(&ready);
+    for part in ["Bahan belum ada", "tanpa membaca WhatsApp", "menanyakan izin membacanya", "tugas lanjutan"]
+    {
+        assert!(text.contains(part), "{part} tidak ada di {text}");
+    }
+    assert_eq!(ready.acts(), [Act::ReadAndGoOn, Act::AcceptResult, Act::AcceptAndGoOn]);
+    let stuck = Choices { missing: missing(false), ..ready };
+    let text = show(&stuck);
+    assert!(text.contains("Izinkan WhatsApp dulu") && !text.contains("Setujui dan kerjakan"), "{text}");
+    assert_eq!(stuck.acts(), [Act::AcceptResult]);
+    let whole = Choices { can_go_on: true, ..Choices::default() };
+    assert!(!show(&whole).contains("Bahan belum ada"));
+    let unread = team::task(&facts(), TaskEvent::Unread, Some("locked"));
+    assert!(
+        unread.contains("belum ada. COSMUS sedang terkunci") && unread.contains("/work 1a2b3c4d"),
+        "{unread}"
+    );
 }
 
 #[test]

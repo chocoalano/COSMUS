@@ -1,10 +1,10 @@
 //! Halaman Tugas: proyek, daftar tugas, isian, hasil, dan riwayatnya.
 
 use cosmus_app_core::{
-    Agent, AppError, AppSight, Board, EgressRefusal, OpenedWorkspace, Part, Run, SIMULATION, StoreError,
-    Task, UsedSource, app_to_read, local_zone, names_a_talk_app, proposed_orders,
+    Agent, AppError, AppSight, Board, EgressRefusal, Lack, OpenedWorkspace, Part, Run, SIMULATION,
+    StoreError, Task, UsedSource, app_to_read, local_zone, proposed_orders,
     rules::{Ability, Decision, ExecutionKind, Priority, Route, RunStatus, TaskStatus, Template},
-    shown, spelled, today, wants_reading,
+    shown, spelled, talk_app, today, wants_reading,
 };
 use gpui::{AnyElement, Context, Div, Role, Stateful, div, prelude::*, px};
 
@@ -359,7 +359,7 @@ impl Shell {
         let is_blind = form.task.is_none()
             && self.offers(Part::Apps)
             && wants_reading(&text)
-            && names_a_talk_app(&text)
+            && talk_app(&text).is_some()
             && app_to_read(&text, &self.board()?.targets).is_none();
         let told = "Agen tidak bisa melihat isi aplikasi itu, karena aplikasinya belum diizinkan. Tambahkan dulu \
                     aplikasinya di halaman Workflow.";
@@ -436,6 +436,7 @@ impl Shell {
             .children(terms.map(|terms| chip("tugas-syarat", &terms)))
             .when(task.starts_itself, |detail| detail.child(muted("tugas-mulai", format!("{STARTS_ITSELF}."))))
             .children(hint.as_ref().map(|hint| notice("petunjuk", hint)))
+            .children(self.lack(board).map(|lack| self.lack_notice(lack, task, cx)))
             .when(!task.instructions.is_empty(), |detail| {
                 detail.child(passage("tugas-instruksi", shown(&task.instructions)))
             })
@@ -503,6 +504,68 @@ impl Shell {
             })
             .child(self.task_actions(desk, opened, task, last, open.is_empty(), cx))
             .children(self.removal_of(&task.id, cx))
+    }
+
+    /// Bahan yang diminta tugas yang dipilih dan belum dibaca.
+    fn lack<'a>(&self, board: &'a Board) -> Option<&'a Lack> {
+        board.detail.as_ref()?.lack.as_ref().filter(|_| self.offers(Part::Apps))
+    }
+
+    /// Bahan belum ada, dan satu tombol untuk langkah berikutnya.
+    fn lack_notice(&self, lack: &Lack, task: &Task, cx: &mut Context<Self>) -> Div {
+        let app = &lack.app;
+        let is_ready = self.busy.is_none();
+        let id = task.id.clone();
+        let (told, next, help) = match (&lack.run_id, &lack.target_id) {
+            (Some(run_id), _) => {
+                let run_id = run_id.clone();
+                let asked = button(
+                    "lihat-pembacaan",
+                    "Lihat pembacaannya",
+                    Look::Primary,
+                    is_ready,
+                    cx.listener(move |shell, _, window, cx| shell.open_consent(run_id.clone(), window, cx)),
+                );
+                let told = format!("Bahan belum ada. Pembacaan {app} untuk tugas ini sudah diajukan.");
+                (told, asked, "Sesudah selesai dibaca, tugas ini dikerjakan lagi dengan isinya.")
+            }
+            (None, Some(_)) => {
+                let read = button(
+                    "baca-lanjutkan",
+                    format!("Baca {app} dan lanjutkan"),
+                    Look::Primary,
+                    is_ready && self.may(Ability::Automate),
+                    cx.listener(move |shell, _, window, cx| shell.read_into(id.clone(), window, cx)),
+                );
+                let told = format!("Bahan belum ada. {app} belum dibaca untuk tugas ini.");
+                let help = if task.status == TaskStatus::Review {
+                    "Hasil yang sekarang dikembalikan sebagai revisi. COSMUS melihat jendelanya, menanyakan \
+                     persetujuan Anda sebelum membuka apa pun, lalu mengerjakan tugas ini lagi dengan isinya."
+                } else {
+                    "COSMUS melihat jendelanya, menanyakan persetujuan Anda sebelum membuka apa pun, lalu \
+                     mengerjakan tugas ini dengan isinya."
+                };
+                (told, read, help)
+            }
+            (None, None) => {
+                let allow = button(
+                    "izinkan-dulu",
+                    "Buka Workflow dan jadwal",
+                    Look::Secondary,
+                    true,
+                    cx.listener(|shell, _, window, cx| shell.turn_to(Page::Workflows, window, cx)),
+                );
+                let told = format!("Bahan belum ada. {app} belum diizinkan, jadi isinya tidak bisa dibaca.");
+                (told, allow, "Izinkan aplikasinya di sana, lalu kembali ke tugas ini.")
+            }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(notice("bahan-belum-ada", &Notice::new(Tone::Attention, told)))
+            .child(div().flex().child(next))
+            .child(muted("bahan-bantuan", help))
     }
 
     /// Yang perlu diketahui sebelum tugas model bisa dijalankan.
@@ -586,19 +649,22 @@ impl Shell {
         let is_rules = task.template.kind() == ExecutionKind::Rules;
         let has_runner = is_rules || !opened.board.local.is_empty();
         let is_cloud = !is_rules && self.chosen_cloud().is_some();
+        // Selama bahannya belum ada, membacanya yang didahulukan.
+        let is_lacking = self.lack(&opened.board).is_some_and(|lack| lack.target_id.is_some());
+        let look = if is_lacking { Look::Secondary } else { Look::Primary };
         let actions = div().flex().flex_wrap().gap_3();
         let actions = match task.status {
             _ if is_startable(task) && is_cloud => actions.child(button(
                 "tinjau-kirim",
                 "Tinjau pengiriman",
-                Look::Primary,
+                look,
                 is_ready && is_unblocked && opened.board.is_cloud_allowed,
                 cx.listener(|shell, _, window, cx| shell.preview_sending(window, cx)),
             )),
             TaskStatus::Ready | TaskStatus::RevisionRequested => actions.child(button(
                 "jalankan",
                 if last.is_some() { "Jalankan lagi" } else { "Jalankan" },
-                Look::Primary,
+                look,
                 is_ready && is_unblocked && has_runner,
                 cx.listener(|shell, _, window, cx| shell.start_task(window, cx)),
             )),
@@ -699,6 +765,18 @@ impl Shell {
         let orders = run.result.as_ref().map(|text| proposed_orders(text, agents)).unwrap_or_default();
         let delegated = run.id.clone();
         let is_reviewing = is_reviewable(task, index) && run.result.is_some();
+        let detail = self.board().and_then(|board| board.detail.as_ref());
+        let is_plain = task.template == Template::General
+            && detail.is_some_and(|detail| detail.report.is_none() && detail.sight.is_none());
+        let lack = self.board().and_then(|board| self.lack(board));
+        let can_go_on = is_plain && !lack.is_some_and(|lack| lack.target_id.is_none());
+        // Selama aplikasinya masih bisa dibaca, itulah langkah berikutnya.
+        let accepting =
+            if lack.is_some_and(|lack| lack.target_id.is_some()) { Look::Secondary } else { Look::Primary };
+        let is_settled = detail.is_some_and(|detail| detail.can_go_on)
+            && run.review.as_ref().is_some_and(|review| review.decision == Decision::Approved)
+            && self.may(Ability::ChangeWork);
+        let (going, settled) = (run.id.clone(), run.id.clone());
         let copied = run.result.clone().or_else(|| run.partial.clone()).unwrap_or_default();
         let id = run.id.clone();
         let review = |id_text: &'static str, label, look, decision, cx: &mut Context<Self>| {
@@ -789,7 +867,18 @@ impl Shell {
                             .flex()
                             .flex_wrap()
                             .gap_3()
-                            .child(review("setujui", "Setujui hasil", Look::Primary, Decision::Approved, cx))
+                            .child(review("setujui", "Setujui hasil", accepting, Decision::Approved, cx))
+                            .when(can_go_on, |row| {
+                                row.child(button(
+                                    "setujui-kerjakan",
+                                    "Setujui dan kerjakan",
+                                    Look::Secondary,
+                                    self.busy.is_none(),
+                                    cx.listener(move |shell, _, window, cx| {
+                                        shell.accept_and_go_on(going.clone(), window, cx);
+                                    }),
+                                ))
+                            })
                             .child(review(
                                 "minta-revisi",
                                 "Minta revisi",
@@ -800,7 +889,28 @@ impl Shell {
                     )
                     .child(muted(
                         "setujui-bantuan",
-                        "Persetujuan hanya menandai hasil ini selesai. COSMUS tidak menerbitkan atau mengirim apa pun.",
+                        if can_go_on {
+                            "Setujui hasil menutup tugas ini. Setujui dan kerjakan juga membuat tugas lanjutan yang \
+                             mengerjakan isinya. COSMUS tidak menerbitkan atau mengirim apa pun."
+                        } else {
+                            "Persetujuan hanya menandai hasil ini selesai. COSMUS tidak menerbitkan atau mengirim apa \
+                             pun."
+                        },
+                    ))
+            })
+            .when(is_settled, |result| {
+                result
+                    .child(div().flex().child(button(
+                        "kerjakan-isi",
+                        "Kerjakan isinya",
+                        Look::Secondary,
+                        self.busy.is_none(),
+                        cx.listener(move |shell, _, window, cx| shell.go_on(settled.clone(), window, cx)),
+                    )))
+                    .child(muted(
+                        "kerjakan-bantuan",
+                        "Tugas ini sudah selesai. Bila hasilnya masih berupa rencana, tombol ini membuat tugas lanjutan \
+                         yang mengerjakan isinya.",
                     ))
             })
     }

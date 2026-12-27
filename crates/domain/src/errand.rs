@@ -9,7 +9,7 @@ const READING: [&str; 13] = [
 const TALKING: [&str; 10] =
     ["chat", "pesan", "grup", "group", "percakapan", "obrolan", "diskusi", "unread", "inbox", "wa"];
 /// Aplikasi percakapan yang dikenali walaupun sedang tertutup dan belum didaftarkan.
-const TALK_APPS: [&str; 4] = ["whatsapp", "telegram", "slack", "discord"];
+const TALK_APPS: [&str; 4] = ["WhatsApp", "Telegram", "Slack", "Discord"];
 /// Nama yang biasa ditulis orang untuk sebuah aplikasi.
 const NICKNAMES: [(&str, &str); 1] = [("whatsapp", "wa")];
 /// Kata sebelum nama aplikasi yang menjadi tujuan, bukan sumber: "kirim ke WhatsApp".
@@ -25,9 +25,9 @@ pub fn is_about_talks(text: &str) -> bool {
     words(text).iter().any(|word| TALKING.contains(&word.as_str()))
 }
 
-/// Tugasnya menyebut aplikasi percakapan sebagai sumbernya.
-pub fn names_a_talk_app(text: &str) -> bool {
-    TALK_APPS.iter().any(|app| mentions(text, app))
+/// Aplikasi percakapan yang disebut tugasnya sebagai sumber.
+pub fn talk_app(text: &str) -> Option<&'static str> {
+    TALK_APPS.into_iter().find(|app| mentions(text, app))
 }
 
 /// Nama itu disebut sebagai sumbernya. Besar kecil huruf dan tanda baca tidak dibedakan.
@@ -64,6 +64,15 @@ mod tests {
         }
         for text in ["Tulis caption promosi kopi", "Susun jadwal shift", ""] {
             assert!(!wants_reading(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_talk_app_is_known_before_it_is_allowed() {
+        assert_eq!(talk_app("Laporkan chat wa"), Some("WhatsApp"));
+        assert_eq!(talk_app("Rangkum grup SLACK"), Some("Slack"));
+        for text in ["Rangkum penjualan lalu kirim ke WhatsApp", "Rangkum laporan stok"] {
+            assert_eq!(talk_app(text), None, "{text}");
         }
     }
 

@@ -12,8 +12,39 @@ const NEAR: f64 = 4.;
 /// Baris yang ikut bergulir. Letaknya dihitung dari layar pertama.
 struct Moving {
     line: Line,
-    /// Jarak ke tepi jendela saat dibaca. Baris di tepi sering terpotong, jadi pembacaan yang lebih ke tengah dipakai.
-    from_edge: f64,
+    /// Letaknya di jendela saat dibaca.
+    seen_at: f64,
+}
+
+/// Tepi atas dan bawah bagian yang bergulir, menurut semua yang pernah terlihat di sana. Tepi jendelanya tidak bisa
+/// dipakai, karena judul dan kolom pesan di luar bagian itu tidak sama tinggi.
+#[derive(Clone, Copy)]
+struct Edges {
+    top: f64,
+    bottom: f64,
+}
+
+impl Edges {
+    fn around(self, moving: &Moving) -> Self {
+        let bottom = moving.seen_at + moving.line.area.height;
+        Self { top: self.top.min(moving.seen_at), bottom: self.bottom.max(bottom) }
+    }
+}
+
+impl Moving {
+    /// Baris yang terpotong selalu berada tepat di tepinya, jadi yang lebih ke tengah lebih utuh. Bila sama-sama di tepi,
+    /// yang dibaca belakangan lebih utuh di tepi tempat isinya masuk, dan kurang utuh di tepi tempat isinya keluar.
+    /// Tinggi kotaknya tidak dipakai, karena irisan yang salah terbaca bisa dilaporkan lebih tinggi dari barisnya.
+    fn is_clearer_than(&self, earlier: &Self, edges: Edges, way: Way) -> bool {
+        let above = |moving: &Self| moving.seen_at - edges.top;
+        let below = |moving: &Self| edges.bottom - moving.seen_at - moving.line.area.height;
+        let inner = above(self).min(below(self)) - above(earlier).min(below(earlier));
+        if inner.abs() > NEAR {
+            return inner > 0.;
+        }
+        let is_above = above(self) < below(self);
+        is_above == (way == Way::Up)
+    }
 }
 
 pub struct Pages {
@@ -21,6 +52,7 @@ pub struct Pages {
     /// Yang tetap di tempatnya, seperti judul atau daftar di sampingnya. Baru diketahui sesudah geseran pertama.
     still: Vec<Line>,
     moving: Vec<Moving>,
+    edges: Edges,
     last: Vec<Line>,
     shift: f64,
     has_moved: bool,
@@ -28,8 +60,10 @@ pub struct Pages {
 
 impl Pages {
     pub fn new(way: Way, first: Sight) -> Self {
-        let moving = first.lines.iter().map(|line| moving(line, first.area, 0.)).collect();
-        Self { way, still: Vec::new(), moving, last: first.lines, shift: 0., has_moved: false }
+        let moving =
+            first.lines.iter().map(|line| Moving { line: line.clone(), seen_at: line.area.y }).collect();
+        let edges = Edges { top: f64::INFINITY, bottom: f64::NEG_INFINITY };
+        Self { way, still: Vec::new(), moving, edges, last: first.lines, shift: 0., has_moved: false }
     }
 
     /// Menambahkan layar sesudah satu geseran. `false` bila tidak ada yang bergeser, sehingga ujungnya sudah tercapai.
@@ -75,13 +109,19 @@ impl Pages {
             let is_still = |old: &Moving| still.iter().any(|line| is_twin(line, &old.line, 0., NEAR));
             let (still, moving): (Vec<_>, Vec<_>) = first.into_iter().partition(is_still);
             self.still = still.into_iter().map(|old| old.line).collect();
+            self.edges = moving.iter().fold(self.edges, Edges::around);
             self.moving = moving;
         }
         let mut has_more = shift.is_some();
-        for line in new {
-            let new = moving(line, sight.area, self.shift);
+        let place = |line: &Line| {
+            let area = Area { y: line.area.y - self.shift, ..line.area };
+            Moving { line: Line { text: line.text.clone(), area }, seen_at: line.area.y }
+        };
+        let new: Vec<Moving> = new.into_iter().map(place).collect();
+        self.edges = new.iter().fold(self.edges, Edges::around);
+        for new in new {
             match self.moving.iter_mut().find(|old| is_same_spot(old.line.area, new.line.area)) {
-                Some(old) if new.from_edge > old.from_edge => *old = new,
+                Some(old) if new.is_clearer_than(old, self.edges, self.way) => *old = new,
                 Some(_) => {}
                 None => {
                     self.moving.push(new);
@@ -117,12 +157,6 @@ impl Pages {
         let lines = self.still.iter().chain(self.moving.iter().map(|moving| &moving.line));
         lines.map(|line| line.text.chars().count() + 1).sum::<usize>() > READ_CHARS
     }
-}
-
-fn moving(line: &Line, window: Area, shift: f64) -> Moving {
-    let area = line.area;
-    let from_edge = (area.y - window.y).min(window.y + window.height - area.y - area.height);
-    Moving { line: Line { text: line.text.clone(), area: Area { y: area.y - shift, ..area } }, from_edge }
 }
 
 /// Geseran yang paling banyak disepakati baris yang sama di dua layar, ke arah yang diminta. Baris yang berulang tidak
@@ -173,9 +207,10 @@ fn is_twin(line: &Line, other: &Line, shift: f64, reach: f64) -> bool {
         && looks_same(&line.text, &other.text)
 }
 
+/// Irisan baris yang terpotong tepi layar berada di tempat yang sama dengan baris utuhnya, walaupun titik tengahnya jauh.
 fn is_same_spot(one: Area, other: Area) -> bool {
-    let is_level = (one.middle() - other.middle()).abs() < one.height.min(other.height) / 2.;
-    is_level && one.x < other.right() && other.x < one.right()
+    let shared = (one.y + one.height).min(other.y + other.height) - one.y.max(other.y);
+    shared > one.height.min(other.height) / 2. && one.x < other.right() && other.x < one.right()
 }
 
 fn joined(lines: &[Line]) -> String {
@@ -186,10 +221,10 @@ fn joined(lines: &[Line]) -> String {
 mod tests {
     use super::*;
 
-    const WINDOW: Area = Area { x: 50., y: 80., width: 600., height: 400. };
-    /// Isinya bergulir di antara judul dan kolom pesan.
-    const TOP: f64 = 60.;
-    const BOTTOM: f64 = 340.;
+    const WINDOW: Area = Area { x: 50., y: 80., width: 600., height: 430. };
+    /// Isinya bergulir di antara judul dan kolom pesan, tidak tepat di tengah jendela.
+    const TOP: f64 = 90.;
+    const BOTTOM: f64 = 370.;
     const ROW: f64 = 22.;
 
     /// Percakapan dengan judul dan daftar di samping yang tidak ikut bergulir. `offset` adalah tinggi yang sudah
@@ -203,19 +238,23 @@ mod tests {
             line("Grup Keluarga", 260., 20.),
             line("Budi", 10., 90.),
             line("Siap", 10., 130.),
-            line("Tulis pesan", 260., 370.),
+            line("Tulis pesan", 260., 400.),
         ];
         for (index, text) in talk.iter().enumerate() {
             let y = TOP + index as f64 * ROW - offset;
-            if y + 14. <= TOP || y >= BOTTOM {
+            // Dari yang terpotong tepinya hanya irisan yang terlihat, dan irisan itu terbaca salah.
+            let (top, bottom) = (y.max(TOP), (y + 14.).min(BOTTOM));
+            if bottom - top < 3. {
                 continue;
             }
-            // Yang terpotong tepinya terbaca salah.
-            let is_cut = y < TOP || y + 14. > BOTTOM;
+            let is_cut = bottom - top < 14.;
             // Pembacaan yang sama tidak pernah persis sama letaknya.
             let jitter = if index % 2 == 0 { 0.6 } else { -0.7 };
             let text = if is_cut { format!("~{index}~") } else { text.clone() };
-            lines.push(line(&text, 260., y + jitter));
+            let mut line = line(&text, 260., top + jitter);
+            // Irisan yang cukup besar dilaporkan lebih tinggi dari baris utuhnya, seperti yang terjadi di macOS 26.
+            line.area.height = if is_cut && bottom - top > 8. { 15. } else { bottom - top };
+            lines.push(line);
         }
         Sight::new(WINDOW, lines)
     }

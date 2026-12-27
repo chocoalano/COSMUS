@@ -24,8 +24,8 @@ use cosmus_platform_bridge::{BridgeError, Desktop, FoundApp, OsSession, Outcome,
 use cosmus_presence::Act;
 use cosmus_sso_client::Confirmation;
 use cosmus_storage_sqlite::{
-    AppGrant, Ask, Flow, NOTHING_LEFT, NewProof, ReadText, Registry, StepEnd, StoreError, Verdict, Workflow,
-    Workspace,
+    AppGrant, Ask, Flow, NOTHING_LEFT, NewProof, ReadText, Registry, StepEnd, StoreError, Verdict, Wanted,
+    Workflow, Workspace,
 };
 use cosmus_workflow_engine::{Definition, FlowError, Report, SeenText, Stuck};
 use tokio::{select, task::spawn_blocking, time::sleep};
@@ -406,10 +406,12 @@ impl AppService {
     pub(crate) fn write_reports(&self, workspace: &Workspace, now_ms: i64) {
         for due in workspace.due_reports(now_ms).unwrap_or_default() {
             let Ok(definition) = Definition::read(&due.definition) else { continue };
-            let Some(Report { instructions, agent_id }) = definition.report else { continue };
+            let Some(Report { instructions, agent_id, task_id }) = definition.report else { continue };
             let chosen = self.on_device(workspace, ExecutionKind::Model, None, now_ms).ok().flatten();
             let how = chosen.as_ref().map(OnDevice::how);
-            if workspace.create_report(&due, (&instructions, &agent_id), how.as_ref(), now_ms).is_err() {
+            let wanted =
+                Wanted { instructions: &instructions, agent_id: &agent_id, task_id: task_id.as_deref() };
+            if workspace.create_report(&due, wanted, how.as_ref(), now_ms).is_err() {
                 self.journal.failure(now_ms, "report.unsaved", "STORAGE_UNAVAILABLE");
             }
             self.wake.notify_one();

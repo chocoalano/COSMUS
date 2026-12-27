@@ -227,6 +227,50 @@ fn a_task_about_an_app_that_is_not_allowed_says_so(cx: &mut TestAppContext) {
     window.fill("instruksi", "rangkum semua isi chat di semua group WhatsApp");
     window.wait_for("Agen tidak bisa melihat isi aplikasi itu");
     assert!(!window.has("baca-dulu"));
+
+    // Hasilnya pun mengatakannya, dan tidak menawarkan pembacaan yang belum bisa dilakukan.
+    window.click("agen-0");
+    window.click("simpan-tugas");
+    window.wait_for("Bahan belum ada. WhatsApp belum diizinkan");
+    window.click("jalankan");
+    task_is(&mut window, "Laporkan chat", TaskStatus::Review);
+    window.wait_for("Bahan belum ada. WhatsApp belum diizinkan");
+    assert!(!window.has("baca-lanjutkan"));
+    window.click("izinkan-dulu");
+    window.wait(Screen::Workflows);
+}
+
+/// Keluhan 27 Desember 2026: rencana yang disetujui tidak ditindaklanjuti.
+#[gpui::test]
+fn an_approved_plan_is_carried_out_from_the_screen(cx: &mut TestAppContext) {
+    let model = Planner::new();
+    model.says(Some("Rencana: kumpulkan bahan, lalu tulis."));
+    let mut window = tasks(Backstage::with_model(model.clone()), cx);
+    project(&mut window);
+    task(&mut window, "Rencana promosi", "jenis-general", "Susun rencana.");
+    window.click("jalankan");
+    task_is(&mut window, "Rencana promosi", TaskStatus::Review);
+    window.wait_for("Setujui hasil menutup tugas ini.");
+    assert!(!window.has("bahan-belum-ada") && !window.has("kerjakan-isi"));
+
+    model.says(Some("Promosinya sudah ditulis."));
+    window.click("setujui-kerjakan");
+    window.wait_for("Disetujui. Ini tugas lanjutannya");
+    task_is(&mut window, "Rencana promosi", TaskStatus::Approved);
+    task_is(&mut window, "Kerjakan: Rencana promosi", TaskStatus::Review);
+    window.wait_for("Promosinya sudah ditulis.");
+    assert_eq!((board(&window).tasks.len(), model.calls()), (2, 2));
+
+    // Yang hanya disetujui berhenti di situ, dan masih bisa dilanjutkan sesudahnya.
+    window.click("setujui");
+    task_is(&mut window, "Kerjakan: Rencana promosi", TaskStatus::Approved);
+    window.wait_for("Tugas ini sudah selesai.");
+    assert_eq!((board(&window).tasks.len(), model.calls()), (2, 2));
+    window.click("kerjakan-isi");
+    until("tugas ketiga", || {
+        window.cx.run_until_parked();
+        board(&window).tasks.len() == 3 && model.calls() == 3
+    });
 }
 
 /// AC-06, AC-15.

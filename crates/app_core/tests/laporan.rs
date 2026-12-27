@@ -13,11 +13,11 @@ use alat::{
     layar::{FakeDesktop, control, editor},
 };
 use cosmus_ai_gateway::{Counted, InferenceGateway, Model, Reply, Request, Simulator};
-use cosmus_app_core::{Board, Confirmation, Task, new_id};
+use cosmus_app_core::{AppError, Board, Confirmation, NewReview, Task, TaskDraft, Terms, new_id};
 use cosmus_approval::{Action, ControlKind, Way};
 use cosmus_domain::{
     automation::{ActionKey, FlowStatus},
-    work::TaskStatus,
+    work::{Decision, TaskStatus, Template},
 };
 use cosmus_platform_bridge::Outcome;
 use cosmus_presence::{Act, Proof, Purpose};
@@ -76,7 +76,7 @@ impl Room {
     }
 
     fn report(&self) -> Report {
-        Report { instructions: ASKED.into(), agent_id: self.agent.clone() }
+        Report::new(ASKED, &self.agent)
     }
 
     fn tour(&self) -> Definition {
@@ -199,6 +199,74 @@ async fn a_long_reading_is_cut_to_fit_and_the_report_says_so() {
     let board = room.desk.look(|view| view.task_id = Some(task.id.clone()));
     let result = board.detail.as_ref().unwrap().runs[0].result.clone().unwrap();
     assert!(result.contains("Catatan COSMUS: 3 dari 6 bacaan"), "{}", &result[result.len() - 300..]);
+}
+
+/// Dari desktop: tugas yang sama dikerjakan lagi dengan isi aplikasinya. T118 dan T119.
+#[tokio::test]
+async fn a_task_without_material_is_read_for_and_done_again() {
+    let room = Room::new(true).await;
+    let app = &room.desk.device.app;
+    let project = room.desk.board().projects[0].id.clone();
+    let draft = |title| TaskDraft {
+        title,
+        instructions: "Rangkum semua grup.",
+        agent_id: Some(&room.agent),
+        template: Template::General,
+        waits_for: &[],
+        terms: Terms::default(),
+    };
+    let task = app.create_task(&project, &draft("Laporkan chat di Editor kerja"), &new_id()).unwrap();
+    app.start_task(&task, 1, None, &[], &new_id()).unwrap();
+    let done =
+        |board: &Board, wanted| board.tasks.iter().any(|seen| seen.id == task && seen.status == wanted);
+    room.desk.until(|board| done(board, TaskStatus::Review)).await;
+    let lack = || {
+        let board = room.desk.look(|view| view.task_id = Some(task.clone()));
+        board.detail.as_ref().unwrap().lack.clone()
+    };
+    assert_eq!(lack().unwrap().app, "Editor kerja");
+
+    // Yang belum bisa dilihat tidak mengubah tugasnya.
+    let refused = app.read_into_task(&task, "", &new_id()).await;
+    assert!(matches!(refused, Err(AppError::NoTalks)), "{refused:?}");
+    room.screen.screen().talks = vec!["Tim Gudang".into(), "Tim Toko".into()];
+    app.stop_automation().unwrap();
+    assert!(app.read_into_task(&task, "", &new_id()).await.is_err());
+    app.release_automation(proof(Purpose::ReleaseStop)).unwrap();
+    assert_eq!((room.desk.status(&task), room.desk.board().flows.len()), (TaskStatus::Review, 0));
+
+    room.screen.screen().end = Some(Outcome::Read(TALKS.into()));
+    let run = app.read_into_task(&task, "Urutkan per grup.", &new_id()).await.unwrap();
+    assert_eq!(
+        (room.desk.status(&task), lack().unwrap().run_id),
+        (TaskStatus::RevisionRequested, Some(run.clone()))
+    );
+    assert_eq!(app.read_into_task(&task, "", &new_id()).await.unwrap(), run, "tidak diajukan dua kali");
+    assert_eq!(room.gateway.heard.lock().unwrap().len(), 1);
+    while room.flow_status(&run) != FlowStatus::Succeeded {
+        if let Ok(ask) = app.ask_approval(&run) {
+            app.decide(&ask, true, ask.proof.clone().map(proof)).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    room.desk.until(|board| done(board, TaskStatus::Review)).await;
+    let sent = room.gateway.heard.lock().unwrap().last().unwrap().clone();
+    assert!(sent.prompt.contains("EDC rusak sejak pagi") && sent.prompt.contains("Urutkan per grup."));
+    assert_eq!((room.desk.board().tasks.len(), lack()), (1, None));
+
+    // Rencana yang disetujui dari desktop: lanjutannya tahu bahwa aplikasinya harus dibaca dulu.
+    let other = app.create_task(&project, &draft("Laporkan isi Editor kerja"), &new_id()).unwrap();
+    let first = app.start_task(&other, 1, None, &[], &new_id()).unwrap();
+    room.desk
+        .until(|board| board.tasks.iter().any(|seen| seen.id == other && seen.status == TaskStatus::Review))
+        .await;
+    let expected_version = room.desk.version(&other);
+    let review = NewReview { run_id: &first, expected_version, decision: Decision::Approved, note: "" };
+    let next = app.accept_and_go_on(&review).unwrap();
+    assert!(next.reads_first && next.task_id != other);
+    assert_eq!(room.desk.status(&next.task_id), TaskStatus::Ready);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(room.gateway.heard.lock().unwrap().len(), 3, "lanjutannya tidak bekerja tanpa bahan");
 }
 
 #[tokio::test]

@@ -231,6 +231,8 @@ mod own {
         });
     }
 
+    /// Guliran yang tidak datang dari WindowServer membuat macOS 26 menelan klik berikutnya di jendela itu, jadi isi
+    /// yang bisa digulir digeser di sini sejauh yang diminta kejadiannya. Kontrol lain tetap menerima kejadiannya.
     pub fn scroll(window: u32, at: (f64, f64), event: &CGEvent) {
         let event = NSEvent::eventWithCGEvent(event).map(Sent);
         on_main(move |mtm| {
@@ -239,7 +241,17 @@ mod own {
             let window = app.windowWithWindowNumber(isize::try_from(window).ok()?)?;
             let view = window.contentView()?;
             let at = window.convertPointFromScreen(from_below(at));
-            view.hitTest(view.convertPoint_fromView(at, None))?.scrollWheel(&event);
+            let hit = view.hitTest(view.convertPoint_fromView(at, None))?;
+            let Some(list) = hit.enclosingScrollView() else {
+                hit.scrollWheel(&event);
+                return Some(());
+            };
+            let clip = list.contentView();
+            let mut seen = clip.bounds();
+            let up = event.scrollingDeltaY();
+            seen.origin.y += if clip.isFlipped() { -up } else { up };
+            clip.scrollToPoint(clip.constrainBoundsRect(seen).origin);
+            list.reflectScrolledClipView(&clip);
             Some(())
         });
     }

@@ -70,7 +70,7 @@ pub use models::{
 pub use pilot::{ConsentEntry, DeliveryStep, LicenseEntry, PilotStore};
 pub use plans::{AppSight, Sight, Suggestion};
 pub use removal::{Affected, Archive, ArchivedTask, Impact, Item};
-pub use reports::{DueReport, Reading, ReportOf};
+pub use reports::{DueReport, Lack, Reading, ReportOf, Wanted};
 pub use schedules::{Deed, Fire, Follower, NewSchedule, Planned, PlannedTask, Schedule};
 pub use settings::{DeviceSettings, OfficePreferences};
 pub use telegram::{BotLink, Button, ChatMessage, ChatPairing, Handled, Outgoing, ReportPolicy, SendEnd};
@@ -112,6 +112,7 @@ const WORKSPACE_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/workspace/0017_agen_dan_peran.sql"),
     include_str!("../migrations/workspace/0018_laporan_run.sql"),
     include_str!("../migrations/workspace/0019_telegram_tim.sql"),
+    include_str!("../migrations/workspace/0020_lanjutkan_tugas.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]

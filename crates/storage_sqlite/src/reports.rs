@@ -4,14 +4,19 @@
 use cosmus_approval::{Action, Plan, Way};
 use cosmus_domain::{
     automation::SEEN_TEXT_MS,
-    work::{TITLE_CHARS, Template},
+    errand::{mentions, talk_app, wants_reading},
+    plain,
+    work::{TITLE_CHARS, TaskStatus, Template},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 
 use crate::{
-    Actor, How, NOTHING_LEFT, StoreError, TaskDraft, Terms, Workspace, automation::texts_of,
-    inbox::HAS_LATER, work::insert_task,
+    Actor, How, NOTHING_LEFT, StoreError, TaskDraft, Terms, Workspace,
+    automation::{targets, texts_of},
+    chat::{is_from_an_app, is_plan},
+    inbox::HAS_LATER,
+    work::{insert_task, stored_task},
 };
 
 /// Run yang seluruh workflow-nya selesai dan laporannya belum dibuat.
@@ -45,7 +50,41 @@ pub struct ReportOf {
     pub readings: Vec<Reading>,
 }
 
+/// Yang diminta dari agen sesudah aplikasinya dibaca.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wanted<'a> {
+    pub instructions: &'a str,
+    pub agent_id: &'a str,
+    /// Tugas yang dilanjutkan dengan bacaannya. Kosong untuk tugas baru.
+    pub task_id: Option<&'a str>,
+}
+
+/// Bahan belum ada: tugasnya meminta sebuah aplikasi dibaca, tetapi tidak ada yang dibaca dari sana.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lack {
+    pub project_id: String,
+    pub agent_id: String,
+    /// Judul dan instruksi tugasnya.
+    pub text: String,
+    pub app: String,
+    /// Kosong bila aplikasinya belum didaftarkan.
+    pub target_id: Option<String>,
+    /// Pembacaan untuk tugas ini yang sudah diajukan dan belum selesai.
+    pub run_id: Option<String>,
+}
+
 impl Workspace {
+    pub fn lack_of(&self, task_id: &str) -> Result<Option<Lack>, StoreError> {
+        lack_of(&self.conn, task_id)
+    }
+
+    /// Seperti [`Self::lack_of`], untuk tugas yang menulis hasil run ini.
+    pub fn lack_behind(&self, run_id: &str) -> Result<Option<Lack>, StoreError> {
+        let task = "SELECT task_id FROM task_runs WHERE id = ?1";
+        let task: Option<String> = self.conn.query_row(task, [run_id], |row| row.get(0)).optional()?;
+        task.map_or(Ok(None), |task| self.lack_of(&task))
+    }
+
     /// Yang teksnya sudah melewati masa simpan tidak ikut, karena tidak ada lagi yang bisa dilaporkan.
     pub fn due_reports(&self, now_ms: i64) -> Result<Vec<DueReport>, StoreError> {
         let mut statement = self.conn.prepare_cached(&format!(
@@ -70,43 +109,137 @@ impl Workspace {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Membuat tugas laporannya, dan memulainya bila `how` ada. Yang memulai sendiri tidak pernah lewat cloud. Agen yang
-    /// sudah tidak bekerja tidak ikut, dan tugasnya menunggu orang memilih penggantinya.
+    /// Memberikan bacaannya kepada tugas yang dilanjutkan, atau membuat tugas laporannya, dan memulainya bila `how` ada.
+    /// Yang memulai sendiri tidak pernah lewat cloud. Agen yang sudah tidak bekerja tidak ikut, dan tugasnya menunggu
+    /// orang memilih penggantinya.
     pub fn create_report(
         &self,
         due: &DueReport,
-        (instructions, agent_id): (&str, &str),
+        wanted: Wanted<'_>,
         how: Option<&How<'_>>,
         now_ms: i64,
     ) -> Result<String, StoreError> {
         let tx = self.conn.unchecked_transaction()?;
         let by = Actor { principal_id: &due.principal_id, session_id: "", now_ms };
-        let is_working: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM agents WHERE id = ?1 AND active = 1 AND archived_at_ms IS NULL)",
-            [agent_id],
-            |row| row.get(0),
-        )?;
-        let title: String = format!("Laporan: {}", due.title).chars().take(TITLE_CHARS).collect();
-        let draft = TaskDraft {
-            title: &title,
-            instructions,
-            agent_id: is_working.then_some(agent_id),
-            template: Template::General,
-            waits_for: &[],
-            terms: Terms::default(),
+        let continued = match wanted.task_id {
+            Some(id) => taking(&tx, id, &due.project_id)?.map(|(version, agent)| (id, version, agent)),
+            None => None,
         };
-        let id = insert_task(&tx, &due.project_id, &draft, "task.created", &by)?;
+        let (id, version, is_working) = match continued {
+            Some((id, version, agent_id)) => (id.to_owned(), version, works(&tx, &agent_id)?),
+            // Juga bila tugas yang dilanjutkan sudah dihapus, disetujui, atau sedang dikerjakan tanpa bacaan ini.
+            None => {
+                let is_working = works(&tx, wanted.agent_id)?;
+                let title: String = format!("Laporan: {}", due.title).chars().take(TITLE_CHARS).collect();
+                let draft = TaskDraft {
+                    title: &title,
+                    instructions: wanted.instructions,
+                    agent_id: is_working.then_some(wanted.agent_id),
+                    template: Template::General,
+                    waits_for: &[],
+                    terms: Terms::default(),
+                };
+                (insert_task(&tx, &due.project_id, &draft, "task.created", &by)?, 1, is_working)
+            }
+        };
         tx.execute(
             "INSERT INTO flow_reports (run_id, task_id, created_at_ms) VALUES (?1, ?2, ?3)",
             params![due.run_id, id, now_ms],
         )?;
         self.note(&tx, None, now_ms, "task.report", ("task", &id), json!({ "run_id": due.run_id }))?;
         if let Some(how) = how.filter(|_| is_working) {
-            self.start_by_itself(&tx, &by, (&id, 1), *how, &[])?;
+            self.start_by_itself(&tx, &by, (&id, version), *how, &[])?;
         }
         tx.commit()?;
         Ok(id)
     }
+}
+
+fn works(tx: &Connection, agent_id: &str) -> Result<bool, StoreError> {
+    let active = "SELECT 1 FROM agents WHERE id = ?1 AND active = 1 AND archived_at_ms IS NULL";
+    Ok(tx.prepare_cached(active)?.exists([agent_id])?)
+}
+
+/// Versi dan agen tugas yang masih bisa menerima sebuah bacaan: belum punya, dan bisa langsung dikerjakan.
+fn taking(tx: &Connection, task_id: &str, project_id: &str) -> Result<Option<(i64, String)>, StoreError> {
+    let found = tx.query_row(
+        "SELECT t.version, t.agent_id FROM tasks t WHERE t.id = ?1 AND t.project_id = ?2 \
+         AND t.deleted_at_ms IS NULL AND t.template_key = 'general' AND t.agent_id IS NOT NULL \
+         AND t.status IN ('ready','revision_requested') \
+         AND NOT EXISTS (SELECT 1 FROM flow_reports f WHERE f.task_id = t.id) \
+         AND NOT EXISTS (SELECT 1 FROM plan_offers o WHERE o.task_id = t.id) \
+         AND NOT EXISTS (SELECT 1 FROM task_dependencies d WHERE d.task_id = t.id AND NOT EXISTS ( \
+           SELECT 1 FROM task_reviews v WHERE v.task_id = d.prerequisite_task_id AND v.decision = 'approved'))",
+        [task_id, project_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    );
+    Ok(found.optional()?)
+}
+
+/// Kosong bila bahannya ada, tidak diminta, atau masih ditunggu dari tugas lain.
+pub(crate) fn lack_of(conn: &Connection, task_id: &str) -> Result<Option<Lack>, StoreError> {
+    let task = match stored_task(conn, task_id, None) {
+        Err(StoreError::Missing) => return Ok(None),
+        task => task?,
+    };
+    let is_open =
+        matches!(task.status, TaskStatus::Ready | TaskStatus::Review | TaskStatus::RevisionRequested);
+    let (true, Template::General, Some(agent_id)) = (is_open, task.template, task.agent_id) else {
+        return Ok(None);
+    };
+    let text = format!("{}\n{}", task.title, task.instructions);
+    let Some((app, target_id)) = unread_app(conn, &text)? else { return Ok(None) };
+    let has_other = "SELECT 1 FROM flow_reports WHERE task_id = ?1 \
+                     UNION ALL SELECT 1 FROM task_dependencies d WHERE d.task_id = ?1 AND NOT EXISTS ( \
+                       SELECT 1 FROM task_reviews v WHERE v.task_id = d.prerequisite_task_id \
+                       AND v.decision = 'approved')";
+    if is_plan(conn, task_id)? || conn.prepare_cached(has_other)?.exists([task_id])? {
+        return Ok(None);
+    }
+    let runs: Vec<String> = conn
+        .prepare_cached(
+            "SELECT id FROM (SELECT id FROM task_runs WHERE task_id = ?1 ORDER BY queued_at_ms DESC, id DESC LIMIT 1) \
+             UNION SELECT v.run_id FROM task_dependencies d JOIN task_reviews v \
+               ON v.task_id = d.prerequisite_task_id AND v.decision = 'approved' WHERE d.task_id = ?1 \
+             UNION SELECT run_id FROM delegations WHERE task_id = ?1",
+        )?
+        .query_map([task_id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    for run in &runs {
+        if has_material(conn, run)? {
+            return Ok(None);
+        }
+    }
+    let run_id = conn
+        .prepare_cached(
+            "SELECT r.id FROM workflow_runs r JOIN workflow_versions v ON v.id = r.workflow_version_id \
+             WHERE r.status IN ('pending_approval','queued','running') \
+             AND v.definition_json ->> '$.report.task_id' = ?1 ORDER BY r.created_at_ms DESC, r.id DESC LIMIT 1",
+        )?
+        .query_row([task_id], |row| row.get(0))
+        .optional()?;
+    Ok(Some(Lack { project_id: task.project_id, agent_id, text, app, target_id, run_id }))
+}
+
+/// Aplikasi yang diminta dibaca oleh teks ini, dan ID-nya bila sudah didaftarkan.
+pub(crate) fn unread_app(
+    conn: &Connection,
+    text: &str,
+) -> Result<Option<(String, Option<String>)>, StoreError> {
+    if !wants_reading(text) {
+        return Ok(None);
+    }
+    let grant = targets(conn)?.into_iter().find(|grant| mentions(text, &grant.name));
+    Ok(match grant {
+        Some(grant) => Some((plain(&grant.name), Some(grant.id))),
+        None => talk_app(text).map(|app| (app.to_owned(), None)),
+    })
+}
+
+/// Run ini bekerja dengan bacaan dari aplikasi lain, atau dengan dokumen yang dipilih orangnya.
+pub(crate) fn has_material(conn: &Connection, run_id: &str) -> Result<bool, StoreError> {
+    let picked = "SELECT 1 FROM run_context WHERE run_id = ?1";
+    Ok(conn.prepare_cached(picked)?.exists([run_id])? || is_from_an_app(conn, run_id)?)
 }
 
 /// Kosong bila tugas ini bukan laporan.

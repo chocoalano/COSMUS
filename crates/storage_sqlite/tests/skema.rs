@@ -1371,6 +1371,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/workspace/0017_agen_dan_peran.sql"),
     include_str!("../migrations/workspace/0018_laporan_run.sql"),
     include_str!("../migrations/workspace/0019_telegram_tim.sql"),
+    include_str!("../migrations/workspace/0020_lanjutkan_tugas.sql"),
 ];
 
 /// Membangun ulang database ini dengan migrasi sampai `version` saja. Isinya hanya identitas ruang kerjanya.

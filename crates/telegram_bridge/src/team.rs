@@ -35,6 +35,8 @@ cosmus_domain::keyed! {
         Planned = "planned",
         /// Pengirimannya ke cloud ditolak orangnya.
         Declined = "declined",
+        /// Aplikasinya belum bisa dibaca. Kodenya alasan dari [`Why`].
+        Unread = "unread",
     }
     FlowEvent {
         Waiting = "waiting",
@@ -55,6 +57,10 @@ cosmus_domain::keyed! {
         ShowResult = "show_result",
         AcceptResult = "accept_result",
         AcceptAndDelegate = "accept_and_delegate",
+        /// Menyetujui, lalu mengerjakan isi hasilnya sebagai tugas baru.
+        AcceptAndGoOn = "accept_and_go_on",
+        /// Membaca aplikasinya, lalu mengerjakan tugas yang sama dengan isinya.
+        ReadAndGoOn = "read_and_go_on",
     }
 }
 
@@ -153,6 +159,43 @@ pub struct TaskRow {
     pub status: TaskStatus,
 }
 
+/// Yang bisa dilakukan dengan hasil yang menunggu tinjauan.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Choices {
+    /// Tugas untuk agen lain yang diusulkannya.
+    pub orders: usize,
+    /// Isinya bisa dikerjakan sebagai tugas baru.
+    pub can_go_on: bool,
+    pub missing: Option<Missing>,
+}
+
+/// Aplikasi yang diminta tugasnya, tetapi belum pernah dibaca.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Missing {
+    pub app: String,
+    /// Aplikasinya sudah didaftarkan di komputer.
+    pub is_allowed: bool,
+}
+
+impl Choices {
+    /// Tombolnya. Yang menjadi buntu tanpa izin aplikasinya tidak ditawarkan.
+    pub fn acts(&self) -> Vec<Act> {
+        let is_stuck = self.missing.as_ref().is_some_and(|missing| !missing.is_allowed);
+        let mut acts = Vec::new();
+        if self.missing.is_some() && !is_stuck {
+            acts.push(Act::ReadAndGoOn);
+        }
+        acts.push(Act::AcceptResult);
+        if self.can_go_on && !is_stuck {
+            acts.push(Act::AcceptAndGoOn);
+        }
+        if self.orders > 0 {
+            acts.push(Act::AcceptAndDelegate);
+        }
+        acts
+    }
+}
+
 /// Satu persetujuan, dengan semua yang akan dilakukan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsentFacts {
@@ -197,6 +240,8 @@ impl Act {
             Self::ShowResult => "Kirim isi",
             Self::AcceptResult => "Setujui",
             Self::AcceptAndDelegate => "Setujui dan tugaskan",
+            Self::AcceptAndGoOn => "Setujui dan kerjakan",
+            Self::ReadAndGoOn => "Baca aplikasinya dan lanjutkan",
         }
     }
 }
@@ -330,6 +375,10 @@ pub fn task(facts: &TaskFacts, event: TaskEvent, code: Option<&str>) -> String {
             "Tidak mengirim {name} ke cloud. Kirim /work {reference} cloud bila Anda berubah pikiran."
         ),
         TaskEvent::Planned => format!("Usulan langkah untuk {name} sudah jadi. Tinjau di komputer."),
+        TaskEvent::Unread => {
+            let why = refusal(code.and_then(Why::parse).unwrap_or(Why::Failed));
+            format!("Bahan untuk {name} belum ada. {why}\n\nSesudah itu kirim /work {reference}.")
+        }
     })
 }
 
@@ -408,8 +457,8 @@ pub fn parts(text: &str) -> Vec<&str> {
     parts
 }
 
-/// `orders` adalah nama agen dan tugas yang diusulkan hasil ini.
-pub fn result(facts: &TaskFacts, text: &str, part: usize, can_review: bool, orders: usize) -> Option<String> {
+/// `choices` kosong bila hasilnya tidak sedang menunggu tinjauan.
+pub fn result(facts: &TaskFacts, text: &str, part: usize, choices: Option<&Choices>) -> Option<String> {
     let parts = parts(text);
     let body = parts.get(part.checked_sub(1)?)?;
     let mut message = if parts.len() == 1 {
@@ -417,12 +466,33 @@ pub fn result(facts: &TaskFacts, text: &str, part: usize, can_review: bool, orde
     } else {
         facts.signed(&format!("Hasil {}, bagian {part} dari {}:\n\n{body}", facts.name(), parts.len()))
     };
-    if part == parts.len() && can_review {
-        let _ = write!(
-            message,
-            "\n\n—\nSetujui dengan tombol di bawah, atau minta perbaikan:\n/revise {} catatan Anda",
-            facts.reference
-        );
+    if let Some(choices) = choices.filter(|_| part == parts.len()) {
+        message.push_str("\n\n—");
+        if let Some(Missing { app, is_allowed }) = &choices.missing {
+            let _ = write!(message, "\nBahan belum ada: hasil ini ditulis tanpa membaca {app}. ");
+            if *is_allowed {
+                message.push_str(
+                    "Baca aplikasinya dan lanjutkan akan menanyakan izin membacanya, lalu mengerjakan tugas ini lagi \
+                     dengan isinya.\n",
+                );
+            } else {
+                let _ = writeln!(
+                    message,
+                    "Izinkan {app} dulu di halaman Workflow di komputer, lalu kirim /revise {} dengan catatan Anda.",
+                    facts.reference
+                );
+            }
+        }
+        let acts = choices.acts();
+        if acts.contains(&Act::AcceptAndGoOn) {
+            message.push_str(
+                "\nSetujui menutup tugas ini. Setujui dan kerjakan juga membuat tugas lanjutan yang mengerjakan isinya.",
+            );
+        } else {
+            message.push_str("\nSetujui menutup tugas ini.");
+        }
+        let _ = write!(message, " Atau minta perbaikan:\n/revise {} catatan Anda", facts.reference);
+        let orders = choices.orders;
         if orders > 0 {
             let _ = write!(
                 message,

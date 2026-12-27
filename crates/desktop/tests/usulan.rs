@@ -133,6 +133,63 @@ fn a_task_about_an_app_asks_to_read_it_first(cx: &mut TestAppContext) {
     assert!(board(&window).tasks[0].title.starts_with("Laporan: Rangkum semua grup"));
 }
 
+/// Hasil yang ditulis tanpa isi aplikasinya: satu tombol membacanya, lalu tugas yang sama dikerjakan lagi.
+#[gpui::test]
+fn a_result_without_its_app_is_read_for_and_written_again(cx: &mut TestAppContext) {
+    let model = Planner::new();
+    let mut window = registered(model.clone(), cx);
+    window.click("aksi-screen.tour");
+    window.click("izinkan-aplikasi");
+    window.wait_for("Editor kerja diizinkan");
+    window.click("menu-tugas");
+    window.click("tugas-baru");
+    window.fill("judul-tugas", "Rangkum semua grup di Editor kerja");
+    window.fill("instruksi", "Laporkan yang perlu ditindaklanjuti.");
+    window.click("baca-dulu");
+    window.click("agen-0");
+    window.click("simpan-tugas");
+    window.wait_for("Bahan belum ada. Editor kerja belum dibaca untuk tugas ini.");
+    model.says(Some("Laporannya belum ada."));
+    window.click("jalankan");
+    let is = |window: &Window, status| board(window).tasks.iter().all(|task| task.status == status);
+    until("hasil tanpa bahan", || {
+        window.cx.run_until_parked();
+        is(&window, TaskStatus::Review)
+    });
+    window.wait_for("Hasil yang sekarang dikembalikan sebagai revisi.");
+
+    // Tanpa percakapan yang terlihat, tugasnya tidak berubah.
+    window.click("baca-lanjutkan");
+    window.settle();
+    assert!(is(&window, TaskStatus::Review));
+    assert_eq!(board(&window).flows.len(), 0);
+
+    window.back.screen.screen().talks = vec!["Tim Gudang".into(), "Tim Toko".into()];
+    window.click("baca-lanjutkan");
+    window.wait_for("Tim Toko");
+    assert_eq!((model.calls(), window.back.screen.effects().len()), (1, 0), "belum ada yang dibuka");
+    window.press("escape");
+    window.click("menu-tugas");
+    window.wait_for("Pembacaan Editor kerja untuk tugas ini sudah diajukan.");
+    assert!(!window.has("baca-lanjutkan"));
+    window.click("lihat-pembacaan");
+
+    window.back.screen.screen().end = Some(Outcome::Read("## Tim Toko\nBudi: kasir rusak".into()));
+    model.says(Some("Kasir di toko rusak."));
+    approve(&mut window);
+    waits_for_step(&mut window, 0);
+    window.click("tinjau");
+    approve(&mut window);
+    until("ditulis ulang", || {
+        window.cx.run_until_parked();
+        model.calls() == 2 && is(&window, TaskStatus::Review)
+    });
+    assert_eq!(board(&window).tasks.len(), 1, "tetap tugas yang sama");
+    window.click("menu-tugas");
+    window.wait_for("Kasir di toko rusak.");
+    assert!(!window.has("bahan-belum-ada"));
+}
+
 /// AC-23: izin Perekaman Layar hanya disebut bila ada yang membutuhkannya, dan hanya diminta lewat tombolnya.
 #[gpui::test]
 fn the_screen_permission_is_explained_and_requested_only_on_demand(cx: &mut TestAppContext) {

@@ -20,14 +20,15 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    AppSight, Call, CloudModel, CrewError, NewProof, Outcome, Reading, ReportOf, StoreError, Workspace,
+    AppSight, Call, CloudModel, CrewError, Lack, NewProof, Outcome, Reading, ReportOf, StoreError, Workspace,
     audit::Entry,
     automation::write_proof,
+    chat::can_go_on,
     documents::version_text,
     hex, hex_digest,
     ledger::{CALL_COLUMNS, call_at},
     plans,
-    reports::report_of,
+    reports::{lack_of, report_of},
     word,
 };
 
@@ -309,6 +310,10 @@ pub struct TaskDetail {
     pub sight: Option<AppSight>,
     /// Run yang dilaporkan tugas ini, dan yang dibacanya.
     pub report: Option<ReportOf>,
+    /// Bahan yang diminta tugas ini belum ada.
+    pub lack: Option<Lack>,
+    /// Hasil yang disetujui masih bisa dilanjutkan dengan tugas baru.
+    pub can_go_on: bool,
     pub history: Vec<Change>,
 }
 
@@ -1068,7 +1073,9 @@ impl Workspace {
         })?;
         let sight = plans::seen_by_model(&self.conn, task_id)?;
         let report = report_of(&self.conn, task_id)?;
-        Ok(TaskDetail { runs, sight, report, history: history.collect::<Result<_, _>>()? })
+        let lack = lack_of(&self.conn, task_id)?;
+        let can_go_on = can_go_on(&self.conn, task_id)?;
+        Ok(TaskDetail { runs, sight, report, lack, can_go_on, history: history.collect::<Result<_, _>>()? })
     }
 
     /// Menghapus catatan pemakaian ulang permintaan dan jurnal perubahan yang sudah lama. Isinya hanya ID, digest, dan
@@ -1183,11 +1190,11 @@ pub(crate) fn approve_egress(
 }
 
 pub(crate) struct StoredTask {
-    project_id: String,
-    agent_id: Option<String>,
-    title: String,
-    instructions: String,
-    template: Template,
+    pub(crate) project_id: String,
+    pub(crate) agent_id: Option<String>,
+    pub(crate) title: String,
+    pub(crate) instructions: String,
+    pub(crate) template: Template,
     pub(crate) status: TaskStatus,
     reward_xp: i64,
 }
