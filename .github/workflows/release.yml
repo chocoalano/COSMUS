@@ -144,7 +144,7 @@ jobs:
           # Tanpa folder rilis/contoh, yang memuat kunci penerbit contoh.
           path: |
             rilis/*.dmg
-            rilis/*.sha256
+            rilis/*.dmg.sha256
             rilis/*.txt
           if-no-files-found: error
 

@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -156,6 +156,9 @@ pub struct Feed {
     pub app: Arc<AppService>,
     pub system: Arc<dyn System>,
     readings: watch::Sender<Reading>,
+    /// Nomor urut pembacaan yang terakhir dimulai, dan yang sedang tampil.
+    started: AtomicU64,
+    shown: AtomicU64,
     wants_shelf: AtomicBool,
     wants_load: AtomicBool,
 }
@@ -174,6 +177,8 @@ impl Feed {
             app,
             system,
             readings,
+            started: AtomicU64::new(0),
+            shown: AtomicU64::new(0),
             wants_shelf: AtomicBool::new(false),
             wants_load: AtomicBool::new(false),
         }
@@ -197,13 +202,21 @@ impl Feed {
         self.readings.borrow().clone()
     }
 
+    /// Boleh dipanggil bersamaan dari beberapa thread. Pembacaan yang dimulai lebih dulu tetapi selesai belakangan
+    /// dibuang, supaya layar tidak kembali ke isi yang lama. Yang menggantikannya dimulai sesudahnya, jadi perubahan
+    /// milik pemanggilnya sudah ikut terbaca.
     pub fn refresh(&self) {
+        let turn = self.started.fetch_add(1, Ordering::AcqRel) + 1;
         let wants = Wants {
             shelf: self.wants_shelf.load(Ordering::Acquire),
             load: self.wants_load.load(Ordering::Acquire),
         };
         let next = read(&self.app, &*self.system, wants);
         self.readings.send_if_modified(|current| {
+            if self.shown.load(Ordering::Acquire) > turn {
+                return false;
+            }
+            self.shown.store(turn, Ordering::Release);
             let has_changed = *current != next;
             *current = next;
             has_changed

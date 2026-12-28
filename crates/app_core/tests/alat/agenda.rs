@@ -14,6 +14,8 @@ pub struct Book {
     pub reads: Vec<(AgendaKind, Range<i64>)>,
     /// Dijalankan sesudah isinya dibaca dan sebelum sampai ke COSMUS.
     pub after_read: Option<Box<dyn FnOnce() + Send>>,
+    /// Dijalankan satu kali saat penjaga kunci menanyakan izinnya, sesudah isi ruang kerjanya dibaca.
+    pub before_access: Option<Box<dyn FnOnce() + Send>>,
 }
 
 pub struct FakeAgenda {
@@ -29,6 +31,7 @@ impl Default for FakeAgenda {
             asked: Vec::new(),
             reads: Vec::new(),
             after_read: None,
+            before_access: None,
         };
         Self { book: Mutex::new(book) }
     }
@@ -46,6 +49,12 @@ impl FakeAgenda {
 
 impl Agenda for FakeAgenda {
     fn access(&self, _: AgendaKind) -> AgendaAccess {
+        // Hanya penjaga kunci yang ditahan, supaya pekerjaan orangnya tetap berjalan.
+        let is_keeper = std::thread::current().name() == Some("cosmus-kunci");
+        let hold = if is_keeper { self.book().before_access.take() } else { None };
+        if let Some(hold) = hold {
+            hold();
+        }
         self.book().access
     }
 

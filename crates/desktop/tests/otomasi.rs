@@ -3,9 +3,12 @@
 
 mod common;
 
-use std::{sync::Arc, sync::atomic::Ordering::SeqCst, time::Duration};
+use std::{
+    sync::{Arc, atomic::Ordering::SeqCst, mpsc},
+    time::{Duration, Instant},
+};
 
-use common::{Backstage, layar::control, until, window::Window};
+use common::{Backstage, PATIENCE, layar::control, until, window::Window};
 use cosmus_app_core::{Board, Definition, Flow, Reader, StepDraft, new_id};
 use cosmus_approval::{Action, Around, Control, ControlKind, Expect, Frame, Mark};
 #[cfg(not(windows))]
@@ -364,6 +367,31 @@ fn the_os_permission_is_explained_and_requested_only_on_demand(cx: &mut TestAppC
 
 // Menyusun workflow
 
+/// Beberapa bagian COSMUS membaca keadaan bersamaan. Yang mulai lebih dulu dan selesai belakangan tidak mengembalikan
+/// layar ke isi yang lama.
+#[gpui::test]
+fn a_late_reading_never_brings_back_an_older_screen(cx: &mut TestAppContext) {
+    let mut window = permitted(cx);
+    let ((entered, is_held), (release, held)) = (mpsc::channel(), mpsc::channel::<()>());
+    window.back.agenda.book().before_access = Some(Box::new(move || {
+        entered.send(()).unwrap();
+        let _ = held.recv();
+    }));
+    is_held.recv_timeout(PATIENCE).unwrap();
+
+    window.click("workflow-baru");
+    window.fill("nama-workflow", "Isi laporan");
+    window.click("buat-workflow");
+    window.wait_for("Belum ada langkah");
+    window.wait_for("Isi laporan");
+    release.send(()).unwrap();
+    // Pembacaan berikutnya baru datang satu detik kemudian, jadi layar yang mundur sempat terlihat.
+    let released = Instant::now();
+    while released.elapsed() < Duration::from_millis(600) {
+        assert!(window.seen().contains("Isi laporan"), "workflow barunya hilang dari layar");
+    }
+}
+
 /// AC-18, AC-32: disusun dari kontrol yang terdaftar, ditinjau tanpa efek, dan baru berlaku sesudah diaktifkan.
 #[gpui::test]
 fn a_workflow_is_composed_reviewed_and_activated_without_any_effect(cx: &mut TestAppContext) {
@@ -371,7 +399,7 @@ fn a_workflow_is_composed_reviewed_and_activated_without_any_effect(cx: &mut Tes
     window.click("workflow-baru");
     window.fill("nama-workflow", "Isi laporan");
     window.click("buat-workflow");
-    window.wait_for("Susun langkah");
+    window.wait_for("Belum ada langkah");
 
     window.click("pilih-aplikasi-0");
     window.click("pilih-aksi-ui.read");
