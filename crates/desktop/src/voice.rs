@@ -69,6 +69,20 @@ fn title_of(said: &str) -> String {
     title
 }
 
+impl VoiceDesk {
+    pub(crate) fn hearing(&self) -> Option<Hearing> {
+        self.known.map(|(hearing, _)| hearing)
+    }
+
+    pub(crate) fn is_ready(&self) -> bool {
+        self.hearing() == Some(Hearing::Ready)
+    }
+
+    pub(crate) const fn is_preparing(&self) -> bool {
+        self.is_preparing
+    }
+}
+
 impl Shell {
     /// Menanyakan kemampuan perangkatnya. Jawaban OS bisa lambat, jadi tidak pernah ditunggu layar.
     pub(crate) fn ask_voice(&mut self, cx: &mut Context<Self>) {
@@ -124,10 +138,11 @@ impl Shell {
     fn talk(&mut self, field: Entity<TextField>, window: &mut Window, cx: &mut Context<Self>) {
         self.voice.ended = None;
         self.voice.reading = None;
-        if self.voice.known.is_some_and(|(hearing, _)| hearing != Hearing::Ready) {
-            self.note(&AppError::NoVoice);
-            return cx.notify();
+        if self.voice.hearing().is_some_and(|hearing| hearing != Hearing::Ready) {
+            // Bilahnya menjelaskan yang kurang, dan tombol untuk menyiapkannya ada di sana.
+            return self.converse(window, cx);
         }
+        self.drop_dialogue(cx);
         if !field.update(cx, |field, cx| field.begin_speech(cx)) {
             return;
         }
@@ -241,6 +256,7 @@ impl Shell {
     /// `run_id` hasil yang tampil.
     pub(crate) fn read_aloud(&mut self, run_id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_talk(cx);
+        self.drop_dialogue(cx);
         // Yang lama dilepas dulu, supaya pembacanya tidak menunggu.
         self.voice.reading = None;
         let app = self.feed.app.clone();
@@ -258,6 +274,10 @@ impl Shell {
         });
         self.voice.reading = Some(Reading { _job: abort, _waiting: waiting });
         cx.notify();
+    }
+
+    pub(crate) fn stop_reading(&mut self) {
+        self.voice.reading = None;
     }
 
     /// Di atas halaman mana pun selama masih membacakan.
@@ -287,6 +307,7 @@ impl Shell {
             self.voice.awaited.clear();
             self.voice.has_dictated = false;
             self.voice.reading = None;
+            self.drop_dialogue(cx);
             return self.drop_talk(cx);
         }
         let reads = snapshot.settings.reads_dictated && self.can_read_aloud();
@@ -299,7 +320,7 @@ impl Shell {
         let Some(task_id) = snapshot.opened.as_ref().and_then(ready) else { return };
         if !reads {
             self.voice.awaited.remove(&task_id);
-        } else if self.voice.listening.is_none() && self.voice.reading.is_none() {
+        } else if self.voice.listening.is_none() && self.voice.reading.is_none() && !self.is_conversing() {
             self.voice.awaited.remove(&task_id);
             if let Some(run_id) = self.feed.app.latest_result(&task_id) {
                 self.read_aloud(run_id, window, cx);
@@ -318,7 +339,7 @@ impl Shell {
         let wanted = DeviceSettings { reads_dictated: !current.reads_dictated, ..current };
         let label = match (self.voice.is_preparing, hearing) {
             (true, _) => Some("Menyiapkan…"),
-            (false, Hearing::Unprepared) => Some("Siapkan"),
+            (false, Hearing::Unprepared) => Some("Siapkan suara"),
             (false, Hearing::Denied) => Some("Periksa lagi"),
             (false, Hearing::Ready | Hearing::Unsupported) => None,
         };
@@ -326,13 +347,21 @@ impl Shell {
             section("suara-judul", "Suara")
                 .child(muted(
                     "suara-bantuan",
-                    "Isi instruksi dan tujuan dengan bicara. Suaranya dikenali di Mac ini, tidak disimpan, dan tidak \
-                     dikirim. Yang Anda ucapkan hanya mengisi kolomnya: memulai dan menyetujui tetap lewat tombol.",
+                    "Tekan Bicara di bagian atas, ucapkan tugasnya, lalu jawabannya dibacakan. Bicara di bawah sebuah \
+                     kolom hanya mengisi kolom itu. Suaranya dikenali di Mac ini, tidak disimpan, dan tidak dikirim. \
+                     Menyetujui selalu lewat tombol, tidak pernah dengan suara.",
                 ))
+                .when(self.hears_from_afar, |section| {
+                    section.child(muted(
+                        "suara-pintasan",
+                        "Dari aplikasi lain: tekan Control-Option-Command-B, atau pilih Bicara dengan COSMUS di menu \
+                         COSMUS pada bilah menu.",
+                    ))
+                })
                 .child(notice("suara-keadaan", &text::hearing(hearing)))
                 .children(label.map(|label| {
                     let is_ready = !self.voice.is_preparing;
-                    let prepare = cx.listener(|shell, _, _, cx| shell.prepare_voice(cx));
+                    let prepare = cx.listener(|shell, _, window, cx| shell.prepare_voice(window, cx));
                     div().flex().child(button("siapkan-suara", label, Look::Secondary, is_ready, prepare))
                 }))
                 .when(can_read, |section| {
@@ -350,14 +379,17 @@ impl Shell {
     }
 
     /// Meminta izin dan paket bahasanya. Bisa beberapa menit, jadi tombol lain tidak ikut menunggu.
-    fn prepare_voice(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn prepare_voice(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.voice.is_preparing {
+            return;
+        }
         self.voice.is_preparing = true;
         self.notice = None;
         let app = self.feed.app.clone();
         let job = self.runtime.spawn_blocking(move || (app.prepare_voice(), app.can_read_aloud()));
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let done = job.await;
-            let _ = this.update(cx, |shell, cx| {
+            let _ = this.update_in(cx, |shell, window, cx| {
                 shell.voice.is_preparing = false;
                 match done {
                     Ok((Ok(hearing), can_read)) => {
@@ -370,7 +402,7 @@ impl Shell {
                     Ok((Err(error), _)) => shell.note(&error),
                     Err(_) => shell.note(&AppError::NoVoice),
                 }
-                cx.notify();
+                shell.voice_changed(window, cx);
             });
         })
         .detach();

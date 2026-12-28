@@ -59,6 +59,22 @@ fn main() {
     switch.show(false);
     assert_eq!(switch.label(), "Otomasi aktif");
 
+    // Bicara punya baris dan pintasannya sendiri, dan keduanya tidak pernah tertukar.
+    assert!(!switch.has_talk_shortcut(), "belum ditawarkan");
+    switch.press_talk_shortcut();
+    let talks = Rc::new(Cell::new(0));
+    let heard = talks.clone();
+    let switch = switch.offering_talk(move || heard.set(heard.get() + 1));
+    assert!(switch.has_shortcut() && switch.has_talk_shortcut());
+    switch.press_talk_menu();
+    switch.press_talk_shortcut();
+    assert_eq!((talks.get(), stops.get()), (2, 3));
+    switch.press_menu();
+    switch.press_shortcut(true);
+    switch.press_shortcut(false);
+    assert_eq!((talks.get(), stops.get()), (2, 5));
+    stops.set(3);
+
     // Pintasan yang sudah dipakai tidak pernah diakui sebagai milik sendiri.
     let second = install();
     assert!(!second.has_shortcut());

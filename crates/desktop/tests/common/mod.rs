@@ -332,6 +332,7 @@ impl Backstage {
             runtime: self.runtime.handle().clone(),
             about: About { server: self.esas.issuer(), version: "0.0.0-uji", is_development: true },
             far_stop: FarStop::MenuAndShortcut,
+            hears_from_afar: true,
             put_away: |_, _| _ = PUT_AWAY.fetch_add(1, SeqCst),
         }
     }

@@ -1,11 +1,10 @@
 //! Pintu masuk halaman Otomasi: empat pekerjaan yang bisa dipilih, dan bagian-bagian halaman satu aplikasi. Dari sini
 //! belum ada yang dijalankan. Tiap pekerjaan tetap punya persetujuannya sendiri.
 
-use cosmus_app_core::{AppGrant, Board, Part, rules::Ability, spelled};
+use cosmus_app_core::{AppGrant, Board, Part, can_steer, rules::Ability, spelled};
 use gpui::{Context, Div, FontWeight, Role, SharedString, div, prelude::*, px};
 
 use crate::{
-    control::can_steer,
     flows::{FlowDesk, Shown},
     shell::{FarStop, Shell},
     text::Tone,

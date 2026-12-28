@@ -1,7 +1,7 @@
 //! Suara: mengisi satu kolom dengan bicara, dan membacakan satu hasil. Aturannya di `docs/06-security.md` bagian "Suara".
 //!
-//! Tidak ada yang dimulai atau disetujui dari sini. Hasil dikte hanya diserahkan ke pemanggilnya, dan tidak dicatat di mana
-//! pun.
+//! Tidak ada yang dimulai atau disetujui dari sini. Yang terdengar hanya diserahkan ke pemanggilnya, dan tidak dicatat di
+//! mana pun. Memberi tugas dengan bicara ada di `conversation`.
 
 use std::{sync::Arc, time::Duration};
 
@@ -90,7 +90,16 @@ impl AppService {
 
     /// Mendengarkan sampai dihentikan, diam, terkunci, atau lewat batas. `writes` menerima seluruh yang terdengar sejauh ini,
     /// setiap kali berubah. Yang belum selesai membacakan dihentikan dulu.
-    pub async fn dictate(&self, mut writes: impl FnMut(&str) + Send) -> Result<Halt, AppError> {
+    pub async fn dictate(&self, writes: impl FnMut(&str) + Send) -> Result<Halt, AppError> {
+        self.hear(SILENCE, writes).await
+    }
+
+    /// Seperti [`Self::dictate`], dan sesudah ada yang terucap cukup diam selama `pause` untuk mengakhirinya.
+    pub(crate) async fn hear(
+        &self,
+        pause: Duration,
+        mut writes: impl FnMut(&str) + Send,
+    ) -> Result<Halt, AppError> {
         self.may_use_voice()?;
         self.voice.hush();
         let _turn = self.voice_turn.lock().await;
@@ -128,9 +137,10 @@ impl AppService {
                 Some((halt, at)) if at.elapsed() > LAST_WORDS => return Ok(halt),
                 Some(_) => {}
                 None => {
+                    let silence = if last.trim().is_empty() { SILENCE } else { pause };
                     let halt = (since.elapsed() >= LISTEN_MOST)
                         .then_some(Halt::TooLong)
-                        .or((last_word.elapsed() >= SILENCE).then_some(Halt::Silent));
+                        .or((last_word.elapsed() >= silence).then_some(Halt::Silent));
                     if let Some(halt) = halt {
                         self.voice.stop();
                         halted = Some((halt, Instant::now()));
@@ -169,13 +179,19 @@ impl AppService {
     /// Membacakan hasil satu run sampai selesai, terkunci, atau dilepas. Mikrofonnya dimatikan dulu.
     pub async fn read_result(&self, run_id: &str) -> Result<(), AppError> {
         self.may_use_voice()?;
+        let result = self.open().as_ref().ok_or(StoreError::Missing)?.workspace.result_text(run_id)?;
+        self.aloud(&spoken(&legible(&result), SPOKEN_CHARS)).await
+    }
+
+    /// Membacakan satu teks. [`AppError::NoVoice`] bila perangkatnya tidak punya pembacanya.
+    pub(crate) async fn aloud(&self, text: &str) -> Result<(), AppError> {
+        self.may_use_voice()?;
         self.voice.stop();
         self.voice.hush();
         let _turn = self.voice_turn.lock().await;
         self.may_use_voice()?;
-        let result = self.open().as_ref().ok_or(StoreError::Missing)?.workspace.result_text(run_id)?;
         let (tell, mut ended) = oneshot::channel();
-        if !self.voice.read(&spoken(&legible(&result)), Box::new(move || _ = tell.send(()))) {
+        if !self.voice.read(text, Box::new(move || _ = tell.send(()))) {
             return Err(AppError::NoVoice);
         }
         let _mouth = Mouth(self.voice.clone());
@@ -190,8 +206,8 @@ impl AppService {
     }
 }
 
-/// Isi hasil tanpa tanda Markdown, yang tidak berarti apa pun bila diucapkan.
-fn spoken(result: &str) -> String {
+/// Isi hasil tanpa tanda Markdown, yang tidak berarti apa pun bila diucapkan. Paling banyak `most` karakter.
+pub(crate) fn spoken(result: &str, most: usize) -> String {
     let mut said = String::new();
     for line in result.lines() {
         let line = line.trim();
@@ -208,7 +224,7 @@ fn spoken(result: &str) -> String {
             said.push_str(if said.ends_with(['.', '!', '?', ':', ',', ';']) { "\n" } else { ".\n" });
         }
     }
-    if let Some((end, _)) = said.char_indices().nth(SPOKEN_CHARS) {
+    if let Some((end, _)) = said.char_indices().nth(most) {
         let kept = said[..end].rfind(['.', '!', '?', '\n']).map_or(end, |at| at + 1);
         said.truncate(kept);
         said.push_str(CUT);
@@ -240,15 +256,15 @@ mod tests {
         let result = "## Ringkasan\n\n- **Penjualan** naik 12%\n- Lihat [laporan](https://contoh.id/a) dulu\n\n\
                       | Kota | Jumlah |\n| --- | --- |\n| Bandung | 4 |\n\nSumber: https://contoh.id/b?x=1";
         assert_eq!(
-            spoken(result),
+            spoken(result, SPOKEN_CHARS),
             "Ringkasan.\nPenjualan naik 12%.\nLihat laporan dulu.\nKota , Jumlah.\nBandung , 4.\nSumber: tautan."
         );
-        assert_eq!(spoken("Selesai.\n```\n---\n"), "Selesai.");
+        assert_eq!(spoken("Selesai.\n```\n---\n", SPOKEN_CHARS), "Selesai.");
     }
 
     #[test]
     fn a_long_result_stops_at_a_sentence_and_says_so() {
-        let said = spoken(&"Satu kalimat pendek. ".repeat(600));
+        let said = spoken(&"Satu kalimat pendek. ".repeat(600), SPOKEN_CHARS);
         assert!(
             said.ends_with("Satu kalimat pendek. Selebihnya ada di layar."),
             "{}",

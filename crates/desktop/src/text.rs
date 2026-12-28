@@ -72,7 +72,7 @@ pub fn crashed() -> Notice {
 pub fn hearing(hearing: Hearing) -> Notice {
     match hearing {
         Hearing::Ready => {
-            Notice::new(Tone::Good, "Siap. Tombol Bicara ada di bawah kolom instruksi, catatan, dan tujuan.")
+            Notice::new(Tone::Good, "Siap. Tekan Bicara di bagian atas, lalu ucapkan tugasnya.")
         }
         Hearing::Unprepared => Notice::new(
             Tone::Info,

@@ -148,7 +148,7 @@ impl Shell {
         let view = cx.new(|_| Panel { strip, shell, home });
         let id = view.entity_id();
         let root = view.clone();
-        let options = options(cx);
+        let options = popup(SIZE, Corner::Right, cx);
         let opening = cx.open_window(options, move |window, _| {
             window.set_window_title(PANEL);
             root
@@ -183,26 +183,38 @@ impl Shell {
     }
 }
 
-fn close(handle: Option<WindowHandle<Panel>>, cx: &mut App) {
+pub(crate) fn close<T: Render>(handle: Option<WindowHandle<T>>, cx: &mut App) {
     if let Some(handle) = handle {
         let _ = handle.update(cx, |_, window, _| window.remove_window());
     }
 }
 
-/// Di kanan atas layar utama, dan tidak mengambil fokus dari aplikasi yang sedang dipakai.
-fn options(cx: &App) -> WindowOptions {
+/// Tempat panelnya di bawah bilah menu layar utama. Keduanya tidak pernah saling menutupi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Corner {
+    Middle,
+    Right,
+}
+
+/// Di atas aplikasi lain, dan tidak mengambil fokus dari aplikasi yang sedang dipakai.
+pub(crate) fn popup(size: Size<gpui::Pixels>, corner: Corner, cx: &App) -> WindowOptions {
     let screen = cx.primary_display().map(|display| display.bounds());
-    let corner = screen.map_or_else(
+    let place = screen.map_or_else(
         || point(px(0.), px(0.)),
         |screen| {
-            point(
-                screen.origin.x + screen.size.width - SIZE.width - px(ASIDE),
-                screen.origin.y + px(BELOW_MENU),
-            )
+            let left = match corner {
+                // Digeser ke kiri di layar kecil, supaya panel di kanan tetap terlihat utuh.
+                Corner::Middle => {
+                    let free = screen.size.width - SIZE.width - px(2. * ASIDE) - size.width;
+                    ((screen.size.width - size.width) / 2.).min(free).max(px(0.))
+                }
+                Corner::Right => screen.size.width - size.width - px(ASIDE),
+            };
+            point(screen.origin.x + left, screen.origin.y + px(BELOW_MENU))
         },
     );
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(corner, SIZE))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(place, size))),
         titlebar: None,
         focus: false,
         show: true,
@@ -222,18 +234,28 @@ impl Panel {
         cx: &mut App,
         work: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
     ) {
-        let (shell, home) = (self.shell.clone(), self.home);
-        // Sesudah klik ini selesai diproses, karena jendela lain ikut digambar ulang.
-        cx.defer(move |cx| {
-            let _ = home.update(cx, |_, window, cx| {
-                if comes_forward {
-                    cx.activate(true);
-                    window.activate_window();
-                }
-                let _ = shell.update(cx, |shell, cx| work(shell, window, cx));
-            });
-        });
+        at_home(&self.shell, self.home, comes_forward, cx, work);
     }
+}
+
+pub(crate) fn at_home(
+    shell: &WeakEntity<Shell>,
+    home: AnyWindowHandle,
+    comes_forward: bool,
+    cx: &mut App,
+    work: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+) {
+    let shell = shell.clone();
+    // Sesudah klik ini selesai diproses, karena jendela lain ikut digambar ulang.
+    cx.defer(move |cx| {
+        let _ = home.update(cx, |_, window, cx| {
+            if comes_forward {
+                cx.activate(true);
+                window.activate_window();
+            }
+            let _ = shell.update(cx, |shell, cx| work(shell, window, cx));
+        });
+    });
 }
 
 impl Render for Panel {

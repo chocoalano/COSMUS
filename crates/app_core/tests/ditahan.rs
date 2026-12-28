@@ -311,6 +311,8 @@ async fn the_microphone_stays_closed_while_everything_else_is_open() {
     let app = Arc::into_inner(app).unwrap().with_voice(voice.clone());
     assert_eq!((app.hearing(), app.can_read_aloud()), (Hearing::Unsupported, false));
     assert_eq!(code(app.dictate(|_| {}).await), "PART_HELD");
+    let (_next, presses) = tokio::sync::watch::channel(0);
+    assert_eq!(code(app.converse(presses, |_| {}).await), "PART_HELD");
     assert_eq!(code(app.prepare_voice()), "PART_HELD");
     assert_eq!(code(app.read_result(&new_id()).await), "PART_HELD");
     app.end_dictation();

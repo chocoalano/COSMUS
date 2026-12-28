@@ -9,6 +9,7 @@ mod cli;
 mod cloud;
 mod connectors;
 mod control;
+mod conversation;
 mod crew;
 mod duties;
 mod errand;
@@ -78,7 +79,8 @@ pub use check_up::{AgentDoor, Checked, Fitness, LocalModel};
 pub use cli::{CliError, cli_files, read_cli};
 pub use cloud::{CloudPreview, NewModel, NewPrice, cost_limits_act, whole_workspace};
 pub use connectors::{Entrance, NewService, ServiceError, ServiceSignIn, connector_act, own_client_redirect};
-pub use control::{Brain, ControlPreview, ControlRequest, control_act};
+pub use control::{Brain, ControlPreview, ControlRequest, can_steer, control_act};
+pub use conversation::{ATTENTIVE, Asked, PAUSE, REST, SECOND_THOUGHT, Spoken, Talk};
 pub use cosmus_ai_gateway::{Model, SIMULATION, cloud::can_check};
 pub use cosmus_approval::{
     Action, App, Barred, Control, ControlKind, Denied as StepDenied, Document as PickedFile, Door, Expect,

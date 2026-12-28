@@ -413,24 +413,11 @@ impl Served<'_> {
         starts_itself: bool,
         update_id: i64,
     ) -> Result<Result<FoundTask, Why>, StoreError> {
-        let Some(first) = order.lines().map(str::trim).find(|line| !line.is_empty()) else {
-            return Ok(Err(Why::TaskUsage));
-        };
-        let title: String = first.chars().take(TITLE_CHARS).collect();
         let key = self.key(update_id);
-        let project = chat_project(workspace, &self.by, &key)?;
-        let draft = TaskDraft {
-            title: title.trim(),
-            instructions: order,
-            agent_id: Some(agent_id),
-            template: Template::General,
-            waits_for: &[],
-            // Tanpa model lokal, tugasnya ditawarkan ke cloud oleh `brief`.
-            terms: Terms { starts_itself, due_on: None, priority: Priority::Normal },
-        };
-        let id = workspace.create_task(&self.by, &project, &draft, &key)?;
-        workspace.staff_task(&self.by, &id)?;
-        Ok(Ok(workspace.found_task(&id)?.ok_or(StoreError::Missing)?))
+        let project = named_project(workspace, &self.by, PROJECT, &key)?;
+        // Tanpa model lokal, tugasnya ditawarkan ke cloud oleh `brief`.
+        let task = order_task(workspace, &self.by, (&project, agent_id), order, starts_itself, &key)?;
+        Ok(task.ok_or(Why::TaskUsage))
     }
 
     /// Di perangkat ini bila bisa. Selain itu, atau bila diminta, pengirimannya ke cloud ditanyakan dulu.
@@ -686,11 +673,41 @@ pub(crate) fn unread(task_id: String, why: Why) -> Team {
     Team::Task { task_id, event: TaskEvent::Unread, code: Some(why.as_str().into()) }
 }
 
-fn chat_project(workspace: &Workspace, by: &Actor<'_>, key: &str) -> Result<String, StoreError> {
-    match workspace.projects()?.into_iter().find(|project| project.name == PROJECT) {
+pub(crate) fn named_project(
+    workspace: &Workspace,
+    by: &Actor<'_>,
+    name: &str,
+    key: &str,
+) -> Result<String, StoreError> {
+    match workspace.projects()?.into_iter().find(|project| project.name == name) {
         Some(project) => Ok(project.id),
-        None => workspace.create_project(by, PROJECT, key),
+        None => workspace.create_project(by, name, key),
     }
+}
+
+/// Tugas dari kata-kata orangnya, untuk agen di proyek itu. Judulnya baris pertama, dan perencananya yang memilih
+/// pelaksananya bila ada. Kosong bila perintahnya kosong.
+pub(crate) fn order_task(
+    workspace: &Workspace,
+    by: &Actor<'_>,
+    (project_id, agent_id): (&str, &str),
+    order: &str,
+    starts_itself: bool,
+    key: &str,
+) -> Result<Option<FoundTask>, StoreError> {
+    let Some(first) = order.lines().map(str::trim).find(|line| !line.is_empty()) else { return Ok(None) };
+    let title: String = first.chars().take(TITLE_CHARS).collect();
+    let draft = TaskDraft {
+        title: title.trim(),
+        instructions: order,
+        agent_id: Some(agent_id),
+        template: Template::General,
+        waits_for: &[],
+        terms: Terms { starts_itself, due_on: None, priority: Priority::Normal },
+    };
+    let id = workspace.create_task(by, project_id, &draft, key)?;
+    workspace.staff_task(by, &id)?;
+    Ok(Some(workspace.found_task(&id)?.ok_or(StoreError::Missing)?))
 }
 
 /// Hanya setuju atau menolak, tanpa isi yang bisa dikerjakan. Itu selalu lewat tombol.

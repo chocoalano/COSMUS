@@ -8,7 +8,10 @@ use gpui::{
     App, Bounds, Context, Entity, Focusable, Menu, MenuItem, Render, TitlebarOptions, Window, WindowBounds,
     WindowOptions, point, prelude::*, px, size,
 };
-use tokio::runtime::{Builder, Handle, Runtime};
+use tokio::{
+    runtime::{Builder, Handle, Runtime},
+    sync::mpsc,
+};
 
 use crate::{
     feed::Native,
@@ -232,14 +235,32 @@ impl Root {
         // Penghentian yang belum bisa ditulis pun sudah berlaku.
         let is_offered = app.offers(Part::Apps);
         let install = || StopSwitch::install(move || drop(stopping.stop_automation()));
-        let switch = is_offered.then(install).flatten();
+        let (call, mut called) = mpsc::unbounded_channel();
+        let switch = is_offered.then(install).flatten().map(|switch| {
+            let has_voice = app.offers(Part::Voice);
+            if has_voice { switch.offering_talk(move || _ = call.send(())) } else { switch }
+        });
         let far_stop = match &switch {
             Some(switch) if switch.has_shortcut() => FarStop::MenuAndShortcut,
             Some(_) => FarStop::MenuOnly,
             None => FarStop::Missing,
         };
-        let services = Services { app, system: Arc::new(Native), runtime, about, far_stop, put_away };
+        let hears_from_afar = switch.as_ref().is_some_and(StopSwitch::has_talk_shortcut);
+        let system = Arc::new(Native);
+        let services = Services { app, system, runtime, about, far_stop, hears_from_afar, put_away };
         let shell = cx.new(|cx| Shell::new(services, window, cx));
+        let talking = shell.downgrade();
+        cx.spawn_in(window, async move |_, cx| {
+            while called.recv().await.is_some() {
+                let talk = |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                    shell.converse_from_afar(window, cx);
+                };
+                if talking.update_in(cx, talk).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         if let Some(switch) = switch {
             let follow = move |_: &mut Root, shell: Entity<Shell>, cx: &mut Context<Root>| {
                 switch.show(shell.read(cx).is_automation_stopped());

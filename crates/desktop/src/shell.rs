@@ -29,6 +29,7 @@ use crate::{
     check_up::CheckUp,
     connections, consent,
     control::{self, StepAsk},
+    conversation::Dialogue,
     costs,
     desk::Desk,
     feed::{Feed, Reading, Snapshot, System, Unlock},
@@ -72,6 +73,8 @@ pub struct Services {
     pub runtime: Handle,
     pub about: About,
     pub far_stop: FarStop,
+    /// Pintasan **Bicara** berlaku dari aplikasi mana pun.
+    pub hears_from_afar: bool,
     /// Menyembunyikan jendelanya tanpa menutup aplikasinya.
     pub put_away: fn(&mut Window, &mut gpui::App),
 }
@@ -238,6 +241,7 @@ pub struct Shell {
     pub(crate) feed: Arc<Feed>,
     pub(crate) about: About,
     pub(crate) far_stop: FarStop,
+    pub(crate) hears_from_afar: bool,
     pub(crate) reading: Reading,
     pub(crate) waiting: Option<Waiting>,
     /// Pekerjaan yang sedang berjalan. Tombol lain menunggu sampai selesai.
@@ -299,6 +303,8 @@ pub struct Shell {
     /// Panel di atas aplikasi lain, selama ada yang berjalan di sana.
     pub(crate) float: Option<Float>,
     pub(crate) voice: VoiceDesk,
+    /// Percakapan suara yang sedang terbuka.
+    pub(crate) dialogue: Option<Dialogue>,
     pub(crate) check_up: CheckUp,
     _heart: AbortOnDrop,
     _tasks: Vec<Task<()>>,
@@ -313,7 +319,7 @@ impl Focusable for Shell {
 
 impl Shell {
     pub fn new(services: Services, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let Services { app, system, runtime, about, far_stop, put_away } = services;
+        let Services { app, system, runtime, about, far_stop, hears_from_afar, put_away } = services;
         let feed = Arc::new(Feed::new(app, system));
         let title = cx.new(|cx| {
             TextField::new(
@@ -415,6 +421,7 @@ impl Shell {
             feed,
             about,
             far_stop,
+            hears_from_afar,
             waiting: None,
             busy: None,
             notice: None,
@@ -463,6 +470,7 @@ impl Shell {
             herald: Herald::default(),
             float: None,
             voice: VoiceDesk::default(),
+            dialogue: None,
             check_up: CheckUp::default(),
             _heart: heart,
             _tasks: vec![showing, aging],
@@ -583,7 +591,12 @@ impl Shell {
         // Mikrofon hanya menyala selama jendelanya di depan.
         if !window.is_window_active() {
             self.drop_talk(cx);
+        } else if !self.voice.is_ready() {
+            // Izinnya bisa baru dinyalakan di Pengaturan Sistem.
+            self.ask_voice(cx);
         }
+        // Percakapannya pindah antara bilah di jendela ini dan panel di atas aplikasi lain.
+        self.sync_talk_panel(window, cx);
         self.sync_notices(window, cx);
     }
 

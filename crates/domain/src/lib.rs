@@ -17,6 +17,7 @@ mod letters;
 pub mod model;
 pub mod phrase;
 pub mod schedule;
+pub mod spoken;
 pub mod telegram;
 pub mod work;
 

@@ -1,5 +1,6 @@
-//! Penghenti otomasi yang terjangkau dari aplikasi mana pun: menu di bar menu dan satu pintasan global. macOS hanya
-//! memberi tahu saat kombinasi itu ditekan, sehingga COSMUS tidak pernah melihat tombol lain dan tidak perlu izin.
+//! Yang terjangkau dari aplikasi mana pun: penghenti otomasi dan, bila ditawarkan, **Bicara dengan COSMUS**. Keduanya ada
+//! di bar menu dan punya pintasan global. macOS hanya memberi tahu saat kombinasi itu ditekan, sehingga COSMUS tidak
+//! pernah melihat tombol lain dan tidak perlu izin.
 #![expect(unsafe_code, reason = "pintasan global hanya tersedia lewat C, dan menu memanggil lewat selector")]
 
 use std::{
@@ -12,7 +13,7 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{NSEventModifierFlags, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem};
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString, ns_string};
 
-type OnStop = Rc<dyn Fn()>;
+type OnPress = Rc<dyn Fn()>;
 type Status = i32;
 type Handler =
     unsafe extern "C-unwind" fn(call: *mut c_void, event: *mut c_void, data: *mut c_void) -> Status;
@@ -25,11 +26,26 @@ const DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
 const HOT_KEY_ID: u32 = u32::from_be_bytes(*b"hkid");
 /// Gagal didaftarkan bila aplikasi lain sudah memakainya, daripada diam-diam tidak pernah sampai.
 const EXCLUSIVE: u32 = 1;
-const PERIOD: u32 = 0x2f;
 const CONTROL_OPTION_COMMAND: u32 = 0x1000 | 0x0800 | 0x0100;
-const OURS: KeyId = KeyId { signature: u32::from_be_bytes(*b"CSMS"), id: 1 };
+const STOP: Key = Key { code: 0x2f, letter: ".", id: 1 };
+const TALK: Key = Key { code: 0x0b, letter: "b", id: 2 };
 /// `NSVariableStatusItemLength`.
 const FITS_TITLE: f64 = -1.;
+
+/// Satu tombol, selalu bersama Control, Option, dan Command.
+#[derive(Clone, Copy)]
+struct Key {
+    code: u32,
+    /// Hurufnya di menu.
+    letter: &'static str,
+    id: u32,
+}
+
+impl Key {
+    const fn name(self) -> KeyId {
+        KeyId { signature: u32::from_be_bytes(*b"CSMS"), id: self.id }
+    }
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,28 +96,57 @@ define_class!(
     // SAFETY: NSObject tidak punya syarat turunan, dan kelas ini tidak menimpa `dealloc`.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[ivars = OnStop]
+    #[ivars = OnPress]
     struct Presser;
 
     // SAFETY: NSObjectProtocol tidak punya syarat tambahan.
     unsafe impl NSObjectProtocol for Presser {}
 
     impl Presser {
-        #[unsafe(method(stop:))]
-        fn stop(&self, _: &NSMenuItem) {
+        #[unsafe(method(press:))]
+        fn press(&self, _: &NSMenuItem) {
             (self.ivars())();
         }
     }
 );
 
-/// Hanya bisa menghentikan. Melepasnya membutuhkan orangnya di jendela COSMUS.
+/// Satu baris menu dan pintasannya.
+struct Row {
+    item: Retained<NSMenuItem>,
+    shortcut: Option<Shortcut>,
+    /// Menu hanya memegang penerimanya secara lemah.
+    presser: Retained<Presser>,
+}
+
+impl Row {
+    fn new(title: &str, key: Key, on_press: OnPress, mtm: MainThreadMarker) -> Self {
+        let shortcut = Shortcut::register(key, on_press.clone());
+        let presser = Presser::alloc(mtm).set_ivars(on_press);
+        // SAFETY: `init` milik NSObject dan ivar-nya sudah diisi.
+        let presser: Retained<Presser> = unsafe { msg_send![super(presser), init] };
+        let item = NSMenuItem::new(mtm);
+        item.setTitle(&NSString::from_str(title));
+        // SAFETY: `presser` punya selector ini dan hidup selama barisnya.
+        unsafe {
+            item.setTarget(Some(&presser));
+            item.setAction(Some(sel!(press:)));
+        }
+        if shortcut.is_some() {
+            item.setKeyEquivalent(&NSString::from_str(key.letter));
+            item.setKeyEquivalentModifierMask(
+                NSEventModifierFlags::Control | NSEventModifierFlags::Option | NSEventModifierFlags::Command,
+            );
+        }
+        Self { item, shortcut, presser }
+    }
+}
+
+/// Bisa menghentikan dan membuka percakapan. Melepas penghentinya membutuhkan orangnya di jendela COSMUS.
 pub struct StopSwitch {
     item: Retained<NSStatusItem>,
     state: Retained<NSMenuItem>,
-    shortcut: Option<Shortcut>,
-    /// Menu hanya memegang penerimanya secara lemah.
-    _presser: Retained<Presser>,
-    #[cfg(feature = "test-support")]
+    stop: Row,
+    talk: Option<Row>,
     menu: Retained<NSMenu>,
 }
 
@@ -109,48 +154,32 @@ impl StopSwitch {
     /// `on_stop` dipanggil di thread utama. `None` bila dipasang dari thread lain.
     pub fn install(on_stop: impl Fn() + 'static) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
-        let on_stop: OnStop = Rc::new(on_stop);
-        let shortcut = Shortcut::register(on_stop.clone());
-
-        let presser = Presser::alloc(mtm).set_ivars(on_stop);
-        // SAFETY: `init` milik NSObject dan ivar-nya sudah diisi.
-        let presser: Retained<Presser> = unsafe { msg_send![super(presser), init] };
+        let stop = Row::new("Hentikan otomasi", STOP, Rc::new(on_stop), mtm);
         let state = NSMenuItem::new(mtm);
         state.setEnabled(false);
-        let stop = NSMenuItem::new(mtm);
-        stop.setTitle(ns_string!("Hentikan otomasi"));
-        // SAFETY: `presser` punya selector ini dan hidup selama menunya.
-        unsafe {
-            stop.setTarget(Some(&presser));
-            stop.setAction(Some(sel!(stop:)));
-        }
-        if shortcut.is_some() {
-            stop.setKeyEquivalent(ns_string!("."));
-            stop.setKeyEquivalentModifierMask(
-                NSEventModifierFlags::Control | NSEventModifierFlags::Option | NSEventModifierFlags::Command,
-            );
-        }
         let menu = NSMenu::new(mtm);
         // Selalu bisa ditekan, juga bila keadaan yang ditampilkan ternyata sudah lama.
         menu.setAutoenablesItems(false);
         menu.addItem(&state);
-        menu.addItem(&stop);
+        menu.addItem(&stop.item);
 
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(FITS_TITLE);
         if let Some(button) = item.button(mtm) {
             button.setTitle(ns_string!("COSMUS"));
         }
         item.setMenu(Some(&menu));
-        let switch = Self {
-            item,
-            state,
-            shortcut,
-            _presser: presser,
-            #[cfg(feature = "test-support")]
-            menu,
-        };
+        let switch = Self { item, state, stop, talk: None, menu };
         switch.show(true);
         Some(switch)
+    }
+
+    /// Menambahkan **Bicara dengan COSMUS**. `on_talk` dipanggil di thread utama.
+    #[must_use]
+    pub fn offering_talk(mut self, on_talk: impl Fn() + 'static) -> Self {
+        let talk = Row::new("Bicara dengan COSMUS", TALK, Rc::new(on_talk), self.stop.presser.mtm());
+        self.menu.addItem(&talk.item);
+        self.talk = Some(talk);
+        self
     }
 
     pub fn show(&self, is_stopped: bool) {
@@ -160,7 +189,12 @@ impl StopSwitch {
 
     /// `false` bila aplikasi lain sudah memakai kombinasinya.
     pub fn has_shortcut(&self) -> bool {
-        self.shortcut.is_some()
+        self.stop.shortcut.is_some()
+    }
+
+    /// `false` bila bicara tidak ditawarkan, atau aplikasi lain sudah memakai kombinasinya.
+    pub fn has_talk_shortcut(&self) -> bool {
+        self.talk.as_ref().is_some_and(|talk| talk.shortcut.is_some())
     }
 }
 
@@ -174,35 +208,40 @@ struct Shortcut {
     key: NonNull<c_void>,
     handler: NonNull<c_void>,
     /// Alamatnya dipegang `handler`.
-    _on_stop: Box<OnStop>,
+    _pressed: Box<Pressed>,
+}
+
+struct Pressed {
+    name: KeyId,
+    on_press: OnPress,
 }
 
 impl Shortcut {
-    fn register(on_stop: OnStop) -> Option<Self> {
-        let on_stop = Box::new(on_stop);
+    fn register(key: Key, on_press: OnPress) -> Option<Self> {
+        let (code, name) = (key.code, key.name());
+        let pressed = Box::new(Pressed { name, on_press });
         let (mut key, mut handler) = (ptr::null_mut(), ptr::null_mut());
-        let pressed = EventType { class: KEYBOARD, kind: HOT_KEY_PRESSED };
-        // SAFETY: dipanggil di thread utama. Semua penunjuk hidup selama pemanggilan, dan isi `on_stop` tidak berpindah
+        let wanted = EventType { class: KEYBOARD, kind: HOT_KEY_PRESSED };
+        // SAFETY: dipanggil di thread utama. Semua penunjuk hidup selama pemanggilan, dan isi `pressed` tidak berpindah
         // sampai `handler` dilepas di `drop`.
         unsafe {
             let target = GetApplicationEventTarget();
-            let result =
-                RegisterEventHotKey(PERIOD, CONTROL_OPTION_COMMAND, OURS, target, EXCLUSIVE, &mut key);
+            let result = RegisterEventHotKey(code, CONTROL_OPTION_COMMAND, name, target, EXCLUSIVE, &mut key);
             let key = NonNull::new(key).filter(|_| result == DONE)?;
-            let data = ptr::from_ref::<OnStop>(&on_stop).cast_mut().cast();
-            let result = InstallEventHandler(target, on_hot_key, 1, &pressed, data, &mut handler);
+            let data = ptr::from_ref::<Pressed>(&pressed).cast_mut().cast();
+            let result = InstallEventHandler(target, on_hot_key, 1, &wanted, data, &mut handler);
             let Some(handler) = NonNull::new(handler).filter(|_| result == DONE) else {
                 UnregisterEventHotKey(key.as_ptr());
                 return None;
             };
-            Some(Self { key, handler, _on_stop: on_stop })
+            Some(Self { key, handler, _pressed: pressed })
         }
     }
 }
 
 impl Drop for Shortcut {
     fn drop(&mut self) {
-        // SAFETY: keduanya berasal dari `register`, dan dilepas tepat sekali sebelum `_on_stop`.
+        // SAFETY: keduanya berasal dari `register`, dan dilepas tepat sekali sebelum `_pressed`.
         unsafe {
             RemoveEventHandler(self.handler.as_ptr());
             UnregisterEventHotKey(self.key.as_ptr());
@@ -218,12 +257,14 @@ unsafe extern "C-unwind" fn on_hot_key(_: *mut c_void, event: *mut c_void, data:
         let (size, id) = (size_of::<KeyId>(), ptr::from_mut(&mut id).cast());
         GetEventParameter(event, DIRECT_OBJECT, HOT_KEY_ID, ptr::null_mut(), size, ptr::null_mut(), id)
     };
-    if result != DONE || id != OURS {
+    // SAFETY: `data` menunjuk `_pressed` milik `Shortcut` yang memasang handler ini, dan baru dilepas sesudah handler-nya.
+    let pressed = unsafe { &*data.cast::<Pressed>() };
+    // Pintasan yang lain punya penerimanya sendiri.
+    if result != DONE || id != pressed.name {
         return NOT_HANDLED;
     }
-    // SAFETY: `data` menunjuk `_on_stop` milik `Shortcut` yang memasang handler ini, dan baru dilepas sesudah handler-nya.
-    let on_stop = unsafe { &*data.cast::<OnStop>() }.clone();
-    on_stop();
+    let on_press = pressed.on_press.clone();
+    on_press();
     DONE
 }
 
@@ -261,10 +302,22 @@ mod by_hand {
             self.menu.performActionForItemAtIndex(1);
         }
 
+        pub fn press_talk_menu(&self) {
+            self.menu.performActionForItemAtIndex(2);
+        }
+
         /// Peristiwa yang sama dengan yang dikirim macOS saat kombinasinya ditekan. `is_ours` salah berarti pintasan
         /// lain yang didaftarkan di proses ini.
         pub fn press_shortcut(&self, is_ours: bool) {
-            let id = if is_ours { OURS } else { KeyId { id: OURS.id + 1, ..OURS } };
+            Self::press_key(if is_ours { STOP.id } else { TALK.id + 1 });
+        }
+
+        pub fn press_talk_shortcut(&self) {
+            Self::press_key(TALK.id);
+        }
+
+        fn press_key(id: u32) {
+            let id = KeyId { id, ..STOP.name() };
             let mut event = ptr::null_mut();
             // SAFETY: peristiwanya dibuat, dipakai, lalu dilepas di sini, dan `id` hidup selama itu.
             unsafe {

@@ -4,7 +4,7 @@
 use std::{collections::VecDeque, path::Path, sync::Mutex};
 
 use cosmus_ai_gateway::{Answer, Counted, InferenceGateway, Model, Reply, Request, Simulator};
-use cosmus_app_core::{ToolChoice, connector_act};
+use cosmus_app_core::{Hearing, ToolChoice, connector_act};
 use cosmus_domain::connector::{CallStatus, ToolUse};
 use cosmus_guest_door::{Ask, Call, Hello, Mouth};
 
@@ -340,6 +340,47 @@ fn voice(album: &Album) {
     });
 }
 
+/// Satu percakapan suara dari belum siap sampai jawabannya, di tiap ukuran, lalu panelnya di atas aplikasi lain.
+fn conversation(album: &Album) {
+    const ANSWER: &str = "Akhir pekan lebih manis dengan kopi susu gula aren. Beli dua, hemat dua puluh persen, \
+                          Sabtu dan Minggu sampai jam sembilan malam.";
+    for (width, theme, end) in
+        [(1280., Theme::Light, ""), (1280., Theme::Dark, "-gelap"), (720., Theme::Light, "-720")]
+    {
+        drawing(|cx| {
+            let back = Backstage::with_model(answering(&[ANSWER]));
+            back.voice.state().hearing = Hearing::Unprepared;
+            let window = &mut opened(back, cx);
+            let app = window.back.app.clone();
+            let settings = DeviceSettings { theme, is_calm: true, ..app.device_settings().unwrap() };
+            app.change_device_settings(&settings).unwrap();
+            window.cx.simulate_resize(size(px(width), px(800.)));
+            window.click("percakapan");
+            window.wait_for("Suara belum siap");
+            album.shoot(window, &format!("96-percakapan-1-belum-siap{end}"));
+            window.click("percakapan-siapkan");
+            window.wait_for("Suara sudah siap");
+            album.shoot(window, &format!("96-percakapan-2-siap{end}"));
+            window.click("percakapan-bicara");
+            parked(window, "mikrofonnya terbuka", |window| window.back.voice.is_listening());
+            album.shoot(window, &format!("96-percakapan-3-mendengarkan{end}"));
+            window.back.voice.says("Tulis promosi kopi susu gula aren untuk akhir pekan");
+            window.wait_for("Tulis promosi kopi susu");
+            window.click("percakapan-bicara");
+            window.wait_for("Sebentar lagi dikerjakan");
+            album.shoot(window, &format!("96-percakapan-4-konfirmasi{end}"));
+            parked(window, "mengulang", |window| window.back.voice.is_reading());
+            cosmus_voice::Voice::hush(&*window.back.voice);
+            window.wait_for("Menjawab");
+            album.shoot(window, &format!("96-percakapan-5-jawaban{end}"));
+            window.cx.deactivate_window();
+            window.wait_in_panel("Menjawab");
+            let mut panel = window.panel().expect("panelnya terbuka");
+            album.save(&mut panel, &format!("96-percakapan-6-panel{end}"));
+        });
+    }
+}
+
 /// Halaman Otomasi dari awal: memilih pekerjaan, memilih aplikasi, dan bagian-bagian aplikasinya.
 fn front(album: &Album) {
     drawing(|cx| {
@@ -385,10 +426,10 @@ fn settings(album: &Album) {
     });
 }
 
-/// `only` memilih satu bagian: otomasi, kendali, pantau, pengaturan, connector, coding, atau suara.
+/// `only` memilih satu bagian: otomasi, kendali, pantau, pengaturan, connector, coding, suara, atau percakapan.
 pub fn all(folder: &Path, only: Option<&str>) {
     let album = Album { folder };
-    let parts: [Part; 7] = [
+    let parts: [Part; 8] = [
         ("otomasi", front),
         ("kendali", control_pages),
         ("pantau", watching),
@@ -396,6 +437,7 @@ pub fn all(folder: &Path, only: Option<&str>) {
         ("connector", services),
         ("coding", guests),
         ("suara", voice),
+        ("percakapan", conversation),
     ];
     for (name, part) in parts {
         if only.is_none_or(|only| only == name) {

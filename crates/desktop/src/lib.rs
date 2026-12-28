@@ -16,6 +16,7 @@ mod check_up;
 mod connections;
 mod consent;
 mod control;
+mod conversation;
 mod costs;
 mod crew;
 mod desk;

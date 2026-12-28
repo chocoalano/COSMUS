@@ -284,6 +284,7 @@ pub enum Icon {
     App,
     Down,
     Up,
+    Mic,
 }
 
 impl Icon {
@@ -316,6 +317,7 @@ impl Icon {
             Self::App => include_bytes!("../../../assets/icons/app-window.svg"),
             Self::Down => include_bytes!("../../../assets/icons/chevron-down.svg"),
             Self::Up => include_bytes!("../../../assets/icons/chevron-up.svg"),
+            Self::Mic => include_bytes!("../../../assets/icons/mic.svg"),
         }
     }
 }

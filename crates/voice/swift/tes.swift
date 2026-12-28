@@ -94,3 +94,17 @@ public func testRender(
   file = nil
   return frames.withLock { $0 }
 }
+
+/// Bahasa yang sudah terpasang di Mac ini, tetapi belum dipesan program ini, dianggap siap: 0 tidak ada bahasa seperti
+/// itu, 1 tetap dianggap belum terpasang, 2 siap. Pesanannya dilepas lagi.
+@_cdecl("cosmus_voice_test_reserved")
+public func testReserved() -> Int32 {
+  guard #available(macOS 26, *) else { return 0 }
+  return waiting {
+    guard let locale = await DictationTranscriber.installedLocales.first else { return 0 }
+    for reserved in await AssetInventory.reservedLocales { await AssetInventory.release(reservedLocale: reserved) }
+    let found = await assets(for: locale)
+    for reserved in await AssetInventory.reservedLocales { await AssetInventory.release(reservedLocale: reserved) }
+    return found == .installed ? 2 : 1
+  }
+}

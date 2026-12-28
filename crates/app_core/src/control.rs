@@ -145,6 +145,12 @@ impl ControlPreview {
     }
 }
 
+/// Aplikasi ini boleh dilihat, jadi AI bisa memilih langkahnya.
+pub fn can_steer(target: &AppGrant) -> bool {
+    let is_sight = |key: &ActionKey| matches!(key, ActionKey::Read | ActionKey::ScreenRead);
+    target.is_enabled && target.allowed.iter().any(is_sight)
+}
+
 /// Yang dibuktikan orangnya untuk satu langkah yang ditanyakan.
 pub fn control_act(step_id: &str) -> Act {
     Act::on(Purpose::ExternalSend, step_id)

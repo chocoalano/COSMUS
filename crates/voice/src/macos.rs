@@ -140,6 +140,7 @@ pub mod testing {
             context: *mut c_void,
             report: Report,
         ) -> bool;
+        safe fn cosmus_voice_test_reserved() -> i32;
         fn cosmus_voice_test_render(text: *const u8, count: isize, path: *const u8, length: isize) -> isize;
     }
 
@@ -155,6 +156,14 @@ pub mod testing {
             2 => Language::Installed,
             1 => Language::Missing,
             _ => Language::Unsupported,
+        }
+    }
+
+    /// Bahasa lain yang sudah ada di Mac ini terbaca siap tanpa mengunduh. `None` bila tidak ada bahasa seperti itu.
+    pub fn recognises_installed() -> Option<bool> {
+        match cosmus_voice_test_reserved() {
+            0 => None,
+            found => Some(found == 2),
         }
     }
 

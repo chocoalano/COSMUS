@@ -12,7 +12,7 @@ fn main() {
 
     use cosmus_voice::{
         Heard, Hearing, system,
-        testing::{Language, hear_file, install_language, language, render},
+        testing::{Language, hear_file, install_language, language, recognises_installed, render},
     };
 
     const SAID: &str = "Tolong ringkas laporan penjualan minggu ini.";
@@ -24,6 +24,12 @@ fn main() {
     assert!(!voice.listen(Box::new(|_| panic!("mikrofonnya terbuka"))));
     voice.stop();
     println!("mikrofon tanpa penjelasan izin ... ok");
+
+    // macOS menyebut paketnya belum ada sampai aplikasinya sendiri memesannya.
+    match recognises_installed() {
+        Some(is_ready) => assert!(is_ready, "bahasa yang sudah terpasang dianggap belum ada"),
+        None => println!("DILEWATI: belum ada paket bahasa di Mac ini"),
+    }
 
     if !voice.can_read() {
         println!("DILEWATI: Mac ini tidak punya suara bahasa Indonesia");

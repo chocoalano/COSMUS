@@ -1,5 +1,5 @@
-//! Suara dari sudut pengguna: kolom perintah diisi dengan bicara, dan hasil dibacakan. Bicara tidak pernah menekan tombol.
-//! AC-57.
+//! Suara dari sudut pengguna: tugas diberikan dalam percakapan, kolom perintah diisi dengan bicara, dan hasil dibacakan.
+//! Bicara tidak pernah menekan tombol. AC-57.
 
 mod common;
 
@@ -203,28 +203,31 @@ fn a_microphone_that_breaks_keeps_what_was_written(cx: &mut TestAppContext) {
     window.wait_for("Tulis promosi untuk toko");
 }
 
-/// T164: yang belum diizinkan tidak pernah mendengarkan. Izinnya hanya diminta dari Pengaturan.
+/// T164: yang belum diizinkan tidak pernah mendengarkan. Izinnya hanya diminta tombol yang menyebutnya.
 #[gpui::test]
-fn the_microphone_is_prepared_only_from_the_settings(cx: &mut TestAppContext) {
+fn the_microphone_is_prepared_only_by_its_button(cx: &mut TestAppContext) {
     let back = Backstage::new();
     (back.voice.state().hearing, back.voice.state().prepared) = (Hearing::Unprepared, Hearing::Denied);
     let mut window = writing(back, cx);
     window.click("bicara-instruksi");
-    window.settle();
-    window.wait_for("Lihat bagian Suara di Pengaturan");
+    window.wait_for("Suara belum siap");
     let state = |window: &Window| {
         let state = window.back.voice.state();
         (state.listens, state.prepares)
     };
     assert_eq!(state(&window), (0, 0));
 
-    window.click("menu-pengaturan");
+    // Tombolnya ada di tempat orangnya berada, dan keterangannya mengikuti jawaban macOS.
     window.wait_for("Belum disiapkan");
-    window.click("siapkan-suara");
+    window.click("percakapan-siapkan");
     window.wait_for("Mikrofon ditolak untuk COSMUS");
+    window.click("percakapan-tutup");
+    window.assert_hidden("Suara belum siap");
+
+    window.click("menu-pengaturan");
     window.back.voice.state().prepared = Hearing::Ready;
     window.click("siapkan-suara");
-    window.wait_for("Siap. Tombol Bicara ada di bawah kolom");
+    window.wait_for("Siap. Tekan Bicara di bagian atas");
     assert!(!window.has("siapkan-suara"));
     assert_eq!(state(&window), (0, 2));
 
@@ -240,7 +243,7 @@ fn a_device_without_voice_shows_nothing_about_it(cx: &mut TestAppContext) {
     (back.voice.state().hearing, back.voice.state().can_read) = (Hearing::Unsupported, false);
     let mut window = writing(back, cx);
     window.settle();
-    assert!(!window.has("bicara-instruksi"));
+    assert!(!window.has("bicara-instruksi") && !window.has("percakapan"));
     window.fill("judul-tugas", "Promosi");
     window.fill("instruksi", "Tulis promosi.");
     run(&mut window);
@@ -346,4 +349,129 @@ fn a_result_that_waited_through_a_lock_is_not_read(cx: &mut TestAppContext) {
     });
     window.wait_for("Menunggu tinjauan");
     stays_silent(&mut window, 0, "yang ditunggu sebelum terkunci sudah dilupakan");
+}
+
+// Percakapan
+
+const ORDER: &str = "Tulis promosi kopi";
+
+/// Ruang kerja yang baru dibuat, tanpa proyek dan tanpa halaman tugas.
+fn at_the_office(back: Backstage, cx: &mut TestAppContext) -> Window<'_> {
+    let mut window = Window::open(back, cx);
+    window.sign_in(|_| {});
+    window.create("Studio");
+    window
+}
+
+/// Mengucapkan satu kalimat, dan mengakhirinya dengan tombol.
+fn orders(window: &mut Window, sentence: &str) {
+    listening_to(window, true);
+    window.back.voice.says(sentence);
+    window.wait_for(sentence);
+    window.click("percakapan-bicara");
+    listening_to(window, false);
+}
+
+/// Menunggu kalimat itu terdengar, lalu menyelesaikannya.
+fn finishes_reading(window: &mut Window, line: &str) {
+    until(line, || {
+        window.cx.run_until_parked();
+        let is_said = window.back.voice.state().read.last().is_some_and(|read| read.contains(line));
+        is_said && window.back.voice.is_reading()
+    });
+    cosmus_voice::Voice::hush(&*window.back.voice);
+    window.settle();
+}
+
+/// Dari tombol di kepala jendela sampai jawabannya terdengar, tanpa membuat proyek atau mengisi apa pun.
+#[gpui::test]
+fn a_task_is_given_and_answered_by_voice(cx: &mut TestAppContext) {
+    let mut window = at_the_office(Backstage::new(), cx);
+    window.click("percakapan");
+    window.wait_for("Silakan bicara");
+    orders(&mut window, ORDER);
+    window.wait_for("Sebentar lagi dikerjakan");
+    assert!(window.has("percakapan-tutup"));
+    finishes_reading(&mut window, "Saya kerjakan: Tulis promosi kopi");
+    window.wait_for("Dikerjakan");
+    finishes_reading(&mut window, "Contoh dari simulator");
+
+    // Tugasnya ada di halaman Tugas dan menunggu keputusan orangnya.
+    window.click("percakapan-tugas");
+    window.wait(Screen::Tasks);
+    window.wait_for("Menunggu tinjauan");
+    let board = board(&window);
+    assert_eq!(board.projects[0].name, "Dari suara");
+    assert_eq!((&*board.tasks[0].title, board.tasks[0].status), (ORDER, TaskStatus::Review));
+    assert!(window.back.os.asked.lock().unwrap().is_empty(), "meminta persetujuan");
+
+    // Bilahnya tetap ada di halaman lain, dan menutupnya mematikan mikrofon.
+    listening_to(&mut window, true);
+    window.click("percakapan-tutup");
+    listening_to(&mut window, false);
+    assert!(!window.has("percakapan-tutup"));
+}
+
+/// Dari aplikasi lain: panelnya tampil selama mikrofonnya menyala, dan bisa menutupnya. T163.
+#[gpui::test]
+fn the_talk_follows_the_person_to_other_apps(cx: &mut TestAppContext) {
+    let mut window = at_the_office(Backstage::new(), cx);
+    window.cx.deactivate_window();
+    window.settle();
+    assert!(window.panel().is_none());
+    let from_afar = |window: &mut Window| {
+        let shell = window.shell.clone();
+        window.cx.update(|window, cx| shell.update(cx, |shell, cx| shell.converse_from_afar(window, cx)));
+        window.settle();
+    };
+    from_afar(&mut window);
+    window.wait_in_panel("Silakan bicara");
+    listening_to(&mut window, true);
+    window.back.voice.says(ORDER);
+    window.wait_in_panel(ORDER);
+    // Pintasan yang sama mengakhiri kalimatnya.
+    from_afar(&mut window);
+    listening_to(&mut window, false);
+    window.wait_in_panel("Sebentar lagi dikerjakan");
+    // Kembali ke COSMUS: bilahnya yang tampil, dan percakapannya sama.
+    window.cx.update(|window, _| window.activate_window());
+    window.settle();
+    assert!(window.panel().is_none());
+    window.wait_for("Sebentar lagi dikerjakan");
+    window.cx.deactivate_window();
+    window.wait_in_panel("Sebentar lagi dikerjakan");
+    window.click_in_panel("percakapan-tutup");
+    assert!(window.panel().is_none() && !window.back.voice.is_reading());
+    assert!(board(&window).tasks.is_empty(), "dikerjakan sesudah dibatalkan");
+}
+
+/// T162: terkunci menutup percakapannya di bilah dan di panel, dan pintasannya tidak membuka mikrofon.
+#[gpui::test]
+fn a_locked_cosmus_does_not_talk(cx: &mut TestAppContext) {
+    let mut window = at_the_office(Backstage::new(), cx);
+    window.click("percakapan");
+    listening_to(&mut window, true);
+    window.click("kunci");
+    window.wait(Screen::Locked);
+    closed_while_speaking(&mut window, "COSMUS terkunci");
+    let shell = window.shell.clone();
+    window.cx.update(|window, cx| shell.update(cx, |shell, cx| shell.converse_from_afar(window, cx)));
+    window.settle();
+    assert_eq!(window.back.voice.state().listens, 1);
+    assert!(window.panel().is_none() && !window.has("percakapan"));
+}
+
+/// Percakapan, dikte, dan bacaan tidak pernah bersamaan.
+#[gpui::test]
+fn only_one_voice_at_a_time(cx: &mut TestAppContext) {
+    let mut window = writing(Backstage::new(), cx);
+    talk(&mut window, "bicara-instruksi");
+    window.click("percakapan");
+    window.wait_for("Silakan bicara");
+    window.assert_hidden(LISTENING);
+    listening_to(&mut window, true);
+    talk(&mut window, "bicara-instruksi");
+    window.assert_hidden("Silakan bicara");
+    says(&mut window, "Tulis promosi");
+    assert!(board(&window).tasks.is_empty());
 }

@@ -11,9 +11,18 @@ impl StopSwitch {
         None
     }
 
+    #[must_use]
+    pub fn offering_talk(self, _: impl Fn() + 'static) -> Self {
+        self
+    }
+
     pub fn show(&self, _: bool) {}
 
     pub fn has_shortcut(&self) -> bool {
+        false
+    }
+
+    pub fn has_talk_shortcut(&self) -> bool {
         false
     }
 }

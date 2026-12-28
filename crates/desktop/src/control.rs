@@ -168,12 +168,6 @@ impl Asking {
     }
 }
 
-/// Aplikasi ini boleh dilihat, jadi AI bisa memilih langkahnya.
-pub(crate) fn can_steer(target: &AppGrant) -> bool {
-    let is_sight = |key: &ActionKey| matches!(key, ActionKey::Read | ActionKey::ScreenRead);
-    target.is_enabled && target.allowed.iter().any(is_sight)
-}
-
 fn limits(steps: u8, minutes: u8) -> String {
     format!("paling banyak {steps} langkah dan {minutes} menit")
 }
@@ -196,6 +190,24 @@ impl Shell {
 
     fn asking(&self) -> Option<&Asking> {
         self.desk.as_ref()?.flows.control.asking.as_ref()
+    }
+
+    /// Mengisi tujuannya dari percakapan suara, lalu membuka persetujuannya.
+    pub(crate) fn steer_to(
+        &mut self,
+        target_id: String,
+        goal: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(field) = self.desk.as_ref().map(|desk| desk.flows.control.goal.clone()) else { return };
+        field.update(cx, |field, cx| field.set_text(goal, window, cx));
+        if self.current_project().is_none() {
+            let text = "Buat proyek dulu di halaman Tugas. Tujuannya sudah terisi di sini.";
+            self.notice = Some(Notice::new(Tone::Attention, text));
+            return cx.notify();
+        }
+        self.preview_control(target_id, window, cx);
     }
 
     /// Melihat jendelanya satu kali dan menyusun persetujuannya. Belum ada yang dikirim atau dijalankan.

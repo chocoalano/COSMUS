@@ -96,6 +96,7 @@ impl Render for Shell {
         self.width = window.viewport_size().width.into();
         self.height = window.viewport_size().height.into();
         self.before_drawing_voice();
+        self.before_drawing_conversation();
         let drawn = div()
             .id("cosmus")
             .role(Role::Application)
@@ -170,6 +171,7 @@ impl Render for Shell {
                 | Screen::Settings => self.signed_in(cx),
             });
         self.after_drawing_voice(cx);
+        self.after_drawing_conversation(cx);
         drawn
     }
 }
@@ -540,6 +542,7 @@ impl Shell {
                             div().flex_none().px(px(MARGIN)).pt(px(MARGIN)).child(notice("pesan", message))
                         }))
                         .children(self.reading_bar(cx))
+                        .children(self.conversation_bar(cx))
                         .children(
                             snapshot.opened.as_ref().and_then(|opened| self.standing_notices(opened, cx)),
                         )
@@ -771,6 +774,7 @@ impl Shell {
                     .text_color(theme::now().muted_foreground)
                     .child(widgets::text("otomasi", automation))
             }))
+            .children(self.conversation_button(cx).map(|talk| talk.h(px(36.))))
             .children(release)
             .children(stop)
             .child(

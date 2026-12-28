@@ -463,13 +463,32 @@ Dikerjakan pada 28 Desember 2026, hanya untuk macOS. Diuji lewat layanan dan lay
 | Kolom PIN, frasa sandi, dan kolom yang tidak menerima perintah | Menolak tulisan dari suara, juga bila ditandai keliru |
 | Mengetik di kolomnya, menutup isian, membuka halaman lain, aplikasi lain di depan, dan mengunci COSMUS | Mikrofonnya mati |
 | 8 detik tanpa kata baru, 2 menit, dan pengenal yang tidak menjawab lagi | Berakhir sendiri, dan yang sudah tertulis tetap ada |
-| Mikrofon yang belum diizinkan atau paket bahasa yang belum ada | Tidak dibuka. Layarnya menunjuk ke Pengaturan |
+| Mikrofon yang belum diizinkan atau paket bahasa yang belum ada | Tidak dibuka. Bilahnya menyebut yang kurang, dengan tombol **Siapkan suara** |
 | Hasil tugas yang didikte, tanpa pembacaan otomatis dinyalakan | Tidak dibacakan |
 | Hasil yang siap sesudah COSMUS sempat terkunci | Tidak dibacakan |
 | Membacakan dan mendengarkan | Tidak pernah bersamaan |
 | Profil uji coba | Mikrofonnya tetap tertutup walau semua bagian lain dibuka |
 
 Tiga puluh satu kontrol suara dimatikan satu per satu pada 28 Desember 2026. Dua puluh tertangkap pada percobaan pertama dan sebelas lolos. Satu yang lolos adalah saringan yang tidak berguna, jadi kodenya dihapus. Tujuh adalah celah tes: mikrofon tiruannya menutup sendiri karena diam, dan pembacaan ulang diperiksa tanpa keadaan baru yang memicunya. Tesnya dilengkapi, lalu ketujuhnya tertangkap. Tiga sisanya berlebihan, karena halaman mengulang yang sudah dijaga `app_core`: mikrofon yang belum siap, bacaan yang bersamaan dengan mikrofon, dan bacaan sesudah terkunci. Penjaganya di `app_core` tertangkap saat dimatikan sendiri.
+
+Percakapan suara ditambahkan pada hari yang sama, dan diuji dengan mikrofon, pembaca, dan model tiruan (`app_core/tests/percakapan.rs` dan `desktop/tests/suara.rs`):
+
+| Yang diuji | Hasil |
+| --- | --- |
+| Perintah, jawaban, catatan revisi, lalu jawaban kedua | Tugas yang sama dikerjakan dua kali, dan hasilnya tetap menunggu ditinjau |
+| "Setuju", "Ya, kirim saja", "Oke", sebelum dan sesudah ada hasil | Tidak ada yang disetujui dan tidak ada tugas baru |
+| **Ulangi** atau **Batal** sebelum dikerjakan | Tidak ada tugas |
+| "Tolong berhenti dulu" di tengah pekerjaan | Tugasnya dibatalkan |
+| Mengerjakan sesuatu di aplikasi lain, dan merangkum WhatsApp | Tidak ada yang dikendalikan atau dibaca. Tombol persetujuannya ditawarkan satu kali |
+| Terkunci saat mendengarkan, mengulang, dan menunggu | Percakapannya berakhir, dan tugas yang sudah diberikan tetap dikerjakan tanpa dibacakan |
+| Jawaban yang baru siap sesudah lebih dari satu menit | Dibacakan, dan mikrofonnya menunggu tombol |
+| Agen yang bertanya | Jawaban orangnya masuk ke tugas yang sama |
+| Pindah ke aplikasi lain dan kembali | Panel dan bilahnya bergantian, dan percakapannya tetap satu |
+| Anggota yang tidak boleh memberi tugas | Ditolak |
+
+Menu **Bicara dengan COSMUS** dan pintasan `⌃⌥⌘B` terbukti memanggil percakapannya, dan tidak tertukar dengan penghenti (`platform_bridge/tests/penghenti_macos.rs`).
+
+macOS menyebut paket bahasa belum terpasang sampai aplikasinya sendiri memesannya, juga bila paketnya sudah ada di Mac itu. Versi sebelum ini tidak memesannya, sehingga bisa tetap meminta disiapkan. Pesanannya kini dibuat saat keadaannya diperiksa, tanpa mengunduh, dan terbukti dengan bahasa yang sudah ada di Mac uji.
 
 Suara bahasa Indonesia milik macOS terbukti menghasilkan bunyi ke berkas di Mac uji (`voice/tests/suara_macos.rs`). Program tanpa keterangan izin Mikrofon terbukti tidak pernah membukanya.
 

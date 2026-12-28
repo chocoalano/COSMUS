@@ -66,9 +66,28 @@ func waiting<T: Sendable>(_ work: @escaping @Sendable () async -> T) -> T {
 @available(macOS 26, *)
 private func transcriber() async -> DictationTranscriber? {
   guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: language) else { return nil }
-  return DictationTranscriber(
+  return transcriber(for: locale)
+}
+
+@available(macOS 26, *)
+private func transcriber(for locale: Locale) -> DictationTranscriber {
+  DictationTranscriber(
     locale: locale, contentHints: [], transcriptionOptions: [.punctuation], reportingOptions: [.volatileResults],
     attributeOptions: [])
+}
+
+/// Keadaan paket bahasa ini. macOS menyebutnya belum terpasang sampai aplikasinya sendiri memesannya, juga bila paketnya
+/// sudah ada di Mac ini. Memesan yang sudah ada tidak mengunduh apa pun.
+@available(macOS 26, *)
+func assets(for locale: Locale) async -> AssetInventory.Status {
+  let module = transcriber(for: locale)
+  let status = await AssetInventory.status(forModules: [module])
+  let wanted = locale.identifier(.bcp47)
+  guard status == .supported,
+    await DictationTranscriber.installedLocales.contains(where: { $0.identifier(.bcp47) == wanted }),
+    (try? await AssetInventory.reserve(locale: locale)) != nil
+  else { return status }
+  return await AssetInventory.status(forModules: [module])
 }
 
 /// Tanpa penjelasan izin di bundelnya, macOS menghentikan aplikasi yang meminta mikrofon.
@@ -78,8 +97,9 @@ private var explainsMicrophone: Bool {
 
 @available(macOS 26, *)
 private func state() async -> State {
-  guard explainsMicrophone, let module = await transcriber() else { return .unsupported }
-  let assets = await AssetInventory.status(forModules: [module])
+  guard explainsMicrophone, let locale = await DictationTranscriber.supportedLocale(equivalentTo: language)
+  else { return .unsupported }
+  let assets = await assets(for: locale)
   if assets == .unsupported { return .unsupported }
   switch AVCaptureDevice.authorizationStatus(for: .audio) {
   case .denied, .restricted: return .denied
