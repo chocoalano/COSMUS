@@ -96,7 +96,7 @@ pub use removal::{Affected, Archive, ArchivedTask, Impact, Item};
 pub use replies::Draft;
 pub use reports::{DueReport, Lack, Reading, ReportOf, Wanted, app_to_read};
 pub use schedules::{Deed, Fire, Follower, NewSchedule, Planned, PlannedTask, Schedule};
-pub use settings::{DeviceSettings, OfficePreferences};
+pub use settings::{DeviceSettings, Guide, GuidePart, OfficePreferences};
 pub use telegram::{BotLink, Button, ChatMessage, ChatPairing, Handled, Outgoing, ReportPolicy, SendEnd};
 pub use vigils::{VigilEnd, VigilRun};
 pub use work::{
@@ -118,6 +118,7 @@ const REGISTRY_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/registry/0009_pemberitahuan.sql"),
     include_str!("../migrations/registry/0010_suara.sql"),
     include_str!("../migrations/registry/0011_tenang.sql"),
+    include_str!("../migrations/registry/0012_panduan.sql"),
 ];
 const WORKSPACE_MIGRATIONS: &[&str] = &[
     include_str!("../migrations/workspace/0001_inti.sql"),

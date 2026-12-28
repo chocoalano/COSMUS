@@ -161,6 +161,7 @@ ESAS tidak memberi tahu alasan pencabutan kepada COSMUS, dan desktop tidak dapat
 | Grant aplikasi, izin cloud, pairing, membership, ekspor dan pemulihan cadangan | Ya, dengan bukti kehadiran | Tidak | Tidak | Tidak |
 | **Hentikan otomasi**, keluar | Ya | Ya | Ya | Ya |
 | Perkenalan sistem, dan mencatat bahwa sudah dilihat | Ya | Ya | Tidak | Ya |
+| Panduan mulai dan tur menu, dan mencatat bahwa sudah selesai | Ya | Ya | Tidak | Tidak |
 
 Penyerang yang memblokir ESAS tetapi membiarkan internet lain hanya memperoleh kemampuan kolom `offline_grace`. Tidak ada aksi keluar perangkat pada kolom itu.
 

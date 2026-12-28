@@ -65,11 +65,11 @@ const SECRETS: [&str; 5] = [
 ];
 
 #[cfg(target_os = "macos")]
-const VAULT: &str = "Keychain";
+pub(crate) const VAULT: &str = "Keychain";
 #[cfg(target_os = "windows")]
-const VAULT: &str = "Credential Manager";
+pub(crate) const VAULT: &str = "Credential Manager";
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-const VAULT: &str = "Secret Service";
+pub(crate) const VAULT: &str = "Secret Service";
 
 struct Chapter {
     menu: &'static str,

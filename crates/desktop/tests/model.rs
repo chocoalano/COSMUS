@@ -19,14 +19,17 @@ use cosmus_local_runtime::guard::Ending;
 use cosmus_storage_sqlite::{Binding, Workspace};
 use gpui::TestAppContext;
 
-/// Halaman Model AI di ruang kerja baru.
+/// Halaman Model AI di ruang kerja baru, dengan model lain dan rincian teknisnya terbuka.
 fn models(rig: Rig, cx: &mut TestAppContext) -> Window<'_> {
     let mut window = Window::open(Backstage::with_rig(rig), cx);
     window.sign_in(|_| {});
     window.create("Studio");
     window.click("menu-model");
     window.wait(Screen::Models);
-    window.wait_for("Katalog");
+    window.click("cara-perangkat");
+    window.click("model-lain");
+    window.click("rincian-model");
+    window.wait_for("Model lain");
     window
 }
 
@@ -82,6 +85,39 @@ fn task_is(window: &mut Window, status: TaskStatus) {
     window.settle();
 }
 
+/// Keluhan 28 Desember 2026: halamannya penuh istilah dan tidak mengatakan harus mulai dari mana. Yang tampil dulu hanya
+/// keadaannya dan dua cara, lalu satu model yang disarankan.
+#[gpui::test]
+fn the_page_opens_with_what_is_missing_and_one_next_step(cx: &mut TestAppContext) {
+    let mut window = Window::open(Backstage::with_rig(Rig::default()), cx);
+    window.sign_in(|_| {});
+    window.create("Studio");
+    window.click("menu-model");
+    window.wait(Screen::Models);
+    window.wait_for("Agen belum punya model AI");
+    assert!(window.has("cara-cloud") && window.has("cara-perangkat"));
+    let downloads = |window: &mut Window| {
+        ["unduh-kecil", "unduh-kedua", "unduh-besar"].into_iter().filter(|id| window.has(id)).count()
+    };
+    assert_eq!(downloads(&mut window), 0, "belum ada cara yang dipilih");
+
+    window.click("cara-perangkat");
+    window.wait_for("Model yang disarankan untuk komputer ini");
+    assert_eq!(downloads(&mut window), 1, "hanya satu yang disarankan");
+    for hidden in ["Chip Uji", "@ 0123456789ab", "Tidak ada model di memori"] {
+        window.assert_hidden(hidden);
+    }
+    window.click("model-lain");
+    assert_eq!(downloads(&mut window), 3);
+    window.click("model-lain");
+    assert_eq!(downloads(&mut window), 1);
+    window.click("rincian-model");
+    window.wait_for("Chip Uji");
+    window.click("cara-cloud");
+    window.wait_for("1. Pilih layanan AI");
+    window.assert_hidden("Chip Uji");
+}
+
 /// Tanda lulus M5 lewat layar: memilih, mengunduh, menguji, lalu bekerja dengan angka dari runtime.
 #[gpui::test]
 fn a_model_is_downloaded_checked_and_used_from_the_screen(cx: &mut TestAppContext) {
@@ -91,7 +127,7 @@ fn a_model_is_downloaded_checked_and_used_from_the_screen(cx: &mut TestAppContex
     for shown in [
         "16 GB, dipakai bersama GPU",
         "Chip Uji",
-        "Belum ada model terpasang",
+        "Agen belum punya model AI",
         "Tidak ada model di memori",
         "lisensi Apache-2.0",
         "Uji/Model-GGUF @ 0123456789ab",
@@ -147,7 +183,7 @@ fn a_download_is_paused_resumed_and_cancelled(cx: &mut TestAppContext) {
     assert_eq!(window.back.app.shelf().unwrap().transfers.len(), 1, "klik pertama hanya bertanya");
     window.click("batal-pasang-0");
     window.assert_hidden("Pemasangan");
-    window.wait_for("Belum ada model terpasang");
+    window.wait_for("Agen belum punya model AI");
     assert!(window.has("unduh-kecil"));
 }
 
@@ -186,7 +222,7 @@ fn an_imported_file_is_marked_and_a_broken_one_is_refused(cx: &mut TestAppContex
     window.wait_for("Ya, hapus dari perangkat");
     assert_eq!(window.back.app.shelf().unwrap().installed.len(), 1, "klik pertama hanya bertanya");
     window.click("hapus-model-0");
-    window.wait_for("Belum ada model terpasang");
+    window.wait_for("Agen belum punya model AI");
     let left = fs::read_dir(window.back.data.join("cache/gguf")).unwrap().count();
     assert_eq!(left, 0, "filenya ikut terhapus");
 }
@@ -260,6 +296,8 @@ fn members_only_see_the_models(cx: &mut TestAppContext) {
     window.click("menu-model");
     window.wait_for("Hanya pemilik dan admin");
     window.wait_for("Siap dipakai.");
+    window.click("model-lain");
+    window.wait_for("Model Kedua");
     for control in ["unduh-kedua", "impor-model", "uji-0", "hapus-model-0"] {
         assert!(!window.has(control), "{control}");
     }
@@ -269,9 +307,15 @@ fn members_only_see_the_models(cx: &mut TestAppContext) {
 fn a_platform_without_a_runtime_offers_no_download(cx: &mut TestAppContext) {
     let rig = Rig::default();
     rig.runtime.is_missing.store(true, SeqCst);
-    let mut window = models(rig, cx);
+    let mut window = Window::open(Backstage::with_rig(rig), cx);
+    window.sign_in(|_| {});
+    window.create("Studio");
+    window.click("menu-model");
     window.wait_for("Runtime model belum tersedia untuk platform ini");
-    assert!(!window.has("unduh-kecil") && !window.has("unduh-kedua"));
+    window.wait_for("1. Pilih layanan AI");
+    for control in ["cara-perangkat", "model-lain", "unduh-kecil", "unduh-kedua", "impor-model"] {
+        assert!(!window.has(control), "{control}");
+    }
 }
 
 /// Mengunduh butuh sesi yang baru dibenarkan. Model yang sudah ada tetap bekerja.

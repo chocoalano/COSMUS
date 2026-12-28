@@ -77,6 +77,8 @@ pub struct Screen {
     pub shots: usize,
     /// Dijalankan selagi jendelanya difoto.
     pub during_shot: Option<Box<dyn FnOnce() + Send>>,
+    /// Platformnya tidak punya adapter, jadi izinnya tidak akan pernah ada.
+    pub has_no_adapter: bool,
 }
 
 #[derive(Default)]
@@ -144,6 +146,7 @@ impl Default for Screen {
             picture: Some(b"jendela kerja".to_vec()),
             shots: 0,
             during_shot: None,
+            has_no_adapter: false,
         }
     }
 }
@@ -177,6 +180,10 @@ impl FakeDesktop {
 }
 
 impl Desktop for FakeDesktop {
+    fn is_supported(&self) -> bool {
+        !self.screen().has_no_adapter
+    }
+
     fn permission(&self) -> Permission {
         self.real.get().map_or_else(|| self.screen().permission, Desktop::permission)
     }

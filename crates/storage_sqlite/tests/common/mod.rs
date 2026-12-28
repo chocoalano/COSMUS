@@ -55,6 +55,7 @@ pub const REGISTRY_MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/registry/0009_pemberitahuan.sql"),
     include_str!("../../migrations/registry/0010_suara.sql"),
     include_str!("../../migrations/registry/0011_tenang.sql"),
+    include_str!("../../migrations/registry/0012_panduan.sql"),
 ];
 
 /// Membangun ulang sebuah registry dengan migrasi sampai `version` saja. Isi kolom yang sudah ada saat itu tetap.

@@ -6,6 +6,7 @@ use std::{sync::atomic::Ordering::SeqCst, time::Duration};
 
 use common::{
     Backstage,
+    lokal::Rig,
     sso::perangkat::{DAY, MINUTE},
     uji_coba::{TERMS, config},
     until,
@@ -73,6 +74,56 @@ fn unlock(window: &mut Window<'_>) {
     window.wait(Screen::Locked);
     window.click("buka-kunci");
     window.wait(Screen::Workspace);
+}
+
+/// Tanpa pembaca layar dan tanpa cloud, yang wajib di uji coba hanya model di Mac ini. Lisensi dan pengaturannya tetap
+/// bisa dibuka selama panduan, supaya peserta bisa membaca syaratnya atau mengakhiri uji cobanya.
+#[gpui::test]
+fn the_guide_asks_a_participant_only_for_a_model(cx: &mut TestAppContext) {
+    let rig = Rig::default();
+    rig.hub.then(rig.serves(0));
+    let back = Backstage::unguided(rig);
+    back.licensed(14);
+    let mut window = Window::open(back, cx);
+    window.wait(Screen::Guide);
+    window.wait_for("0 dari 1 langkah selesai");
+    for held in ["cara-cloud", "langkah-siap-aplikasi", "langkah-siap-layar", "menu-tugas", "menu-model"] {
+        assert!(!window.has(held), "{held}");
+    }
+    assert!(!window.has("lihat-pekerjaan"), "ada model yang muat, jadi langkahnya bisa diselesaikan");
+    window.click("akun");
+    window.click("ke-uji-coba");
+    window.wait(Screen::Settings);
+    window.click("kembali-panduan");
+    window.wait(Screen::Guide);
+
+    window.click("unduh-kecil");
+    window.wait_for("COSMUS siap bekerja");
+    window.assert_hidden("Telegram, supaya hasil");
+    window.click("mulai-bekerja");
+    window.wait_for("Tur menu, 1 dari 8");
+    window.click("tur-lewati");
+    window.wait(Screen::Workspace);
+    assert!(window.has("menu-tugas"));
+}
+
+/// Mac yang tidak muat model apa pun tidak ditahan di langkah yang tidak bisa diselesaikan.
+#[gpui::test]
+fn a_mac_too_small_for_any_model_is_not_held_by_the_guide(cx: &mut TestAppContext) {
+    let rig = Rig::default();
+    rig.device.lock().unwrap().ram_total = Some(1 << 28);
+    rig.device.lock().unwrap().ram_available = Some(1 << 27);
+    rig.device.lock().unwrap().disk_free = Some(1 << 10);
+    let back = Backstage::unguided(rig);
+    back.licensed(14);
+    let mut window = Window::open(back, cx);
+    window.wait(Screen::Guide);
+    window.wait_for("Tidak ada model di katalog yang muat");
+    window.assert_hidden("Pakai Cloud");
+    window.click("lihat-pekerjaan");
+    window.wait(Screen::Workspace);
+    assert!(window.has("menu-tugas"));
+    assert!(!window.back.app.guide().unwrap().is_set_up, "panduannya kembali saat dibuka lagi");
 }
 
 /// Alur lengkapnya: identitas, syarat, PDF, WhatsApp, lisensi, lalu Kantor. Tidak ada browser atau SSO di dalamnya.
@@ -337,9 +388,18 @@ fn held_parts_are_named_once_and_offered_nowhere(cx: &mut TestAppContext) {
     back.app.create_project("Kampanye", &new_id()).unwrap();
     let mut window = Window::open(back, cx);
     window.wait(Screen::Workspace);
-    for page in ["menu-kantor", "menu-tugas", "menu-inbox", "menu-pemakaian", "menu-pengaturan"] {
+    for page in ["menu-kantor", "menu-tugas", "menu-inbox", "menu-pemakaian", "menu-model", "menu-pengaturan"]
+    {
         window.click(page);
-        for held in ["hentikan-otomasi", "rute-cloud", "telegram-judul", "cloud-judul", "connectors-judul"] {
+        for held in [
+            "hentikan-otomasi",
+            "rute-cloud",
+            "telegram-judul",
+            "cloud-judul",
+            "cara-cloud",
+            "penyedia-anthropic",
+            "connectors-judul",
+        ] {
             assert!(!window.has(held), "{held} masih ada di {page}");
         }
     }

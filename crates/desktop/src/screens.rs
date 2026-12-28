@@ -45,9 +45,22 @@ const NAME_CHARS: usize = 24;
 /// Nama ruang kerja di bawah judul. Lengkapnya ada di menunya.
 const PLACE_CHARS: usize = 48;
 
+/// ID menu di rail, dari atas ke bawah, selama ruang kerja terbuka.
+const MENUS: [&str; 9] = [
+    "menu-kantor",
+    "menu-agen",
+    "menu-tugas",
+    "menu-inbox",
+    "menu-pengetahuan",
+    "menu-riwayat",
+    "menu-pemakaian",
+    "menu-model",
+    "menu-pengaturan",
+];
+
 /// Tempat sidebar, bersama jaraknya ke tepi jendela.
 pub(crate) fn rail(window: f32) -> f32 {
-    EDGE + if window < ROOMY { 76. } else { 152. }
+    EDGE + if window < ROOMY { 94. } else { 152. }
 }
 
 actions!(cosmus, [NextField, PreviousField, Dismiss, StopAutomation, Quit]);
@@ -85,8 +98,16 @@ impl Render for Shell {
             .role(Role::Application)
             .aria_label("COSMUS")
             .track_focus(&self.focus)
-            .on_action(|_: &NextField, window, cx| window.focus_next(cx))
-            .on_action(|_: &PreviousField, window, cx| window.focus_prev(cx))
+            .on_action(cx.listener(|shell, _: &NextField, window, cx| {
+                if !shell.tab_in_tour(true, window, cx) {
+                    window.focus_next(cx);
+                }
+            }))
+            .on_action(cx.listener(|shell, _: &PreviousField, window, cx| {
+                if !shell.tab_in_tour(false, window, cx) {
+                    window.focus_prev(cx);
+                }
+            }))
             .on_action(cx.listener(|shell, _: &Dismiss, window, cx| {
                 if shell.has_workspace_menu {
                     shell.toggle_workspace_menu(window, cx);
@@ -98,6 +119,8 @@ impl Render for Shell {
                     shell.cancel_browser(window, cx);
                 } else if shell.screen() == Screen::Intro {
                     shell.leave_intro(window, cx);
+                } else if shell.tour.is_some() && !shell.screen().is_outside() {
+                    shell.end_tour(Page::Office, window, cx);
                 } else {
                     shell.close_sending(window, cx);
                     shell.close_consent(window, cx);
@@ -129,7 +152,8 @@ impl Render for Shell {
                 #[cfg(feature = "pilot")]
                 Screen::Legal => self.signed_in(cx),
                 Screen::Locked => self.locked(cx),
-                Screen::Workspace
+                Screen::Guide
+                | Screen::Workspace
                 | Screen::Queue
                 | Screen::Crew
                 | Screen::History
@@ -460,6 +484,7 @@ impl Shell {
             (_, Screen::Settings) => self.settings_page(snapshot, cx),
             #[cfg(feature = "pilot")]
             (_, Screen::Legal) => self.legal_page(cx),
+            (Some(opened), Screen::Guide) => self.guide_page(snapshot, opened, cx),
             (Some(opened), Screen::Queue) => self.queue_page(opened, cx),
             (Some(opened), Screen::Crew) => self.crew_page(opened, cx),
             (Some(opened), Screen::History) => self.history_page(opened, cx),
@@ -482,14 +507,19 @@ impl Shell {
             let fade = |page: Div, part| page.opacity(part);
             page.with_animation(("halaman", screen as usize), turn, fade).into_any_element()
         };
+        let is_guided = self.guide.is_some();
+        let rail = (!is_guided).then(|| self.rail(snapshot, cx));
+        let back = (is_guided && screen != Screen::Guide).then(|| self.back_to_guide(cx));
+        let tour = self.tour_card(&MENUS, self.menu_row(), cx);
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .child(widgets::aurora())
             .child(self.header(snapshot, cx))
             .child(
-                div().flex_1().min_h_0().flex().child(self.rail(snapshot, cx)).child(
+                div().flex_1().min_h_0().flex().children(rail).child(
                     div()
                         .relative()
                         .flex_1()
@@ -498,6 +528,7 @@ impl Shell {
                         .flex()
                         .flex_col()
                         .children(self.strip(cx))
+                        .children(back)
                         // Pesan berada di luar area gulir supaya selalu terlihat. Selama rincian akun terbuka, pesannya
                         // tampil di sana.
                         .children(self.notice.as_ref().filter(|_| !self.has_account_panel).map(|message| {
@@ -510,6 +541,7 @@ impl Shell {
                         .child(page),
                 ),
             )
+            .children(tour)
             .when(self.has_account_panel, |screen| screen.child(self.account_panel(snapshot, cx)))
             .into_any_element()
     }
@@ -532,18 +564,28 @@ impl Shell {
             .map_or_else(|| Notice::new(Tone::Info, ""), |snapshot| text::session(&snapshot.status))
     }
 
-    fn rail(&self, snapshot: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {
+    fn menu_height(&self) -> f32 {
+        match (self.width >= ROOMY, self.height < SHORT) {
+            (true, _) => 44.,
+            (false, true) => 46.,
+            (false, false) => 56.,
+        }
+    }
+
+    /// Jarak dari satu menu ke menu berikutnya.
+    fn menu_row(&self) -> f32 {
+        self.menu_height() + if self.height < SHORT { 4. } else { 8. }
+    }
+
+    fn rail(&self, snapshot: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let palette = theme::now();
         let is_open = snapshot.opened.is_some();
         let unread = snapshot.opened.as_ref().map_or(0, |opened| opened.board.inbox.unread);
         let is_roomy = self.width >= ROOMY;
         // Di jendela yang pendek semua menunya tetap terlihat tanpa menggulir.
         let is_short = self.height < SHORT;
-        let height = match (is_roomy, is_short) {
-            (true, _) => 44.,
-            (false, true) => 46.,
-            (false, false) => 56.,
-        };
+        let height = self.menu_height();
+        let toured = self.toured_menu();
         let item = |id: &'static str, mark, label: &'static str, page, cx: &mut Context<Self>| {
             let is_within = |outer, inner| page == outer && self.page == inner;
             let is_current = self.page == page
@@ -572,6 +614,7 @@ impl Shell {
             })
             // Yang sedang terbuka ditandai bidangnya dan tebal hurufnya, bukan hanya warnanya.
             .when(is_current, |item| item.bg(palette.tint).font_weight(FontWeight::SEMIBOLD))
+            .when(toured == Some(id), |item| item.border_2().border_color(palette.focus))
             .child(icon(mark, 20., color))
         };
         let menus = widgets::bar()
@@ -629,21 +672,24 @@ impl Shell {
         let has_automation = self.offers(Part::Apps);
         // Satu tombol, sesuai keadaannya. Klik kedua dari klik ganda pada tombol berhenti jatuh di tombol ini, dan tidak
         // boleh meminta izin berjalan.
-        let release = (has_automation && is_stopped && self.may(Ability::ReleaseStop)).then(|| {
-            button(
-                "izinkan-berjalan",
-                if is_snug { "Aktifkan" } else { "Aktifkan otomasi" },
-                Look::Secondary,
-                self.busy.is_none(),
-                cx.listener(|shell, event: &ClickEvent, window, cx| {
-                    if event.click_count() < 2 {
-                        shell.release_automation(window, cx);
-                    }
-                }),
-            )
-            .aria_label("Otomasi berhenti. Aktifkan otomasi")
-            .h(px(36.))
-        });
+        // Selama panduan belum ada yang bisa dijalankan, jadi yang tersisa hanya menghentikan.
+        let is_guided = self.guide.is_some();
+        let release =
+            (has_automation && is_stopped && !is_guided && self.may(Ability::ReleaseStop)).then(|| {
+                button(
+                    "izinkan-berjalan",
+                    if is_snug { "Aktifkan" } else { "Aktifkan otomasi" },
+                    Look::Secondary,
+                    self.busy.is_none(),
+                    cx.listener(|shell, event: &ClickEvent, window, cx| {
+                        if event.click_count() < 2 {
+                            shell.release_automation(window, cx);
+                        }
+                    }),
+                )
+                .aria_label("Otomasi berhenti. Aktifkan otomasi")
+                .h(px(36.))
+            });
         let stop = if is_snug { "Hentikan" } else { "Hentikan otomasi" };
         let stop = (has_automation && !is_stopped).then(|| self.stop_button(stop, true, cx));
         // Di jendela sempit, tombolnya sudah mengatakan apakah otomasinya berhenti.
@@ -657,7 +703,7 @@ impl Shell {
             + self.guest_requests().len();
         // Di Kantor dan di daftarnya sendiri, tiap permintaan sudah punya tombolnya.
         let first = (waiting > 0).then(|| self.waiting_flows().next().map(|flow| flow.id.clone()));
-        let is_listed = matches!(self.screen(), Screen::Workspace | Screen::Queue);
+        let is_listed = matches!(self.screen(), Screen::Guide | Screen::Workspace | Screen::Queue);
         let approvals = first.filter(|_| !is_listed).map(|flow| {
             let step = self.waiting_controls().next().map(|(_, step)| step.id.clone());
             let call = self.waiting_calls().next().map(|(_, call)| call.id.clone());

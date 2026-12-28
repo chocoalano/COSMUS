@@ -18,6 +18,7 @@ use gpui::{Context, Div, FontWeight, Role, Stateful, Window, div, prelude::*, px
 use crate::{
     connections::CLOUD,
     desk::Choice,
+    models::Way,
     shell::{Page, Screen, Shell},
     sprites::{Look as Character, sprite},
     text::{self, Notice, Tone},
@@ -162,7 +163,10 @@ impl Shell {
                 vec![button("isi-harga-model", "Isi harga model", look, self.busy.is_none(), fill)]
             }
             Next::Connect => {
-                let install = cx.listener(|shell, _, window, cx| shell.turn_to(Page::Models, window, cx));
+                let install = cx.listener(|shell, _, window, cx| {
+                    shell.turn_to(Page::Models, window, cx);
+                    shell.choose_way(Way::Here, cx);
+                });
                 let mut ways = vec![button("pasang-model", "Pasang model", look, true, install)];
                 if self.offers(Part::Cloud) {
                     ways.push(button(
@@ -179,9 +183,10 @@ impl Shell {
         }
     }
 
-    /// Bagian Model cloud di Pengaturan.
-    fn open_cloud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.turn_to(Page::Settings, window, cx);
+    /// Bagian Model cloud di halaman Model AI.
+    pub(crate) fn open_cloud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn_to(Page::Models, window, cx);
+        self.choose_way(Way::Cloud, cx);
         self.scroll.go_to(CLOUD);
     }
 

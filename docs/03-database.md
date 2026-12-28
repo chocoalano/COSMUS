@@ -455,6 +455,16 @@ Migrasi kesebelas registry, untuk kecepatan Kendali AI.
 ALTER TABLE device_settings ADD COLUMN is_calm INTEGER NOT NULL DEFAULT 0 CHECK (is_calm IN (0,1));
 ```
 
+Migrasi kedua belas registry, untuk panduan awal. Barisnya hanya mengatur apa yang ditampilkan: tidak ada izin, model, atau aplikasi yang terbuka karenanya. Isinya nama bagian dan waktunya, tanpa identitas.
+
+```sql
+-- Satu baris untuk tiap panduan awal yang sudah selesai di perangkat ini: persiapan wajib, dan tur menu.
+CREATE TABLE device_guide (
+  part TEXT PRIMARY KEY CHECK (part IN ('setup','tour')),
+  done_at_ms INTEGER NOT NULL
+) STRICT;
+```
+
 ## SQL workspace inti
 
 ```sql

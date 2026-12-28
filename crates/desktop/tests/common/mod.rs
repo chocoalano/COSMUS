@@ -31,10 +31,10 @@ use std::{
 
 use agenda::FakeAgenda;
 use cosmus_ai_gateway::{InferenceGateway, NoModel, Simulator};
-use cosmus_app_core::{AppService, Offered};
+use cosmus_app_core::{AppService, GuidePart, Offered};
 use cosmus_desktop::{About, FarStop, Services, System};
 use cosmus_egress::{BotEgress, ConnectorEgress, Limits, ProviderEgress};
-use cosmus_platform_bridge::Bundle;
+use cosmus_platform_bridge::{Bundle, Permission};
 use cosmus_presence::{Act, PresenceError, Proof, Reason};
 use layar::FakeDesktop;
 use lokal::Rig;
@@ -234,14 +234,35 @@ impl Backstage {
         Self::with(|runtime| runtime.block_on(Esas::start()), folder)
     }
 
-    /// Perangkat yang belum pernah melihat perkenalan sistem. Yang lain menganggapnya sudah dilihat.
+    /// Perangkat yang belum pernah melihat perkenalan sistem, panduan, dan turnya. Yang lain menganggap semuanya sudah
+    /// selesai.
     pub fn first_time() -> Self {
         Self::start_with(|runtime| runtime.block_on(Esas::start()), "data")
+    }
+
+    /// Perkenalannya sudah dilihat, tetapi panduan dan turnya belum. Belum ada model, dan izin macOS-nya belum ada.
+    pub fn unguided(rig: Rig) -> Self {
+        let mut back = Self::first_time();
+        back.app.intro_was_seen().unwrap();
+        (back.gateway, back.rig) = (Arc::new(NoModel), rig);
+        back.restart();
+        back.grant(Permission::Missing);
+        back
+    }
+
+    /// Izin Aksesibilitas dan Perekaman Layar milik macOS.
+    pub fn grant(&self, permission: Permission) {
+        let mut screen = self.screen.screen();
+        (screen.permission, screen.input_permission, screen.screen_permission) =
+            (permission, permission, permission);
     }
 
     fn with(esas: impl FnOnce(&Runtime) -> Esas, folder: &str) -> Self {
         let back = Self::start_with(esas, folder);
         back.app.intro_was_seen().unwrap();
+        for part in [GuidePart::Setup, GuidePart::Tour] {
+            back.app.guide_finished(part).unwrap();
+        }
         back
     }
 

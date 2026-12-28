@@ -34,6 +34,7 @@ use crate::{
     feed::{Feed, Reading, Snapshot, System, Unlock},
     float::Float,
     flows::{self, NewGrant},
+    guide::GuideDesk,
     intro::Intro,
     missions::{self, CallAsk},
     office::{Asked, Calls, OfficePanel},
@@ -41,6 +42,7 @@ use crate::{
     removal, safekeeping, sending, services, telegram,
     text::{self, Notice, Tone},
     text_field::{Kind, Submitted, TextField},
+    tour::Tour,
     vigils,
     voice::VoiceDesk,
     widgets::Scroll,
@@ -95,6 +97,8 @@ pub enum Screen {
     #[cfg(feature = "pilot")]
     Onboarding,
     Locked,
+    /// Persiapan wajib. Menu lainnya terbuka sesudah ini selesai.
+    Guide,
     Workspace,
     /// Semua yang menunggu keputusan pengguna ini.
     Queue,
@@ -247,6 +251,12 @@ pub struct Shell {
     pub(crate) intro: Option<Intro>,
     /// Perkenalannya sudah selesai atau dilewati sejak aplikasi dibuka.
     pub(crate) was_introduced: bool,
+    pub(crate) guide: Option<GuideDesk>,
+    pub(crate) tour: Option<Tour>,
+    /// Persiapan dan turnya sudah selesai, atau ditinggalkan, sejak aplikasi dibuka.
+    pub(crate) was_set_up: bool,
+    pub(crate) leaves_guide: bool,
+    pub(crate) was_toured: bool,
     /// Desktop terlihat di belakang jendela.
     pub(crate) is_glass: bool,
     /// Tombol jendela macOS berada di dalam header.
@@ -415,6 +425,11 @@ impl Shell {
             desk: None,
             intro: None,
             was_introduced: false,
+            guide: None,
+            tour: None,
+            was_set_up: false,
+            leaves_guide: false,
+            was_toured: false,
             is_glass: false,
             has_lights: false,
             next_view: None,
@@ -459,9 +474,12 @@ impl Shell {
         if let Some(focus) = shell.intro_focus() {
             focus.focus(window, cx);
         }
+        shell.sync_guide(cx);
+        shell.sync_tour(window, cx);
         shell.sync_office(window, cx);
         shell.sync_desk(window, cx);
         shell.sync_load();
+        shell.sync_shelf();
         shell.probe_if_signed_out(cx);
         shell.ask_voice(cx);
         shell
@@ -497,9 +515,14 @@ impl Shell {
             Screen::Locked
         } else {
             match self.page {
+                // Lisensi, bukti persetujuan, dan penghapusan data peserta tetap bisa dibuka selama panduan.
+                #[cfg(feature = "pilot")]
                 Page::Settings => Screen::Settings,
                 #[cfg(feature = "pilot")]
                 Page::Legal => Screen::Legal,
+                _ if self.guide.is_some() => Screen::Guide,
+                #[cfg(not(feature = "pilot"))]
+                Page::Settings => Screen::Settings,
                 _ if snapshot.opened.is_none() => Screen::Home,
                 Page::Office => Screen::Workspace,
                 Page::Queue => Screen::Queue,
@@ -670,6 +693,8 @@ impl Shell {
     pub(crate) fn turn_to(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.screen();
         self.page = page;
+        // Orangnya pergi ke tempat lain, misalnya dari pemberitahuan. Turnya ditawarkan lagi saat COSMUS dibuka nanti.
+        self.pause_tour();
         self.enter(before, false, window, cx);
         cx.notify();
     }
@@ -706,14 +731,13 @@ impl Shell {
         if is_closed && self.page != Page::Settings {
             self.page = Page::Office;
         }
+        self.sync_guide(cx);
+        self.sync_tour(window, cx);
         self.sync_office(window, cx);
         self.sync_desk(window, cx);
         self.sync_load();
+        self.sync_shelf();
         let now = self.screen();
-        if self.feed.show_shelf(now == Screen::Models) {
-            let feed = self.feed.clone();
-            self.runtime.spawn_blocking(move || feed.refresh());
-        }
         if now == before && !is_other_session {
             return;
         }
@@ -758,10 +782,20 @@ impl Shell {
             self.pin.focus_handle(cx).focus(window, cx);
         } else if let Some(focus) = self.intro_focus().filter(|_| now == Screen::Intro) {
             focus.focus(window, cx);
+        } else if let Some(focus) = self.tour_focus() {
+            focus.focus(window, cx);
         } else {
             self.focus.focus(window, cx);
         }
         self.probe_if_signed_out(cx);
+    }
+
+    /// Daftar model hanya dibaca selama ada yang menampilkannya.
+    pub(crate) fn sync_shelf(&self) {
+        if self.feed.show_shelf(self.screen() == Screen::Models || self.guides_model()) {
+            let feed = self.feed.clone();
+            self.runtime.spawn_blocking(move || feed.refresh());
+        }
     }
 
     /// Mencatat bahwa pengguna masih di depan layar.

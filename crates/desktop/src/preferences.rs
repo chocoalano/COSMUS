@@ -5,7 +5,7 @@ use gpui::{AnyElement, Context, Div, Role, Toggled, div, prelude::*, px};
 
 use crate::{
     feed::Snapshot,
-    shell::Shell,
+    shell::{Page, Shell},
     text,
     widgets::{self, Control, Look, button, group, muted, notice, section, title},
 };
@@ -30,13 +30,7 @@ impl Shell {
             .children(self.voice_section(snapshot, cx))
             .children(snapshot.opened.as_ref().and_then(|opened| self.phrases_section(&opened.board, cx)))
             .child(self.staying_section(&snapshot.settings, cx))
-            .children(
-                snapshot
-                    .opened
-                    .as_ref()
-                    .filter(|_| self.offers(Part::Cloud))
-                    .and_then(|opened| self.cloud_section(opened, cx)),
-            )
+            .children(snapshot.opened.as_ref().map(|_| self.models_pointer(cx)))
             .children(
                 snapshot
                     .opened
@@ -68,6 +62,10 @@ impl Shell {
             .child(self.update_section(cx))
             .children(snapshot.opened.as_ref().map(|_| self.check_up_section(cx)))
             .child(self.health_section(&snapshot.health, cx))
+            // Turnya berjalan di atas halaman ruang kerja, jadi baru ada sesudah ruang kerjanya terbuka dan siap.
+            .children(
+                snapshot.opened.as_ref().filter(|_| self.guide.is_none()).map(|_| self.tour_section(cx)),
+            )
             .child(self.introduction(cx));
         self.scroll.body().child(page).into_any_element()
     }
@@ -224,6 +222,42 @@ impl Shell {
                 place.child(widgets::fact("server", "Server SSO", server))
             })
             .child(widgets::fact("versi", "Versi", widgets::mono("versi-nilai", self.about.version)))
+    }
+
+    /// Model AI punya halamannya sendiri. Di sini hanya jalannya.
+    fn models_pointer(&self, cx: &mut Context<Self>) -> Div {
+        section("model-judul", "Model AI")
+            .child(muted(
+                "model-bantuan",
+                if self.offers(Part::Cloud) {
+                    "Model cloud, kunci API, batas biaya, dan model di komputer ini diatur di satu halaman."
+                } else {
+                    "Model di komputer ini diatur di halamannya sendiri."
+                },
+            ))
+            .child(div().flex().child(button(
+                "buka-model",
+                "Buka Model AI",
+                Look::Secondary,
+                self.busy.is_none(),
+                cx.listener(|shell, _, window, cx| shell.turn_to(Page::Models, window, cx)),
+            )))
+    }
+
+    /// Memutar tur menu lagi.
+    fn tour_section(&self, cx: &mut Context<Self>) -> Div {
+        section("tur-pengaturan", "Tur menu")
+            .child(muted(
+                "tur-bantuan",
+                "Penjelasan singkat tentang kegunaan tiap menu, langsung di halamannya.",
+            ))
+            .child(div().flex().child(button(
+                "putar-tur",
+                "Putar tur",
+                Look::Secondary,
+                self.busy.is_none(),
+                cx.listener(|shell, _, window, cx| shell.play_tour(window, cx)),
+            )))
     }
 
     fn introduction(&self, cx: &mut Context<Self>) -> Div {

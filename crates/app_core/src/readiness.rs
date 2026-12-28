@@ -28,6 +28,8 @@ pub enum Reader {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Readiness {
+    /// Platform ini bisa membaca dan mengendalikan aplikasi lain. Tanpa itu, izin di bawah tidak akan pernah ada.
+    pub is_supported: bool,
     /// Izin membaca dan menekan kontrol aplikasi lain.
     pub controls: bool,
     /// Izin mengirim klik dan ketikan.
@@ -60,6 +62,7 @@ impl AppService {
     pub fn readiness(&self) -> Readiness {
         let is_granted = |permission| permission == Permission::Granted;
         Readiness {
+            is_supported: self.desktop.is_supported(),
             controls: is_granted(self.desktop.permission()),
             input: is_granted(self.desktop.input_permission()),
             screen: is_granted(self.desktop.screen_permission()),

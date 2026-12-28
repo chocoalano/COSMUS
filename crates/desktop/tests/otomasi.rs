@@ -268,8 +268,18 @@ fn the_stop_is_on_the_screens_without_a_header_too(cx: &mut TestAppContext) {
     window.click("lepas-otomasi");
     window.wait_for("Otomasi siap");
     window.back.os.can_confirm.store(false, SeqCst);
-    window.click("menu-pengaturan");
-    window.click("izin-cloud");
+    window.click("menu-model");
+    window.click("cara-cloud");
+    window.click("penyedia-anthropic");
+    for (field, text) in [
+        ("id-model", "model-uji"),
+        ("kunci-api", "kunci-uji-123"),
+        ("harga-masuk", "3"),
+        ("harga-keluar", "15"),
+    ] {
+        window.fill(field, text);
+    }
+    window.click("hubungkan");
     window.wait(Screen::Browser);
     window.click("hentikan-otomasi");
     until("otomasi berhenti", || window.back.app.automation_stop().is_engaged);

@@ -1,4 +1,5 @@
-//! Model cloud di Pengaturan: izin ruang kerja, daftar koneksi, dan isian untuk menghubungkan yang baru.
+//! Model cloud di halaman Model AI: daftar koneksi, izin ruang kerja, batas biaya, dan isian untuk menghubungkan yang
+//! baru, dalam tiga langkah.
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -16,13 +17,14 @@ use secrecy::{ExposeSecret, SecretString};
 use crate::{
     costs::{Money, PRICE_HELP, priced},
     feed::Feed,
+    intro::VAULT,
     preferences::switch,
     safekeeping::{Said, confirm, said},
     shell::{Goal, Shell},
     text::{self, Notice, Tone},
     text_field::{Kind, TextField},
     theme,
-    widgets::{Control, Look, button, group, line, muted, notice, section},
+    widgets::{Control, Look, button, group, heading, line, muted, notice, section},
 };
 
 const MODEL_CHARS: usize = 128;
@@ -32,7 +34,7 @@ const BASE_CHARS: usize = 200;
 const BASE_HELP: &str = "Contohnya https://ai.contoh.com/v1. Alamatnya harus HTTPS di internet publik, dan tidak bisa diganti setelah \
      terhubung.";
 const KEY_HELP: &str = "Isi dengan nilai OPENAI_API_KEY dari layanan itu.";
-const CLI_HELP: &str = "Bila kunci Anda sudah tertulis di konfigurasi terminal, COSMUS bisa mengambilnya. Yang dibaca hanya \
+const CLI_HELP: &str = "Kuncinya sudah tertulis di konfigurasi terminal? COSMUS bisa mengambilnya. Yang dibaca hanya \
      OPENAI_API_KEY dan OPENAI_API_BASE dari file yang Anda pilih, satu kali. File itu tidak dijalankan dan tidak diubah.";
 /// Dialog macOS menyembunyikan nama yang diawali titik.
 const HIDDEN_HELP: &str = if cfg!(target_os = "macos") {
@@ -42,7 +44,7 @@ const HIDDEN_HELP: &str = if cfg!(target_os = "macos") {
 };
 
 /// Isian koneksi baru. Provider tidak dipilihkan, supaya kunci tidak terkirim ke provider yang salah.
-/// Bagian ini di halaman Pengaturan.
+/// Bagian ini di halaman Model AI.
 pub(crate) const CLOUD: &str = "cloud";
 
 pub(crate) struct Link {
@@ -54,6 +56,8 @@ pub(crate) struct Link {
     pub money: Money,
     /// Koneksi yang diputus bila tombolnya ditekan sekali lagi.
     parting: Option<String>,
+    /// Isian koneksi baru dibuka, padahal sudah ada yang terhubung.
+    is_adding: bool,
 }
 
 impl Link {
@@ -68,6 +72,7 @@ impl Link {
             key: field("kunci-api", Kind::Passphrase, "Kunci API", KEY_CHARS),
             money: Money::new(cx),
             parting: None,
+            is_adding: false,
         }
     }
 }
@@ -129,6 +134,7 @@ impl Shell {
                     field.update(cx, |field, cx| field.clear(window, cx));
                 }
                 (desk.link.provider, desk.link.region) = (None, None);
+                desk.link.is_adding = false;
             }
             shell.notice = said(result);
         };
@@ -203,7 +209,7 @@ impl Shell {
         }
     }
 
-    fn turn_cloud(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn turn_cloud(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !on {
             self.act("Mematikan…", |app| app.forbid_cloud(), |_, (), _, _| {}, window, cx);
         } else if self.needs_pin() {
@@ -238,30 +244,51 @@ impl Shell {
             }
         });
         let rows: Vec<_> = rows.collect();
-        let section = section("cloud-judul", "Model cloud")
+        let is_first = rows.is_empty();
+        let section = section("cloud-judul", if is_first { "Hubungkan model cloud" } else { "Model cloud" })
             .relative()
             .child(self.scroll.mark(CLOUD))
-            .child(muted(
-                "cloud-bantuan",
-                "Isi hanya keluar dari perangkat ini setelah Anda melihat seluruhnya dan menyetujuinya, satu \
-                 persetujuan untuk satu pengerjaan. Kunci API tersimpan di penyimpanan kunci milik OS.",
-            ))
-            .child(switch(
-                "izin-cloud",
-                "Izinkan model cloud",
-                "Berlaku untuk ruang kerja ini. Mematikannya menghentikan pengiriman yang sedang berjalan.",
-                is_allowed,
-                self.busy.is_none() && may_change,
-                cx.listener(move |shell, _, window, cx| shell.turn_cloud(!is_allowed, window, cx)),
-            ))
-            .when(rows.is_empty(), |section| section.child(line("tanpa-cloud", "Belum ada model cloud.")))
+            .child(muted("cloud-bantuan", cloud_help()).max_w(px(760.)))
             .children(rows)
-            .children(self.cost_section(&opened.board.costs, may_change, cx));
-        Some(if may_change {
-            section.child(self.link_form(link, cx))
-        } else {
-            section.child(line("cloud-pemilik", "Hanya pemilik dan admin ruang kerja yang bisa mengubahnya."))
-        })
+            // Tanpa koneksi belum ada yang perlu diizinkan. Izin yang sudah ada selalu bisa dimatikan.
+            .when(!is_first || is_allowed, |section| {
+                section.child(switch(
+                    "izin-cloud",
+                    "Izinkan model cloud",
+                    "Berlaku untuk ruang kerja ini. Mematikannya menghentikan pengiriman yang sedang berjalan.",
+                    is_allowed,
+                    self.busy.is_none() && may_change,
+                    cx.listener(move |shell, _, window, cx| shell.turn_cloud(!is_allowed, window, cx)),
+                ))
+            });
+        if !may_change {
+            return Some(
+                section
+                    .when(is_first, |section| section.child(line("tanpa-cloud", "Belum ada model cloud.")))
+                    .children(self.cost_section(&opened.board.costs, false, cx))
+                    .child(line(
+                        "cloud-pemilik",
+                        "Hanya pemilik dan admin ruang kerja yang bisa mengubahnya.",
+                    )),
+            );
+        }
+        if is_first {
+            return Some(section.child(self.link_form(link, cx)));
+        }
+        let add = button(
+            "hubungkan-lain",
+            if link.is_adding { "Batal menambah" } else { "Hubungkan model lain" },
+            Look::Secondary,
+            self.busy.is_none(),
+            cx.listener(|shell, _, _, cx| shell.change_link(|link| link.is_adding = !link.is_adding, cx)),
+        )
+        .aria_expanded(link.is_adding);
+        Some(
+            section
+                .children(self.cost_section(&opened.board.costs, true, cx))
+                .child(div().pt_4().border_t_1().border_color(theme::now().border).flex().child(add))
+                .when(link.is_adding, |section| section.child(self.link_form(link, cx))),
+        )
     }
 
     fn connection_actions(
@@ -360,44 +387,83 @@ impl Shell {
         );
         let regions: Vec<_> = regions.filter(|_| has_region).collect();
         let warning = link.provider.and_then(text::provider_note);
-        let example = link.provider.map_or("Pilih providernya dulu.", text::model_example);
+        let example = link.provider.map_or("Pilih layanannya dulu di langkah 1.", text::model_example);
+        let source = link.provider.map(text::key_source);
+        let fields = || div().max_w(px(480.)).flex().flex_col().gap_3();
         div()
             .flex()
             .flex_col()
-            .gap_3()
-            .pt_4()
-            .border_t_1()
-            .border_color(theme::now().border)
-            .child(muted("hubungkan-label", "Hubungkan model dengan kunci API Anda sendiri"))
-            .child(muted("terminal-bantuan", format!("{CLI_HELP}{HIDDEN_HELP}")).max_w(px(760.)))
-            .child(div().flex().flex_wrap().gap_3().children(offer).children(known).child(other))
-            .child(group("penyedia", "Provider").children(providers))
-            .when(has_region, |form| form.child(group("region", "Region").children(regions)))
-            .children(warning.map(|text| notice("penyedia-catatan", &Notice::new(Tone::Attention, text))))
+            .gap_5()
+            .child(
+                stage("tahap-layanan", "1. Pilih layanan AI")
+                    .child(muted("layanan-bantuan", "Layanan yang akunnya sudah Anda punya, atau yang ingin Anda pakai."))
+                    .child(group("penyedia", "Layanan AI").children(providers))
+                    .when(has_region, |stage| stage.child(group("region", "Region").children(regions)))
+                    .children(warning.map(|text| notice("penyedia-catatan", &Notice::new(Tone::Attention, text)))),
+            )
+            .child(
+                stage("tahap-kunci", "2. Isi kunci API dan nama modelnya")
+                    .children(source.map(|text| muted("kunci-asal", text).max_w(px(760.))))
+                    .child(
+                        fields()
+                            .when(is_open, |fields| {
+                                fields.child(link.base.clone()).child(muted("alamat-contoh", BASE_HELP))
+                            })
+                            .child(link.key.clone())
+                            .when(is_open, |fields| fields.child(muted("kunci-contoh", KEY_HELP)))
+                            .child(link.model.clone())
+                            .child(muted("id-model-contoh", example)),
+                    )
+                    .child(muted("terminal-bantuan", format!("{CLI_HELP}{HIDDEN_HELP}")).max_w(px(760.)))
+                    .child(div().flex().flex_wrap().gap_3().children(offer).children(known).child(other)),
+            )
+            .child(
+                stage("tahap-harga", "3. Salin harganya")
+                    .child(
+                        muted(
+                            "harga-guna",
+                            "Dari halaman harga layanan itu. COSMUS memakainya untuk menghitung dan membatasi biaya \
+                             sebelum mengirim. Tanpa harga, tidak ada yang dikirim.",
+                        )
+                        .max_w(px(760.)),
+                    )
+                    .child(fields().children(link.money.new.clone()).child(muted("harga-bantuan", PRICE_HELP))),
+            )
             .child(
                 div()
-                    .max_w(px(480.))
                     .flex()
-                    .flex_col()
+                    .flex_wrap()
+                    .items_center()
                     .gap_3()
-                    .when(is_open, |fields| {
-                        fields.child(link.base.clone()).child(muted("alamat-contoh", BASE_HELP))
-                    })
-                    .child(link.model.clone())
-                    .child(muted("id-model-contoh", example))
-                    .child(link.key.clone())
-                    .when(is_open, |fields| fields.child(muted("kunci-contoh", KEY_HELP)))
-                    .children(link.money.new.clone())
-                    .child(muted("harga-bantuan", PRICE_HELP)),
+                    .child(button(
+                        "hubungkan",
+                        self.busy.unwrap_or("Hubungkan"),
+                        Look::Primary,
+                        self.busy.is_none(),
+                        cx.listener(|shell, _, window, cx| shell.connect_model(window, cx)),
+                    ))
+                    .child(muted("hubungkan-sesudah", "Komputer ini akan meminta Anda membuktikan diri.")),
             )
-            .child(div().flex().child(button(
-                "hubungkan",
-                self.busy.unwrap_or("Hubungkan"),
-                Look::Primary,
-                self.busy.is_none(),
-                cx.listener(|shell, _, window, cx| shell.connect_model(window, cx)),
-            )))
     }
+}
+
+fn cloud_help() -> String {
+    format!(
+        "Isi tugas hanya keluar dari komputer ini dengan persetujuan Anda. Kunci API tersimpan di {VAULT} komputer ini, \
+         dan tidak pernah ditulis di log atau cadangan."
+    )
+}
+
+/// Satu langkah isian, dengan judulnya sendiri.
+fn stage(id: &'static str, name: &'static str) -> Div {
+    div()
+        .pt_4()
+        .border_t_1()
+        .border_color(theme::now().border)
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(heading(id, name).text_size(px(15.)).line_height(px(22.)))
 }
 
 /// Nama file tanpa letaknya. `auth.json` sendiri tidak mengatakan milik siapa.

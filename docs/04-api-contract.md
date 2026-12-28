@@ -420,7 +420,7 @@ Event durabel membawa `sequence, workspace_id, type, occurred_at_ms, payload`. R
 | `SUGGESTION_INVALID` | 422 | Jelaskan bagian usulan model yang tidak bisa dipakai. Tidak ada workflow yang dibuat. |
 | `TARGET_BLOCKED` | 403 | Jelaskan bahwa aplikasi itu tidak dapat diotomasi. |
 | `EGRESS_CHANGED` | 409 | Tampilkan ulang pratinjau dan minta persetujuan baru. |
-| `COST_UNKNOWN`, `COST_DAILY_LIMIT`, `COST_MONTHLY_LIMIT` | 409 | Buka harga koneksinya atau batas biayanya di Pengaturan. Jangan mengirim sebagian. |
+| `COST_UNKNOWN`, `COST_DAILY_LIMIT`, `COST_MONTHLY_LIMIT` | 409 | Buka harga koneksinya atau batas biayanya di **Model AI**. Jangan mengirim sebagian. |
 | `NOT_FOUND` | 404 | Objek tidak tersedia pada scope permintaan. |
 | `BACKUP_REFUSED` | 422 | Passphrase salah atau file rusak. Keduanya tidak dibedakan. |
 | `INVALID_INPUT`, `UNSUPPORTED_CAPABILITY` | 422 | Tandai field atau kemampuan yang perlu diperbaiki. |

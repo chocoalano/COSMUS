@@ -1,5 +1,5 @@
 //! Menyimpan gambar tiap layar untuk diperiksa mata: `cargo run -p cosmus-desktop --example gambar -- <folder>`.
-//! Dengan `perkenalan`, `kaca`, `agen`, `cloud`, `model`, `otomasi`, `susun`, `lewat-layar`, `persiapan`, `langsung-baca`, `bahan`, `inbox`, `telegram`, atau `pengaturan` sesudah
+//! Dengan `perkenalan`, `kaca`, `agen`, `cloud`, `model`, `otomasi`, `susun`, `lewat-layar`, `persiapan`, `panduan`, `langsung-baca`, `bahan`, `inbox`, `telegram`, atau `pengaturan` sesudah
 //! foldernya, hanya layar bagian itu yang diambil. Gambar `kaca` tembus pandang, jadi letakkan di atas sebuah wallpaper saat memeriksanya.
 //! Memakai ESAS palsu dan vault di memori. Jendelanya berada di luar layar, dan karena itu kantornya tidur: OS menganggap
 //! jendelanya tidak terlihat. Kantor yang bergerak ada di contoh `peraga`.
@@ -118,6 +118,12 @@ impl Camera {
         for _ in 0..times {
             self.press(window, "tab");
         }
+    }
+
+    #[cfg(not(feature = "pilot"))]
+    fn click(&mut self, window: WindowHandle<Shell>, x: f32, y: f32) {
+        self.cx.simulate_click(window.into(), gpui::point(px(x), px(y)), gpui::Modifiers::default());
+        self.cx.run_until_parked();
     }
 
     /// Menekan tombol yang sekian Tab dari awal layarnya.
@@ -337,11 +343,9 @@ fn cloud(camera: &mut Camera) {
     app.set_cost_limits(limits, Confirmation::Os(Proof::for_test(cost_limits_act(limits), Duration::ZERO)))
         .unwrap();
 
-    let window = camera.open(&back, wide());
-    camera.turn_to(window, Screen::Settings);
-    // Sampai Gemini dipilih, lalu ke kolom harganya, supaya bagiannya bergulir ke layar.
-    camera.press(window, &["tab"; 38].join(" "));
-    camera.press(window, "enter tab tab tab tab tab");
+    let tall = size(px(1280.), px(2400.));
+    let window = camera.open(&back, tall);
+    camera.turn_to(window, Screen::Models);
     camera.shoot_later(window, "14-model-cloud");
     for (area, name) in [(wide(), "15"), (size(px(720.), px(560.)), "15b")] {
         let window = camera.open(&back, area);
@@ -359,26 +363,16 @@ fn cloud(camera: &mut Camera) {
     // Layanan dengan alamat sendiri, sesudah kelima provider lain.
     let base = Some("https://ai.contoh.com/v1");
     connect(app, Provider::Compatible, None, base, "model-contoh", &key);
-    let window = camera.open(&back, size(px(1280.), px(1500.)));
-    camera.turn_to(window, Screen::Settings);
-    camera.press(window, &["tab"; 44].join(" "));
-    camera.press(window, "enter tab tab");
+    let window = camera.open(&back, tall);
+    camera.turn_to(window, Screen::Models);
     camera.shoot_later(window, "14b-kompatibel");
 }
 
 /// Katalog sungguhan di perangkat 8 GB, dengan runtime dan Hugging Face palsu.
 fn models(camera: &mut Camera) {
-    const GIB: u64 = 1 << 30;
-    let mut rig = Rig::default();
-    let small = rig.catalog[0];
+    let mut rig = rig_of_8_gb();
+    let small = Rig::default().catalog[0];
     rig.catalog = Box::leak([&[small][..], ENTRIES].concat().into_boxed_slice());
-    *rig.device.lock().unwrap() = Device {
-        ram_total: Some(8 * GIB),
-        ram_available: Some(3 * GIB),
-        disk_free: Some(22 * GIB),
-        chip: Some("Apple M2".into()),
-        is_memory_shared: true,
-    };
     rig.hub.then(rig.serves(0).slow(Duration::from_secs(20)));
     let back = Backstage::with_rig(rig);
     back.sign_in(|a| a.userinfo["tenants"] = tenants(&["Alfa Sentosa"]));
@@ -400,19 +394,16 @@ fn models(camera: &mut Camera) {
     app.download_model(small.id).unwrap();
     until("unduhan berjalan", || app.shelf().unwrap().transfers.iter().any(|moving| moving.received > 0));
     camera.shoot_later(window, "16b-model");
-    // Header dan rail, lalu tombol tiap bagian. Halamannya bergulir mengikuti fokus.
-    camera.press(window, &["tab"; 16].join(" "));
-    camera.shoot_later(window, "16c-model-terpasang");
-    camera.press(window, &["tab"; 9].join(" "));
-    camera.shoot_later(window, "16d-model-katalog");
-    camera.press(window, &["tab"; 4].join(" "));
+    // Tinggi, supaya model lain dan rinciannya terlihat sekaligus.
+    let tall = camera.open(&back, size(px(1280.), px(2600.)));
+    camera.turn_to(tall, Screen::Models);
+    camera.shoot_later(tall, "16c-model-terpasang");
     let dark = DeviceSettings { theme: Theme::Dark, ..DeviceSettings::default() };
     app.change_device_settings(&dark).unwrap();
     camera.shoot_later(window, "16e-model-gelap");
     app.change_device_settings(&DeviceSettings { theme: Theme::Light, ..dark }).unwrap();
     let small = camera.open(&back, size(px(720.), px(900.)));
     camera.turn_to(small, Screen::Models);
-    camera.press(small, &["tab"; 25].join(" "));
     camera.shoot_later(small, "16g-model-720");
     let mut view = app.opened().unwrap().unwrap().board.view.clone();
     view.task_id = app.opened().unwrap().unwrap().board.tasks.first().map(|task| task.id.clone());
@@ -1003,6 +994,98 @@ fn on_screen(camera: &mut Camera) {
     }
 }
 
+/// Persiapan wajib dari ruang kerja pertama, langkah demi langkah, lalu tiap kartu turnya.
+#[cfg(not(feature = "pilot"))]
+fn guide(camera: &mut Camera) {
+    let small = size(px(720.), px(560.));
+    let back = Backstage::unguided(rig_of_8_gb());
+    back.sign_in(|a| a.userinfo["tenants"] = tenants(&["Alfa Sentosa"]));
+    let app = &back.app;
+    let id = app.create_workspace("Alfa Sentosa", "Kampanye kopi", &new_id()).unwrap();
+    app.open_workspace(&id).unwrap();
+    let theme = |theme| {
+        app.change_device_settings(&DeviceSettings { theme, ..DeviceSettings::default() }).unwrap();
+    };
+    let both = |camera: &mut Camera, name: &str, clicks: &[(f32, f32)]| {
+        for (shade, end) in [(Theme::Light, ""), (Theme::Dark, "-gelap")] {
+            theme(shade);
+            let window = camera.open(&back, wide());
+            camera.wait(window, Screen::Guide);
+            for (x, y) in clicks {
+                camera.click(window, *x, *y);
+            }
+            camera.shoot_later(window, &format!("{name}{end}"));
+        }
+        theme(Theme::Light);
+        let window = camera.open(&back, small);
+        camera.shoot_later(window, &format!("{name}-720"));
+    };
+    both(camera, "50-panduan-model", &[]);
+    let window = camera.open(&back, size(px(1280.), px(1700.)));
+    camera.shoot_later(window, "50a-panduan-tinggi");
+    camera.click(window, 560., 400.);
+    camera.shoot_later(window, "50b-panduan-cloud");
+    camera.click(window, 1050., 400.);
+    camera.shoot_later(window, "50c-panduan-perangkat");
+
+    let key = SecretString::from("kunci-contoh-123");
+    connect(app, Provider::Anthropic, None, None, "claude-opus-5-6", &key);
+    both(camera, "51-panduan-izin-cloud", &[]);
+    app.allow_cloud(Confirmation::Os(Proof::for_test(whole_workspace(), Duration::ZERO))).unwrap();
+    both(camera, "52-panduan-aplikasi", &[]);
+    let target = back.runtime.block_on(app.register_app(&editor().id)).unwrap();
+    let window = camera.open(&back, wide());
+    // Klik mengenai yang sudah tergambar, jadi halamannya digambar dulu.
+    camera.shoot_later(window, "52a-panduan-aplikasi");
+    camera.click(window, 500., 332.);
+    camera.shoot_later(window, "52b-panduan-aplikasi-daftar");
+    let act = Act::on(Purpose::GrantTarget, &target);
+    let actions = [ActionKey::Read, ActionKey::ScreenRead];
+    let allowance = cosmus_app_core::Allowance { actions: &actions, reads_on_request: false };
+    let proof = Confirmation::Os(Proof::for_test(act, Duration::ZERO));
+    back.runtime.block_on(app.enable_target(&target, 1, allowance, proof)).unwrap();
+    both(camera, "53-panduan-aksesibilitas", &[]);
+    {
+        let mut screen = back.screen.screen();
+        (screen.permission, screen.input_permission) = (Permission::Granted, Permission::Granted);
+    }
+    both(camera, "54-panduan-layar", &[]);
+    let window = camera.open(&back, wide());
+    camera.wait(window, Screen::Guide);
+    back.grant(Permission::Granted);
+    camera.shoot_later(window, "55-panduan-selesai");
+
+    app.create_example(&new_id()).unwrap();
+    app.guide_finished(cosmus_app_core::GuidePart::Setup).unwrap();
+    for (area, end) in [(wide(), ""), (small, "-720")] {
+        let window = camera.open(&back, area);
+        for stop in 1..=10 {
+            camera.shoot_later(window, &format!("56-tur-{stop:02}{end}"));
+            // Turnya tidak diselesaikan, supaya jendela berikutnya memulainya lagi.
+            if stop < 10 {
+                camera.press(window, "right");
+            }
+        }
+    }
+    theme(Theme::Dark);
+    let window = camera.open(&back, wide());
+    camera.shoot_later(window, "56-tur-01-gelap");
+}
+
+/// Mac dengan memori 8 GB dan katalog sungguhan.
+fn rig_of_8_gb() -> Rig {
+    const GIB: u64 = 1 << 30;
+    let rig = Rig { catalog: ENTRIES, ..Rig::default() };
+    *rig.device.lock().unwrap() = Device {
+        ram_total: Some(8 * GIB),
+        ram_available: Some(3 * GIB),
+        disk_free: Some(22 * GIB),
+        chip: Some("Apple M2".into()),
+        is_memory_shared: true,
+    };
+    rig
+}
+
 /// Kartu persiapan, izin yang dipilihkan untuk WhatsApp, dan tiap halangan di tugas yang menunggunya.
 fn setup(camera: &mut Camera) {
     let model = Planner::new();
@@ -1424,6 +1507,10 @@ fn main() {
     }
     if wants("persiapan") {
         setup(&mut camera);
+    }
+    #[cfg(not(feature = "pilot"))]
+    if wants("panduan") {
+        guide(&mut camera);
     }
     if wants("langsung-baca") {
         order(&mut camera);

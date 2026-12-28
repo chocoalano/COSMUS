@@ -512,10 +512,11 @@ fn without_a_model_only_checklists_run(cx: &mut TestAppContext) {
     assert!(!window.has("jalankan"), "tombol yang tidak bisa ditekan tidak menjelaskan apa pun");
     window.click("pasang-model");
     window.wait(Screen::Models);
+    window.wait_for("Model yang disarankan untuk komputer ini");
     window.click("menu-tugas");
     window.click("hubungkan-cloud");
-    window.wait(Screen::Settings);
-    assert_in_page(&mut window, "izin-cloud");
+    window.wait(Screen::Models);
+    assert_in_page(&mut window, "penyedia-anthropic");
     window.click("menu-tugas");
     task(&mut window, "Periksa", "jenis-checklist", "Lihat naskahnya");
     window.click("jalankan");
@@ -591,7 +592,8 @@ fn the_office_leads_to_the_missing_model(cx: &mut TestAppContext) {
     window.wait(Screen::Models);
     window.click("menu-kantor");
     window.click("hubungkan-cloud");
-    window.wait(Screen::Settings);
+    window.wait(Screen::Models);
+    window.wait_for("1. Pilih layanan AI");
     window.click("menu-kantor");
     assert!(!window.has("mulai-0") && window.has("mulai-1"), "hanya checklist yang bisa berjalan");
     window.click("mulai-1");
@@ -828,10 +830,19 @@ const HEADER: gpui::Pixels = px(62.);
 fn keyboard_focus_stays_in_view(cx: &mut TestAppContext) {
     let mut window = tasks(Backstage::new(), cx);
     window.cx.simulate_resize(SMALL);
+    window.click("menu-model");
+    window.wait(Screen::Models);
+    window.click("cara-cloud");
+    every_control_is_reached(&mut window, 40, &["Claude", "Kunci API", "Hubungkan"]);
     window.click("menu-pengaturan");
     window.wait(Screen::Settings);
+    every_control_is_reached(&mut window, 60, &["Terang", "Ulangi frasa sandi", "Buat cadangan"]);
+}
+
+#[track_caller]
+fn every_control_is_reached(window: &mut Window, tabs: usize, wanted: &[&str]) {
     let mut names = Vec::new();
-    for key in ["tab"; 60].into_iter().chain(["shift-tab"; 60]) {
+    for key in std::iter::repeat_n("tab", tabs).chain(std::iter::repeat_n("shift-tab", tabs)) {
         window.press(key);
         let Some((name, place)) = window.focused() else { continue };
         assert!(place.top() >= px(0.) && place.bottom() <= SMALL.height, "{name} di {place:?}");
@@ -839,7 +850,7 @@ fn keyboard_focus_stays_in_view(cx: &mut TestAppContext) {
         assert!(!is_covered, "{name} tertutup header: {place:?}");
         names.push(name);
     }
-    for name in ["Terang", "Kunci API", "Ulangi frasa sandi", "Buat cadangan"] {
+    for name in wanted {
         assert!(names.iter().any(|known| known == name), "{name} tidak bisa dicapai: {names:?}");
     }
 }

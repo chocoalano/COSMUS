@@ -7,6 +7,7 @@ use gpui::{Context, Div, Role, Stateful, Window, div, prelude::*, px};
 use crate::{
     feed::Automation,
     flows::{self, NewGrant},
+    models::has_model,
     screens::TIGHT,
     shell::{Page, Shell},
     text, theme,
@@ -15,7 +16,7 @@ use crate::{
 
 /// Berurutan. Izin berjalan paling akhir, karena dicabut lagi setiap kali COSMUS terkunci.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Step {
+pub(crate) enum Step {
     Model,
     Apps,
     Controls,
@@ -25,9 +26,12 @@ enum Step {
 }
 
 impl Step {
+    /// Yang harus selesai sebelum menu lainnya terbuka. Sisanya boleh menyusul.
+    pub const REQUIRED: [Self; 4] = [Self::Model, Self::Apps, Self::Controls, Self::Screen];
+
     const ALL: [Self; 6] = [Self::Model, Self::Apps, Self::Controls, Self::Screen, Self::Telegram, Self::Run];
 
-    const fn id(self) -> &'static str {
+    pub const fn id(self) -> &'static str {
         match self {
             Self::Model => "siap-model",
             Self::Apps => "siap-aplikasi",
@@ -38,7 +42,7 @@ impl Step {
         }
     }
 
-    const fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Model => "Model AI",
             Self::Apps => "Aplikasi yang boleh dibaca",
@@ -49,7 +53,7 @@ impl Step {
         }
     }
 
-    const fn why(self) -> &'static str {
+    pub const fn why(self) -> &'static str {
         match self {
             Self::Model => "Tanpa model, agen tidak bisa menulis apa pun.",
             Self::Apps => "Pilih aplikasi seperti WhatsApp, supaya agen menulis laporan dari isinya.",
@@ -62,7 +66,7 @@ impl Step {
 
     const fn action(self) -> &'static str {
         match self {
-            Self::Model => "Pasang model",
+            Self::Model => "Siapkan model",
             Self::Apps => "Pilih aplikasi",
             Self::Controls | Self::Screen => "Minta izin",
             Self::Telegram => "Atur Telegram",
@@ -89,10 +93,7 @@ impl Step {
 
     fn is_done(self, board: &Board, automation: &Automation) -> bool {
         match self {
-            Self::Model => {
-                let has_cloud = board.models.iter().any(|model| model.cloud.is_some());
-                !board.local.is_empty() || board.is_cloud_allowed && has_cloud
-            }
+            Self::Model => has_model(board),
             Self::Apps => board.targets.iter().any(|target| target.is_enabled),
             Self::Controls => automation.readiness.controls && automation.readiness.input,
             Self::Screen => automation.readiness.screen,
@@ -106,6 +107,26 @@ impl Step {
 }
 
 impl Shell {
+    /// Langkah wajib yang berlaku di sini: ditawarkan profilnya, bisa dikerjakan platformnya, dan boleh dilakukan
+    /// orangnya. Yang tidak mungkin diselesaikan tidak pernah mengunci siapa pun.
+    pub(crate) fn required_steps(&self) -> Vec<Step> {
+        let Some(snapshot) = self.snapshot() else { return Vec::new() };
+        let has_runtime = snapshot.shelf.as_ref().is_none_or(|shelf| shelf.is_supported);
+        let is_possible = |step: &Step| match step {
+            Step::Model => has_runtime || self.offers(Part::Cloud),
+            _ => snapshot.automation.readiness.is_supported,
+        };
+        let applies = |step: &Step| {
+            step.part().is_none_or(|part| self.offers(part)) && self.may(step.needs()) && is_possible(step)
+        };
+        Step::REQUIRED.into_iter().filter(applies).collect()
+    }
+
+    pub(crate) fn has_done(&self, step: Step) -> bool {
+        let Some(snapshot) = self.snapshot() else { return false };
+        snapshot.opened.as_ref().is_some_and(|opened| step.is_done(&opened.board, &snapshot.automation))
+    }
+
     /// Pekerjaan yang sudah diminta dari chat dan hanya kurang satu izin. Tidak bisa disembunyikan.
     fn unmet_card(&self, opened: &OpenedWorkspace, cx: &mut Context<Self>) -> Option<Div> {
         let unmet = &opened.board.telegram.unmet;

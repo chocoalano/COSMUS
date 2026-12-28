@@ -160,6 +160,12 @@ pub enum Outcome {
 
 /// Yang bisa ditanyakan dan dilakukan pada desktop. Hanya [`Desktop::perform`] yang punya efek di aplikasi lain.
 pub trait Desktop: Send + Sync {
+    /// Aplikasi lain bisa dibaca dan dikendalikan di platform ini, asal izinnya ada. `false` berarti izinnya tidak akan
+    /// pernah ada, jadi tidak ada gunanya diminta.
+    fn is_supported(&self) -> bool {
+        true
+    }
+
     /// Izin untuk membaca dan mengendalikan aplikasi lain.
     fn permission(&self) -> Permission;
 

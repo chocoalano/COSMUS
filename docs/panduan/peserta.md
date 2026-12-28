@@ -36,7 +36,8 @@ Anda boleh menutup COSMUS di antara langkah-langkah itu. Yang sudah selesai teta
 
 ## Bekerja
 
-- Pasang satu model di **Model AI** supaya agen bisa menulis. Pilih yang bertanda cocok untuk Mac Anda. Tanpa model, agen tetap bisa menjalankan checklist.
+- Sesudah lisensinya aktif, layar **Siapkan COSMUS** meminta satu model AI. Tekan **Unduh dan pasang** pada model yang disarankan, dan biarkan COSMUS terbuka sampai selesai. Menu lain terbuka sesudah modelnya siap, lalu tur singkat menjelaskan tiap menu.
+- Bila tidak ada model yang muat di Mac Anda, tekan **Lanjut tanpa model**. Agen tetap bisa menjalankan checklist, dan panduannya muncul lagi saat COSMUS dibuka berikutnya.
 - Buat proyek dan tugas, pilih agennya, lalu jalankan. Hasilnya berupa draf yang menunggu Anda setujui.
 - Untuk pekerjaan yang berulang, buka tugasnya lalu pilih **Jadwalkan**. Tugas baru dibuat dan dikerjakan sendiri selama COSMUS terbuka, juga saat layarnya terkunci, dan hasilnya menunggu Anda tinjau.
 - Periksa setiap hasil. Model bisa salah walaupun kalimatnya meyakinkan.

@@ -17,6 +17,10 @@
 #   COSMUS_SSO_ISSUER, COSMUS_SSO_CLIENT_ID      untuk build SSO
 #   PILOT_*                  untuk build uji coba, dari lingkungan atau .env.pilot
 # VERSI dan BUILD mengganti nomor bawaannya.
+#
+# Kunci rilis dibuat satu kali dengan `cargo run -p cosmus-release-tool -- kunci-baru`. Dengan kunci itu paket untuk
+# dibagikan bisa diperbarui dari dalam aplikasinya, dan berkas pembaruannya ikut dirakit. Kandidat internal tidak
+# membacanya dari Keychain.
 set -euo pipefail
 trap 'echo "GAGAL di baris $LINENO: $BASH_COMMAND" >&2' ERR
 cd "$(dirname "$0")/.."
@@ -149,22 +153,36 @@ CCC_OVERRIDE_OPTIONS="# $(printf -- '+-ffile-prefix-map=%s ' "${maps[@]}")"
 # Tanpa ini pustaka C dikompilasi untuk versi macOS di Mac perakit, dan aplikasinya bisa gagal dibuka di versi lama.
 MACOSX_DEPLOYMENT_TARGET=$(plutil -extract LSMinimumSystemVersion raw "$macos/rilis.plist")
 export CCC_OVERRIDE_OPTIONS MACOSX_DEPLOYMENT_TARGET
-cargo build "${flags[@]}"
 target=${CARGO_TARGET_DIR:-$PWD/target}
+unset COSMUS_UPDATE_PUBLIC_KEY
+if [ -n "$is_final$is_manual$is_sample" ]; then
+  # Alat perakitnya terpisah, jadi tidak pernah ikut ke aplikasinya.
+  cargo build --locked --release -p cosmus-release-tool ${features[@]+--features "${features[*]}"}
+  packer=$target/release/cosmus-paket
+  if [ -n "$is_sample" ]; then
+    export COSMUS_UPDATE_KEY_FILE=$issuer/kunci-rilis
+    [ -f "$COSMUS_UPDATE_KEY_FILE" ] || "$packer" kunci-baru >/dev/null
+  fi
+  if public=$("$packer" kunci-publik); then export COSMUS_UPDATE_PUBLIC_KEY=${public#*=}; fi
+fi
+cargo build "${flags[@]}"
+# Program kecil yang dibuka agen coding. Dibangun terpisah supaya pilihan fiturnya tidak ikut ke aplikasinya.
+cargo build --locked --release -p cosmus-guest-door
 newest() { awk '$1 == "minos" { print $2 }' | sort -uV | tail -1; }
-for built in "$(otool -l "$target/release/cosmus" | newest)" \
+for built in "$(otool -l "$target/release/cosmus" "$target/release/cosmus-mcp" | newest)" \
   "$(find "$target/release/build" -name '*.a' -exec otool -l {} + 2>/dev/null | newest)" \
   "$(find "$runtime" -type f -exec otool -l {} + 2>/dev/null | newest)"; do
   [ "$(printf '%s\n' "$built" "$MACOSX_DEPLOYMENT_TARGET" | sort -V | tail -1)" = "$MACOSX_DEPLOYMENT_TARGET" ] ||
     fail "ada kode untuk macOS $built, padahal paketnya untuk $MACOSX_DEPLOYMENT_TARGET. Hapus $target/release, lalu ulangi"
 done
-cp "$target/release/cosmus" "$app/Contents/MacOS/cosmus"
+cp "$target/release/cosmus" "$target/release/cosmus-mcp" "$app/Contents/MacOS/"
 
 step "Bundel"
 sed -e "s/@ID@/$id/" -e "s/@NAMA@/$name/" -e "s/@VERSI@/$version/" -e "s/@BUILD@/$build/" \
   "$macos/rilis.plist" >"$app/Contents/Info.plist"
 if [ "$profile" = sso ]; then
-  for key in NSCalendarsFullAccessUsageDescription NSRemindersFullAccessUsageDescription; do
+  for key in NSCalendarsFullAccessUsageDescription NSRemindersFullAccessUsageDescription \
+    NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription; do
     plutil -insert "$key" -string "$(plutil -extract "$key" raw "$macos/Info.plist")" "$app/Contents/Info.plist"
   done
 fi
@@ -180,14 +198,16 @@ for key in PILOT_LICENSE_REFERENCE COSMUS_ISSUER_KEY_FILE; do
   if [ -n "$value" ] && grep -rqaF "$value" "$app"; then fail "$key ikut tertanam di paket"; fi
 done
 
-if LC_ALL=C grep -aoE -m 3 "($HOME|$PWD)[[:print:]]{0,80}" "$app/Contents/MacOS/cosmus"; then
+if LC_ALL=C grep -aoE -m 3 "($HOME|$PWD)[[:print:]]{0,80}" "$app"/Contents/MacOS/*; then
   fail "jalur komputer ini tertanam di paket"
 fi
 
 step "Tanda tangan"
-sign=(--force --options runtime --entitlements "$rights" --sign "$identity")
+sign=(--force --options runtime --sign "$identity")
 [ -z "$is_final" ] || sign+=(--timestamp)
-codesign "${sign[@]}" "$app"
+# Program untuk agen coding tidak mendapat hak apa pun milik aplikasinya.
+codesign "${sign[@]}" --identifier "$id.mcp" "$app/Contents/MacOS/cosmus-mcp"
+codesign "${sign[@]}" --entitlements "$rights" "$app"
 codesign --verify --deep --strict "$app"
 
 step "Gambar disk"
@@ -211,6 +231,16 @@ if [ -n "$is_final" ]; then
 else
   notarized=tidak signing="ad-hoc"
 fi
+
+update=$package.cosmusupdate
+rm -f "rilis/$update" "rilis/$update.sha256"
+if [ -n "${COSMUS_UPDATE_PUBLIC_KEY:-}" ]; then
+  step "Berkas pembaruan"
+  "$packer" buat --bundel "$app" --id "$id" --versi "$version+$build" --sistem "$MACOSX_DEPLOYMENT_TARGET" \
+    --keluar "$PWD/rilis/$update"
+  chmod 644 "rilis/$update"
+  (cd rilis && shasum -a 256 "$update" >"$update.sha256")
+fi
 rm -rf "$out"
 
 (cd rilis && shasum -a 256 "$package.dmg" >"$package.dmg.sha256")
@@ -222,5 +252,10 @@ rm -rf "$out"
   echo "Tanda tangan: $signing, hardened runtime"
   echo "Notarisasi: $notarized"
   echo "Konfigurasi yang belum diisi: ${missing[*]:-tidak ada}"
+  if [ -n "${COSMUS_UPDATE_PUBLIC_KEY:-}" ]; then
+    echo "Pembaruan dari dalam aplikasi: ya, dengan $update"
+  else
+    echo "Pembaruan dari dalam aplikasi: tidak, tanpa kunci rilis"
+  fi
   echo "SHA-256: $(cut -d' ' -f1 "rilis/$package.dmg.sha256")"
 } | tee "rilis/$package.txt"

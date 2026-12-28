@@ -492,7 +492,7 @@ fn login_error(error: LoginError) -> Notice {
 }
 
 /// Kalimat untuk build SSO, atau untuk profil uji coba yang tidak punya akun.
-const fn either(sso: &'static str, pilot: &'static str) -> &'static str {
+pub(crate) const fn either(sso: &'static str, pilot: &'static str) -> &'static str {
     if cfg!(feature = "pilot") { pilot } else { sso }
 }
 
@@ -2071,7 +2071,7 @@ pub fn transfer(moving: &Moving, can_download: bool) -> Notice {
     let is_import = matches!(moving.transfer.source, TransferSource::Import(_));
     let (tone, text) = match moving.transfer.state {
         TransferState::Queued if !is_import && !can_download => {
-            (Tone::Attention, "Menunggu koneksi ke SSO-AUTH")
+            (Tone::Attention, either("Menunggu koneksi ke SSO-AUTH", "Menunggu koneksi internet"))
         }
         TransferState::Queued => (Tone::Info, "Menunggu giliran"),
         TransferState::Running if is_import => (Tone::Good, "Menyalin"),
@@ -2213,6 +2213,27 @@ pub const fn model_example(provider: Provider) -> &'static str {
         Provider::Compatible => {
             "Contohnya openai/gpt-oss-120b. Salin persis dari daftar model di layanan itu."
         }
+    }
+}
+
+/// Tempat membuat kunci API-nya, menurut dokumentasi resminya pada 28 Desember 2026.
+pub const fn key_source(provider: Provider) -> &'static str {
+    match provider {
+        Provider::OpenAi => {
+            "Belum punya kunci? Buat di platform.openai.com/api-keys. Pemakaian API ditagih terpisah dari langganan \
+             ChatGPT."
+        }
+        Provider::Anthropic => {
+            "Belum punya kunci? Buka platform.claude.com/keys/api-keys, lalu tekan Create key. Pemakaian API ditagih \
+             terpisah dari langganan Claude."
+        }
+        Provider::Gemini => "Belum punya kunci? Buka aistudio.google.com/apikey, lalu tekan Create API key.",
+        Provider::DeepSeek => "Belum punya kunci? Buat di platform.deepseek.com/api_keys.",
+        Provider::QwenCloud => {
+            "Belum punya kunci? Buka home.qwencloud.com/api-keys, pilih region yang sama dengan di atas, lalu tekan \
+             Create API key."
+        }
+        Provider::Compatible => "Kunci dan alamatnya diberikan oleh layanan yang Anda pakai.",
     }
 }
 

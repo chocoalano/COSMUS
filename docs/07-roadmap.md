@@ -178,6 +178,15 @@ Diminta pengguna pada 26 Desember 2026, di luar urutan fase. Selesai di macOS pa
 - [x] Perkenalan sistem sebelum layar masuk pertama, satu kali per perangkat, bisa dilewati dan diputar ulang. Berjalan tanpa jaringan, dengan 0 panggilan model.
 - [ ] Efek buram di Windows dan Linux. Sampai terbukti, keduanya memakai palet solid.
 
+## Panduan mulai, tur menu, dan halaman Model AI
+
+Diminta pemilik pada 28 Desember 2026. Keputusan dan batasnya di [16-panduan-mulai.md](16-panduan-mulai.md).
+
+- [x] Halaman Model AI dibuka dengan keadaannya dan satu langkah berikutnya. Model cloud diatur di halaman yang sama.
+- [x] Panduan mulai menahan menu lain sampai langkah wajibnya selesai, tanpa menahan **Hentikan otomasi**, **Kunci**, dan pekerjaan yang sudah ada.
+- [x] Tur menu sesudah persiapan, bisa dilewati dan diputar lagi.
+- [ ] Panduannya diselesaikan orang dengan izin macOS yang asli.
+
 ## M10 · Paket rilis dan verifikasi
 
 - [ ] Jalankan skenario AC-01 sampai AC-42 dan simpan matriks AC × OS × status bukti.

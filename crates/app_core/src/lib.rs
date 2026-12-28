@@ -117,13 +117,13 @@ pub use cosmus_storage_sqlite::{
     Allowance, AppGrant, AppSight, Archive, ArchivedTask, Ask, AskedReport, Assignment, AuditEntry,
     BackupState, BotLink, Call, ChatMessage, ChatPairing, CloudModel, Connector, ConnectorTool, ControlRun,
     ControlStep, CopyKind, Costs, CrewError, DeviceSettings, Document, EgressRefusal, Film, Fire, Flow,
-    FlowStep, Frame, Guest, HandOver, Hit, Impact, InstalledModel, Item, Lack, Ledger, LedgerEntry,
-    LedgerFilter, LocalCopy, Made, MissionCall, MissionRun, ModelProfile, NOTHING_LEFT, NewReview, News,
-    Notification, NotificationSource, OfficePreferences, Outcome, Phrase, Place, Planned, PlannedTask,
-    Principal, Project, Pulse, ReadyWork, ReportOf, ReportPolicy, Restored, RoleDraft, Rule, RuleAction,
-    RuleDraft, RuleMatch, Run, Schedule, Source, StoreError, Subject, Task, TaskDetail, TaskDraft, Terms,
-    ToolChoice, ToolNews, TransferSource, TransferState, UsedSource, Version, VigilRun, Waiting, Workflow,
-    WorkflowVersion, WorkspaceEntry, app_to_read, is_strong,
+    FlowStep, Frame, Guest, Guide, GuidePart, HandOver, Hit, Impact, InstalledModel, Item, Lack, Ledger,
+    LedgerEntry, LedgerFilter, LocalCopy, Made, MissionCall, MissionRun, ModelProfile, NOTHING_LEFT,
+    NewReview, News, Notification, NotificationSource, OfficePreferences, Outcome, Phrase, Place, Planned,
+    PlannedTask, Principal, Project, Pulse, ReadyWork, ReportOf, ReportPolicy, Restored, RoleDraft, Rule,
+    RuleAction, RuleDraft, RuleMatch, Run, Schedule, Source, StoreError, Subject, Task, TaskDetail,
+    TaskDraft, Terms, ToolChoice, ToolNews, TransferSource, TransferState, UsedSource, Version, VigilRun,
+    Waiting, Workflow, WorkflowVersion, WorkspaceEntry, app_to_read, is_strong,
 };
 pub use cosmus_telegram_bridge::{Report, Sender, Team};
 pub use cosmus_updater::UpdateError;
@@ -663,6 +663,16 @@ impl AppService {
 
     pub fn intro_was_seen(&self) -> Result<(), AppError> {
         Ok(self.registry().intro_was_seen(self.now_ms())?)
+    }
+
+    /// Persiapan wajib dan tur menu yang sudah selesai di perangkat ini.
+    pub fn guide(&self) -> Result<Guide, AppError> {
+        Ok(self.registry().guide()?)
+    }
+
+    /// Hanya mencatat bahwa panduannya selesai. Tidak ada izin atau wewenang yang ikut berubah.
+    pub fn guide_finished(&self, part: GuidePart) -> Result<(), AppError> {
+        Ok(self.registry().guide_finished(part, self.now_ms())?)
     }
 
     // Sesi

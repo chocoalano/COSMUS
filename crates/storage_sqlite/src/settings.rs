@@ -42,6 +42,30 @@ impl Default for DeviceSettings {
     }
 }
 
+/// Panduan awal yang selesai satu kali per perangkat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuidePart {
+    /// Persiapan wajib sebelum menu lainnya terbuka.
+    Setup,
+    /// Tur menu, selesai atau dilewati.
+    Tour,
+}
+
+impl GuidePart {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Setup => "setup",
+            Self::Tour => "tour",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Guide {
+    pub is_set_up: bool,
+    pub is_toured: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OfficePreferences {
     pub view: OfficeView,
@@ -140,6 +164,20 @@ impl Registry {
     pub fn intro_was_seen(&self, now_ms: i64) -> Result<(), StoreError> {
         let sql = "INSERT INTO device_intro (slot, seen_at_ms) VALUES (1, ?1) ON CONFLICT DO NOTHING";
         self.conn.execute(sql, [now_ms])?;
+        Ok(())
+    }
+
+    /// Panduan awal yang sudah selesai di perangkat ini.
+    pub fn guide(&self) -> Result<Guide, StoreError> {
+        let is_done = |part: GuidePart| {
+            self.conn.prepare("SELECT 1 FROM device_guide WHERE part = ?1")?.exists([part.as_str()])
+        };
+        Ok(Guide { is_set_up: is_done(GuidePart::Setup)?, is_toured: is_done(GuidePart::Tour)? })
+    }
+
+    pub fn guide_finished(&self, part: GuidePart, now_ms: i64) -> Result<(), StoreError> {
+        let sql = "INSERT INTO device_guide (part, done_at_ms) VALUES (?1, ?2) ON CONFLICT DO NOTHING";
+        self.conn.execute(sql, params![part.as_str(), now_ms])?;
         Ok(())
     }
 }

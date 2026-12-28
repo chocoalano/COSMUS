@@ -11,8 +11,8 @@ use std::{
 
 use cosmus_app_core::{
     AgendaAccess, AppError, AppService, Attention, Confirmation, DeviceSettings, DeviceState, Event, Guests,
-    Load, LoginAttempt, OpenedWorkspace, Part, Readiness, SessionError, Shelf, SourceKey, Status, Tenant,
-    Trouble, WorkspaceEntry,
+    Guide, Load, LoginAttempt, OpenedWorkspace, Part, Readiness, SessionError, Shelf, SourceKey, Status,
+    Tenant, Trouble, WorkspaceEntry,
 };
 use cosmus_presence::{Act, PresenceError, Proof, Reason};
 use tokio::sync::watch;
@@ -103,6 +103,8 @@ pub struct Snapshot {
     pub reduces_motion: bool,
     pub is_glass: bool,
     pub has_seen_intro: bool,
+    /// Persiapan wajib dan tur menu yang sudah selesai di perangkat ini.
+    pub guide: Guide,
     pub automation: Automation,
     /// Tahap uji cobanya, terbaca juga selama terkunci dan sesudah berakhir.
     #[cfg(feature = "pilot")]
@@ -245,6 +247,7 @@ fn read(app: &AppService, system: &dyn System, wants: Wants) -> Reading {
 fn snapshot(app: &AppService, system: &dyn System, wants: Wants) -> Result<Snapshot, AppError> {
     let mut status = app.status()?;
     let (settings, has_seen_intro) = (app.device_settings()?, app.has_seen_intro()?);
+    let guide = app.guide()?;
     // Palet profil uji coba selalu pekat.
     let is_glass = system.allows_transparency() && !cfg!(feature = "pilot");
     let reduces_motion = system.reduces_motion();
@@ -281,6 +284,7 @@ fn snapshot(app: &AppService, system: &dyn System, wants: Wants) -> Result<Snaps
             reduces_motion,
             is_glass,
             has_seen_intro,
+            guide,
             automation,
             #[cfg(feature = "pilot")]
             pilot,
@@ -310,6 +314,7 @@ fn snapshot(app: &AppService, system: &dyn System, wants: Wants) -> Result<Snaps
         reduces_motion,
         is_glass,
         has_seen_intro,
+        guide,
         automation,
         #[cfg(feature = "pilot")]
         pilot,

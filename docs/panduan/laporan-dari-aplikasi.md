@@ -4,9 +4,9 @@ Untuk pemilik ruang kerja yang ingin agen menulis laporan dari percakapan WhatsA
 
 ## Sekali di awal
 
-Buka halaman **Kantor**. Kartu **Siapkan tim Anda** menampilkan yang masih kurang, masing-masing dengan satu tombol:
+Di perangkat yang baru, panduan **Siapkan COSMUS** menuntun langkah 1 sampai 3, dan menu lainnya terbuka sesudah semuanya selesai. Sesudah itu, kartu **Siapkan tim Anda** di halaman **Kantor** menampilkan yang masih kurang, masing-masing dengan satu tombol:
 
-1. **Pasang model**, atau hubungkan model cloud di Pengaturan. Untuk model cloud, isi juga harganya dari halaman harga provider. Batas biaya harian dan bulanan bisa dipasang di bagian yang sama.
+1. **Siapkan model**. Di halaman **Model AI**, pilih **Cloud** atau **Di Mac ini**. Untuk cloud, isi juga harganya dari halaman harga layanannya. Batas biaya harian dan bulanan bisa dipasang di bagian yang sama sesudah modelnya terhubung.
 2. **Pilih aplikasi**. Pilih WhatsApp, lalu tekan **Izinkan**. Izin untuk membacanya dan **Langsung baca saat saya minta** sudah dipilihkan.
 3. **Minta izin** untuk Aksesibilitas, lalu untuk Perekaman Layar. Nyalakan COSMUS di Pengaturan Sistem. Buka ulang COSMUS bila macOS memintanya.
 4. **Atur Telegram**. Hubungkan bot Anda, lalu nyalakan **Kelola tim dari chat ini**.

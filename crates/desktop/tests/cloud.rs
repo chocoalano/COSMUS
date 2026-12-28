@@ -30,7 +30,7 @@ const ANSWER: &str = include_str!("../../ai_gateway/tests/fixture/anthropic.sse"
 const COMPATIBLE: &str = include_str!("../../ai_gateway/tests/fixture/compatible.sse");
 const BLINK: Duration = Duration::from_millis(799);
 
-/// Halaman Pengaturan di ruang kerja baru, dengan satu provider palsu.
+/// Bagian Cloud di halaman Model AI milik ruang kerja baru, dengan satu provider palsu.
 fn settings(script: Script, cx: &mut TestAppContext) -> (Window<'_>, Fake) {
     settings_of(|back| back, script, cx)
 }
@@ -44,8 +44,9 @@ fn settings_of(
     let mut window = Window::open(change(Backstage::with_provider(fake.base())), cx);
     window.sign_in(|_| {});
     window.create("Studio");
-    window.click("menu-pengaturan");
-    window.wait(Screen::Settings);
+    window.click("menu-model");
+    window.wait(Screen::Models);
+    window.click("cara-cloud");
     (window, fake)
 }
 
@@ -56,6 +57,9 @@ fn price(window: &mut Window) {
 }
 
 fn connect(window: &mut Window) {
+    if window.has("hubungkan-lain") {
+        window.click("hubungkan-lain");
+    }
     window.click("penyedia-anthropic");
     window.fill("id-model", "model-uji");
     window.fill("kunci-api", KEY);
@@ -73,6 +77,14 @@ fn ready<'a>(instructions: &str, script: Script, cx: &'a mut TestAppContext) -> 
     write_task(&mut window, instructions);
     window.click("model-cloud-0");
     (window, fake)
+}
+
+/// Catatan keamanannya ada di Pengaturan, bukan di halaman modelnya.
+fn is_recorded(window: &mut Window, action: &str) {
+    window.click("menu-pengaturan");
+    window.wait_for(action);
+    window.click("menu-model");
+    window.wait(Screen::Models);
 }
 
 fn write_task(window: &mut Window, instructions: &str) {
@@ -142,13 +154,14 @@ fn provider_keys(window: &Window) -> usize {
     entries.keys().filter(|name| name.starts_with("provider/")).count()
 }
 
-// Pengaturan
+// Koneksi
 
 /// AC-07, AC-12.
 #[gpui::test]
-fn a_connection_is_made_in_settings_and_its_key_is_never_shown(cx: &mut TestAppContext) {
+fn a_connection_is_made_in_the_form_and_its_key_is_never_shown(cx: &mut TestAppContext) {
     let (mut window, fake) = settings(Script::json(200, "{}"), cx);
-    window.wait_for("Belum ada model cloud");
+    window.wait_for("Hubungkan model cloud");
+    assert!(!window.has("izin-cloud"), "belum ada yang perlu diizinkan");
     window.click("hubungkan");
     window.wait_for("Pilih provider yang menerbitkan kuncinya");
     window.click("penyedia-anthropic");
@@ -172,7 +185,7 @@ fn a_connection_is_made_in_settings_and_its_key_is_never_shown(cx: &mut TestAppC
     // Kuncinya tetap terisi, baik sesudah ID model yang salah maupun sesudah verifikasi yang dibatalkan.
     window.click("hubungkan");
     window.wait_for("Claude · model-uji");
-    window.wait_for("Menghubungkan model cloud");
+    is_recorded(&mut window, "Menghubungkan model cloud");
     window.assert_hidden(KEY);
     assert_eq!((provider_keys(&window), fake.connections()), (1, 0), "menghubungkan belum mengirim apa pun");
 
@@ -411,7 +424,7 @@ fn a_connection_without_a_price_leads_to_filling_it(cx: &mut TestAppContext) {
     window.wait_for("Harga Claude · model-uji belum diisi");
     assert!(!window.has("mulai-0"));
     window.click("isi-harga-model");
-    window.wait(Screen::Settings);
+    window.wait(Screen::Models);
     window.wait_for("COSMUS belum mengirim apa pun ke model ini");
     window.click("batal-angka");
     window.click("menu-kantor");
@@ -420,7 +433,7 @@ fn a_connection_without_a_price_leads_to_filling_it(cx: &mut TestAppContext) {
     window.wait_for("Harga Claude · model-uji belum diisi");
     assert!(!window.has("tinjau-kirim") && !window.has("jalankan"));
     window.click("isi-harga-model");
-    window.wait(Screen::Settings);
+    window.wait(Screen::Models);
     window.fill("ubah-harga-masuk", "3");
     window.fill("ubah-harga-keluar", "15");
     window.back.os.refuses.store(true, SeqCst);
@@ -473,7 +486,7 @@ fn limit(window: &mut Window, daily: &str, monthly: &str) {
 #[gpui::test]
 fn a_limit_holds_what_it_cannot_pay_for(cx: &mut TestAppContext) {
     let (mut window, fake) = ready("Tulis.", Script::stream(&[ANSWER]), cx);
-    window.click("menu-pengaturan");
+    window.click("menu-model");
     window.wait_for("Hari ini US$0,00, tanpa batas");
     limit(&mut window, "5", "2");
     window.wait_for("Batas harian tidak boleh lebih besar dari batas bulanan");
@@ -493,7 +506,7 @@ fn a_limit_holds_what_it_cannot_pay_for(cx: &mut TestAppContext) {
     assert!(!window.has("kirim"));
     nothing_was_sent(&mut window, &fake);
 
-    window.click("menu-pengaturan");
+    window.click("menu-model");
     limit(&mut window, "", "20");
     window.wait_for("Bulan ini US$0,00 dari batas US$20,00");
     window.click("menu-tugas");
@@ -513,6 +526,7 @@ fn a_limit_holds_what_it_cannot_pay_for(cx: &mut TestAppContext) {
 #[gpui::test]
 fn without_os_verification_the_browser_confirms_a_limit(cx: &mut TestAppContext) {
     let (mut window, _) = settings(Script::json(200, "{}"), cx);
+    connect(&mut window);
     window.back.os.can_confirm.store(false, SeqCst);
     limit(&mut window, "5", "");
     window.wait(Screen::Browser);
@@ -528,6 +542,7 @@ fn without_os_verification_the_browser_confirms_a_limit(cx: &mut TestAppContext)
 #[gpui::test]
 fn cloud_is_off_until_someone_proves_they_are_there(cx: &mut TestAppContext) {
     let (mut window, _) = settings(Script::json(200, "{}"), cx);
+    connect(&mut window);
     let asked = |window: &Window| window.back.os.asked.lock().unwrap().clone();
     let before = asked(&window).len();
     window.back.os.refuses.store(true, SeqCst);
@@ -536,11 +551,11 @@ fn cloud_is_off_until_someone_proves_they_are_there(cx: &mut TestAppContext) {
     assert!(!board(&window).is_cloud_allowed);
     window.back.os.refuses.store(false, SeqCst);
     window.click("izin-cloud");
-    window.wait_for("Mengizinkan model cloud");
+    is_recorded(&mut window, "Mengizinkan model cloud");
     assert!(board(&window).is_cloud_allowed);
     assert_eq!(asked(&window)[before..], [whole_workspace(), whole_workspace()]);
     window.click("izin-cloud");
-    window.wait_for("Melarang model cloud");
+    is_recorded(&mut window, "Melarang model cloud");
     assert!(!board(&window).is_cloud_allowed);
     assert_eq!(asked(&window).len(), before + 2);
 }
@@ -548,6 +563,7 @@ fn cloud_is_off_until_someone_proves_they_are_there(cx: &mut TestAppContext) {
 #[gpui::test]
 fn without_os_verification_the_browser_allows_cloud(cx: &mut TestAppContext) {
     let (mut window, _) = settings(Script::json(200, "{}"), cx);
+    connect(&mut window);
     window.back.os.can_confirm.store(false, SeqCst);
     window.click("izin-cloud");
     window.finish_login(|_| {});
@@ -569,7 +585,7 @@ fn a_connection_can_be_checked_and_says_what_is_wrong(cx: &mut TestAppContext) {
     fake.then(Script::json(200, "{\"id\":\"model-uji\"}"));
     window.click("periksa-0");
     window.wait_for("Kunci dan ID modelnya diterima");
-    window.wait_for("Memeriksa model cloud");
+    is_recorded(&mut window, "Memeriksa model cloud");
     assert!(fake.seen().iter().all(|seen| seen.method == "GET" && seen.body.is_empty()));
 }
 
@@ -581,7 +597,7 @@ fn disconnecting_asks_once_more_and_removes_the_key(cx: &mut TestAppContext) {
     window.wait_for("Ya, putuskan");
     assert_eq!((board(&window).models.len(), provider_keys(&window)), (1, 1), "klik pertama hanya bertanya");
     window.click("putuskan-0");
-    window.wait_for("Belum ada model cloud");
+    window.wait_for("Hubungkan model cloud");
     assert_eq!(provider_keys(&window), 0);
 }
 
@@ -597,10 +613,12 @@ fn only_owners_and_admins_change_connections(cx: &mut TestAppContext) {
     window.leave();
     window.click("buka-0");
     window.wait(Screen::Workspace);
-    window.click("menu-pengaturan");
+    window.click("menu-model");
     window.wait_for("Claude · model-uji");
     window.wait_for("Hanya pemilik dan admin");
-    for control in ["hubungkan", "kunci-api", "putuskan-0", "periksa-0", "harga-0", "ubah-batas"] {
+    for control in
+        ["hubungkan", "hubungkan-lain", "kunci-api", "putuskan-0", "periksa-0", "harga-0", "ubah-batas"]
+    {
         assert!(!window.has(control), "{control}");
     }
     window.click("izin-cloud");
@@ -850,7 +868,7 @@ fn a_forbidden_cloud_explains_itself_on_the_task(cx: &mut TestAppContext) {
     window.wait_for("belum mengizinkan model cloud");
     assert!(!window.has("tinjau-kirim") && !window.has("pakai-model") && !window.has("jalankan"));
     window.click("izinkan-model");
-    window.wait(Screen::Settings);
+    window.wait(Screen::Models);
     window.click("izin-cloud");
     window.settle();
     window.click("menu-tugas");
@@ -888,6 +906,7 @@ fn the_only_cloud_is_chosen_by_a_button_that_names_it(cx: &mut TestAppContext) {
 fn several_clouds_have_to_be_chosen_from(cx: &mut TestAppContext) {
     let (mut window, fake) = settings_of(without_local, Script::stream(&[ANSWER]), cx);
     connect(&mut window);
+    window.click("hubungkan-lain");
     window.click("penyedia-anthropic");
     window.fill("id-model", "model-lain");
     price(&mut window);
@@ -917,7 +936,7 @@ fn the_office_opens_the_review_and_sends_nothing(cx: &mut TestAppContext) {
     window.wait_for("Ruang kerja ini belum mengizinkan model cloud.");
     assert!(!window.has("mulai-0"));
     window.click("izinkan-model");
-    window.wait(Screen::Settings);
+    window.wait(Screen::Models);
     window.click("izin-cloud");
     window.settle();
     window.click("menu-kantor");
@@ -960,7 +979,8 @@ fn locking_forgets_a_key_that_was_typed(cx: &mut TestAppContext) {
     window.wait(Screen::Locked);
     window.click("buka-kunci");
     window.wait(Screen::Workspace);
-    window.click("menu-pengaturan");
+    window.click("menu-model");
+    window.click("cara-cloud");
     window.click("hubungkan");
     window.wait_for("Kunci API harus 8 sampai 512 karakter");
     assert_eq!(provider_keys(&window), 0);

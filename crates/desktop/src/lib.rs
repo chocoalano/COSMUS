@@ -24,6 +24,7 @@ mod film;
 mod float;
 mod flows;
 mod guests;
+mod guide;
 mod history;
 mod inbox;
 mod intro;
@@ -57,6 +58,7 @@ mod telegram;
 pub mod text;
 mod text_field;
 pub mod theme;
+mod tour;
 mod updates;
 mod usage;
 mod vigils;
@@ -74,6 +76,7 @@ pub fn bind_keys(cx: &mut gpui::App) {
     screens::bind_keys(cx);
     office::bind_keys(cx);
     intro::bind_keys(cx);
+    tour::bind_keys(cx);
     review::bind_keys(cx);
     text_field::bind_keys(cx);
 }

@@ -241,6 +241,17 @@ impl NewGrant {
         })
     }
 
+    /// Izin pertama dari panduan: cukup untuk membaca. Langsung baca hanya untuk aplikasi percakapan, dan hanya bila
+    /// `takes_orders`.
+    pub fn to_start(target: &AppGrant, takes_orders: bool) -> Option<Self> {
+        let reads_on_request = takes_orders && suggests_direct(target);
+        Self::to_read(target).map(|grant| Self { reads_on_request, ..grant })
+    }
+
+    pub const fn is_direct(&self) -> bool {
+        self.reads_on_request
+    }
+
     /// Menambahkan Mengirim balasan pada izin yang sudah ada. Kosong bila aplikasinya belum diizinkan.
     pub fn to_reply(target: &AppGrant) -> Option<Self> {
         let is_wanted = |key: &ActionKey| *key == ActionKey::ScreenReply || target.allowed.contains(key);
@@ -285,6 +296,11 @@ pub(crate) fn direct_terms(target: &AppGrant) -> String {
     } else {
         format!("{ON_SCREEN} {DIRECT}")
     }
+}
+
+/// Yang harus diketahui sebelum mengizinkan sebuah aplikasi dari panduan.
+pub(crate) fn first_terms(target: &AppGrant, is_direct: bool) -> String {
+    if is_direct { direct_terms(target) } else { format!("{ON_SCREEN} {ASKED}") }
 }
 
 /// Hanya dipanggil dari thread yang boleh memblokir.

@@ -25,6 +25,7 @@ use crate::{
     guests::GuestsDesk,
     history::HistoryDesk,
     inbox::InboxDesk,
+    models::ModelsDesk,
     phrases::PhraseDesk,
     removal::{Removal, Target},
     sending::Sending,
@@ -74,6 +75,7 @@ pub(crate) struct Desk {
     /// Rentang hari di halaman Pemakaian.
     pub days: Option<i64>,
     pub link: Link,
+    pub models: ModelsDesk,
     pub services: ServicesDesk,
     pub guests: GuestsDesk,
     pub phrases: PhraseDesk,
@@ -188,6 +190,7 @@ impl Desk {
             shows_archive: false,
             days: None,
             link: Link::new(cx),
+            models: ModelsDesk::default(),
             services: ServicesDesk::new(cx),
             guests: GuestsDesk::new(cx),
             phrases: PhraseDesk::new(cx),

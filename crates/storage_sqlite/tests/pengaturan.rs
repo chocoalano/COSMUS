@@ -5,7 +5,8 @@ mod common;
 use common::{MemoryVault, registry_as_of};
 use cosmus_domain::{OfficeView, Theme, principal_id};
 use cosmus_storage_sqlite::{
-    Binding, DeviceSettings, NewAgent, OfficePreferences, Registry, SignIn, StoreError, Workspace,
+    Binding, DeviceSettings, Guide, GuidePart, NewAgent, OfficePreferences, Registry, SignIn, StoreError,
+    Workspace,
 };
 
 const ISSUER: &str = "https://esas.contoh";
@@ -170,6 +171,31 @@ fn a_registry_from_the_ninth_version_reads_nothing_aloud() {
     let wanted = DeviceSettings { reads_dictated: true, is_calm: true, ..kept };
     upgraded.save_device_settings(&principal, "s-1", &wanted, T0).unwrap();
     assert_eq!(upgraded.device_settings().unwrap(), wanted);
+}
+
+/// Panduan awal hanya dicatat sebagai selesai. Registry sebelumnya belum pernah menyelesaikannya.
+#[test]
+fn a_registry_from_the_eleventh_version_has_not_finished_the_guide() {
+    let (dir, vault) = (tempfile::tempdir().unwrap(), MemoryVault::default());
+    let old = registry(&dir, &vault);
+    old.intro_was_seen(T0).unwrap();
+    registry_as_of(old.connection(), 11);
+    drop(old);
+    let first = registry(&dir, &vault);
+    assert!(first.has_seen_intro().unwrap());
+    assert_eq!(first.guide().unwrap(), Guide::default());
+    first.guide_finished(GuidePart::Setup, T0).unwrap();
+    first.guide_finished(GuidePart::Setup, T0 + 1).unwrap();
+    assert_eq!(first.guide().unwrap(), Guide { is_set_up: true, is_toured: false });
+    drop(first);
+    let again = registry(&dir, &vault);
+    again.guide_finished(GuidePart::Tour, T0 + 2).unwrap();
+    assert_eq!(again.guide().unwrap(), Guide { is_set_up: true, is_toured: true });
+    let sql = "SELECT group_concat(part || ' ' || (done_at_ms - ?1), ', ') FROM (SELECT * FROM device_guide ORDER BY part)";
+    let kept: String = again.connection().query_row(sql, [T0], |row| row.get(0)).unwrap();
+    assert_eq!(kept, "setup 0, tour 2", "waktu pertamanya yang disimpan");
+    let other = again.connection().execute("INSERT INTO device_guide VALUES ('lain', 0)", []);
+    assert!(other.unwrap_err().to_string().contains("CHECK"));
 }
 
 /// Kunci otomatis tidak bisa dimatikan, juga tidak lewat database.

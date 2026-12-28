@@ -14,6 +14,10 @@ use crate::{
 pub struct Nothing;
 
 impl Desktop for Nothing {
+    fn is_supported(&self) -> bool {
+        false
+    }
+
     fn permission(&self) -> Permission {
         Permission::Missing
     }
