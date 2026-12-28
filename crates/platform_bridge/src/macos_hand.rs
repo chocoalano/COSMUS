@@ -75,9 +75,15 @@ fn is_from_person(idle: Duration, since_sent: Option<Duration>) -> bool {
     since_sent.is_none_or(|since| idle + OWN_ECHO < since || since + OWN_ECHO < idle)
 }
 
-fn note_sent(own: Count) {
+fn note_sent() -> Instant {
     let now = Instant::now();
     *LAST_SENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
+    now
+}
+
+/// Untuk kejadian mouse, yang lewat jalur perangkat dan ikut dihitung OS.
+fn note_counted(own: Count) {
+    let now = note_sent();
     WATCH.lock().unwrap_or_else(PoisonError::into_inner).owe(own, now);
 }
 
@@ -109,6 +115,13 @@ fn count() -> Count {
 /// Tombol yang seolah ditekan orangnya. Tidak ada yang dikirim ke mana pun.
 #[cfg(feature = "test-support")]
 static PRETENDED: AtomicU32 = AtomicU32::new(0);
+
+/// Klik dan tombol yang sudah dihitung OS, termasuk dari COSMUS bila lewat jalur perangkat.
+#[cfg(feature = "test-support")]
+pub fn counted() -> (u32, u32) {
+    let count = count();
+    (count.presses, count.keys)
+}
 
 #[cfg(feature = "test-support")]
 pub fn pretend_a_key() {
@@ -189,7 +202,7 @@ impl Hand {
         match self.reach {
             Reach::Apps => {
                 for (event, own) in [(down, Count::CLICK), (up, Count::MOVE)] {
-                    note_sent(own);
+                    note_counted(own);
                     CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
                     thread::sleep(BETWEEN);
                 }
@@ -231,7 +244,7 @@ impl Hand {
                 Grip::Up => (&up, Count::MOVE, BETWEEN),
             };
             CGEvent::set_location(Some(event), CGPoint::new(at.0, at.1));
-            note_sent(own);
+            note_counted(own);
             match self.reach {
                 Reach::Apps => CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event)),
                 #[cfg(feature = "test-support")]
@@ -267,7 +280,7 @@ impl Hand {
             for (event, own) in [(there, Count::MOVE), (wheel, Count::TURN)] {
                 // Tombol yang sedang ditahan pengguna bisa mengubah guliran menjadi perbesaran.
                 CGEvent::set_flags(Some(&event), CGEventFlags(0));
-                note_sent(own);
+                note_counted(own);
                 match self.reach {
                     Reach::Apps => CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event)),
                     #[cfg(feature = "test-support")]
@@ -312,10 +325,11 @@ impl Hand {
 
     fn press(&self, held: CGEventFlags, event: impl Fn(bool) -> Option<CFRetained<CGEvent>>) -> bool {
         let [Some(down), Some(up)] = [event(true), event(false)] else { return false };
-        for (event, own) in [(down, Count::KEY), (up, Count::default())] {
+        for event in [down, up] {
             // Tombol yang sedang ditahan pengguna tidak ikut.
             CGEvent::set_flags(Some(&event), held);
-            note_sent(own);
+            // Dikirim langsung ke prosesnya, jadi OS tidak menghitungnya. Yang terhitung selagi mengetik adalah orangnya.
+            note_sent();
             match self.reach {
                 Reach::Apps => CGEvent::post_to_pid(self.pid, Some(&event)),
                 #[cfg(feature = "test-support")]

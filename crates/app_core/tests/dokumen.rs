@@ -8,7 +8,7 @@ use std::{fs, sync::Arc, time::Duration};
 
 use alat::{Desk, code};
 use cosmus_ai_gateway::{NoModel, Simulator};
-use cosmus_app_core::{AppError, ImportError, LeftOut, Pages, ResultForm, Source, new_id};
+use cosmus_app_core::{AppError, ImportError, LeftOut, ResultForm, Source, new_id};
 use cosmus_domain::work::{DOCUMENT_BYTES, IMPORT_BYTES, TaskStatus, Template};
 use dokumen::{Book, word};
 
@@ -70,7 +70,7 @@ async fn a_pdf_becomes_a_source_with_its_pages_counted() {
     let project = desk.project();
     let read = desk.device.app.import_file(&project, &desk.file("harga.pdf", pdf("")), &new_id()).unwrap();
     assert_eq!(text_of(&desk, &read.id), "Harga kertas Rp52.000 per rim\n");
-    assert_eq!(read.notes.pages, Some(Pages { count: 1, recognised: 0, blank: 0 }));
+    assert_eq!(read.notes.pages, Some(cosmus_app_core::Pages { count: 1, recognised: 0, blank: 0 }));
 }
 
 /// Tiap kegagalan menyebut sebabnya, dan tidak ada yang tersimpan setengah.

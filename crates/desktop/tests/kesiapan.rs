@@ -125,7 +125,10 @@ fn the_readiness_report_names_no_one(cx: &mut TestAppContext) {
     window.cx.write_to_clipboard(ClipboardItem::new_string("semula".into()));
     window.click("periksa-kesiapan");
     window.wait_for("Terbaca, dan riwayat keamanannya utuh.");
-    window.wait_for("Belum ada model yang dipasang.");
+    // Runtime model lokalnya belum ada untuk Windows.
+    let model =
+        if cfg!(windows) { "Belum didukung di perangkat ini." } else { "Belum ada model yang dipasang." };
+    window.wait_for(model);
     window.click("salin-kesiapan");
     window.wait_for("Laporannya tersalin.");
     let copied = window.cx.read_from_clipboard().and_then(|item| item.text()).unwrap();

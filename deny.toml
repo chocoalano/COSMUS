@@ -10,10 +10,12 @@ all-features = true
 
 [advisories]
 yanked = "deny"
-# Keduanya dibawa openidconnect 4.1.0 dan belum punya versi pengganti. Tinjau lagi setiap openidconnect naik versi.
+# Dua yang pertama dibawa openidconnect 4.1.0 dan belum punya versi pengganti. Tinjau lagi setiap openidconnect naik
+# versi. Yang ketiga diputuskan pemilik pada 28 Desember 2026, dan dihapus begitu zbus 5 diperbaiki (R47).
 ignore = [
   { id = "RUSTSEC-2023-0071", reason = "Kebocoran waktu pada operasi kunci privat RSA. COSMUS hanya memverifikasi tanda tangan ID token dengan kunci publik" },
   { id = "RUSTSEC-2026-0543", reason = "chrono tidak lagi dirawat, tanpa kerentanan yang diketahui. Tipenya bagian dari API openidconnect" },
+  { id = "RUSTSEC-2026-0724", reason = "Hanya Linux. Program lain di sesi yang sama bisa memutus zbus 5 dari D-Bus sampai COSMUS dibuka lagi, tanpa membaca apa pun. Belum ada perbaikan untuk zbus 5, yang diminta GPUI dan vault. zbus 6 sudah 6.9.0" },
 ]
 
 [licenses]

@@ -42,6 +42,12 @@ impl NativeDesktop {
         macos_screen::prefer_quick_reader();
     }
 
+    /// Klik dan tombol yang sudah dihitung OS.
+    #[cfg(feature = "test-support")]
+    pub fn counted_input(&self) -> (u32, u32) {
+        crate::macos_hand::counted()
+    }
+
     /// Seolah orangnya menekan satu tombol. Tidak ada yang dikirim ke mana pun.
     #[cfg(feature = "test-support")]
     pub fn pretend_a_key(&self) {

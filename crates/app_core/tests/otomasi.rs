@@ -399,7 +399,8 @@ async fn a_target_that_moved_while_the_person_was_deciding_is_not_clicked() {
     }
 }
 
-/// T144: yang dibuka tepat berkas yang disetujui, juga bila aplikasinya belum berjalan.
+/// T144: yang dibuka tepat berkas yang disetujui, juga bila aplikasinya belum berjalan. Jalur Windows belum diterima.
+#[cfg(not(windows))]
 #[tokio::test]
 async fn a_file_is_opened_only_while_it_is_still_the_one_that_was_picked() {
     let room = Room::new().await;

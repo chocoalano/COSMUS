@@ -896,6 +896,7 @@ fn a_picture_that_cannot_be_written_is_not_listed() {
 #[test]
 fn a_recording_never_leaves_with_a_backup() {
     const PASSPHRASE: &str = "sembilan ekor bebek menyeberang";
+    const FILMS: &str = if cfg!(windows) { r"rekaman\" } else { "rekaman/" };
     let desk = Desk::new();
     let studio = &desk.studio;
     studio.ws.set_records(&desk.me(), true).unwrap();
@@ -911,7 +912,7 @@ fn a_recording_never_leaves_with_a_backup() {
     assert_eq!(count, 0, "folder rekamannya ikut");
     drop(staged);
     assert!(studio.ws.keep_copy(studio.dir.path(), desk.now()).unwrap());
-    let films = walk(studio.dir.path()).into_iter().filter(|path| path.contains("rekaman/")).count();
+    let films = walk(studio.dir.path()).into_iter().filter(|path| path.contains(FILMS)).count();
     assert_eq!(films, 1, "salinan otomatis membawa rekamannya");
 }
 

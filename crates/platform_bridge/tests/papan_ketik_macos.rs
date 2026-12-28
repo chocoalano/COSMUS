@@ -34,6 +34,8 @@ mod macos {
         NSAccessibility, NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSButton, NSMenu,
         NSPopUpButton, NSSecureTextField, NSTextField, NSView, NSWindow, NSWindowStyleMask,
     };
+    use objc2_core_foundation::CGPoint;
+    use objc2_core_graphics::{CGEvent, CGEventTapLocation, CGEventType, CGMouseButton};
     use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, ns_string};
 
     use super::gates::{World, app};
@@ -227,6 +229,7 @@ mod macos {
 
         thread::spawn(|| {
             thread::sleep(Duration::from_millis(700));
+            take_the_front();
             let is_ok = checks();
             println!("papan_ketik_macos: {}", if is_ok { "ok" } else { "GAGAL" });
             process::exit(i32::from(!is_ok));
@@ -297,6 +300,25 @@ mod macos {
         let mut world = World::of(action);
         world.element = Some(seen(&key(Stroke::Enter, "nama", "Formulir", None)));
         desktop().perform(world.authorize().unwrap(), &|| true)
+    }
+
+    /// macOS tidak membiarkan sebuah program maju sendiri, jadi judul jendelanya diklik satu kali.
+    fn take_the_front() {
+        let (x, y) = on_desk(|desk| {
+            desk.windows[0].orderFrontRegardless();
+            let area = desk.windows[0].frame();
+            let screen = desk.windows[0].screen().expect("jendelanya terlihat").frame();
+            (
+                area.origin.x + area.size.width / 2.,
+                screen.size.height - area.origin.y - area.size.height + 10.,
+            )
+        });
+        for kind in [CGEventType::MouseMoved, CGEventType::LeftMouseDown, CGEventType::LeftMouseUp] {
+            let event = CGEvent::new_mouse_event(None, kind, CGPoint::new(x, y), CGMouseButton::Left);
+            CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event.unwrap()));
+            thread::sleep(Duration::from_millis(100));
+        }
+        thread::sleep(Duration::from_millis(500));
     }
 
     fn come_forward(title: &'static str) {

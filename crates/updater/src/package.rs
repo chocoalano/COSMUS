@@ -212,6 +212,7 @@ fn clear(folder: &Path) -> Result<(), UpdateError> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
         _ => {}
     }
+    #[cfg_attr(not(unix), expect(unused_mut, reason = "hak aksesnya hanya diatur di Unix"))]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

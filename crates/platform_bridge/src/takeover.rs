@@ -21,7 +21,6 @@ pub struct Count {
 
 impl Count {
     pub const CLICK: Self = Self { presses: 1, keys: 0, turns: 0, moves: 1 };
-    pub const KEY: Self = Self { presses: 0, keys: 1, turns: 0, moves: 0 };
     pub const TURN: Self = Self { presses: 0, keys: 0, turns: 1, moves: 0 };
     pub const MOVE: Self = Self { presses: 0, keys: 0, turns: 0, moves: 1 };
 
@@ -53,7 +52,8 @@ impl Watch {
         Self { seen, owed, sent: None, stray: (0, None), is_touched: false }
     }
 
-    /// Dipanggil tepat sebelum COSMUS mengirim kejadiannya.
+    /// Dipanggil tepat sebelum COSMUS mengirim kejadian yang ikut dihitung OS. Yang tidak dihitung tidak boleh dicatat di
+    /// sini, karena jatahnya lalu menutupi masukan orangnya.
     pub fn owe(&mut self, own: Count, now: Instant) {
         self.owed = self.owed.each(own, u32::saturating_add);
         self.sent = Some(now);
@@ -113,10 +113,10 @@ mod tests {
             assert!(watch.is_touched(touched, now), "{touched:?}");
             assert!(watch.is_touched(touched, now), "tetap berlaku sampai langkahnya berakhir");
         }
-        // Selagi COSMUS mengetik, satu tombol lebih dari yang dikirimnya.
+        // Satu klik lebih dari yang dikirim COSMUS.
         let mut watch = Watch::since(Count::default());
-        watch.owe(Count::KEY, now);
-        assert!(watch.is_touched(count(0, 2, 0, 0), now));
+        watch.owe(Count::CLICK, now);
+        assert!(watch.is_touched(count(2, 0, 0, 1), now));
     }
 
     /// Klik yang tidak pernah dihitung OS tidak menjadi jatah untuk klik orangnya nanti.

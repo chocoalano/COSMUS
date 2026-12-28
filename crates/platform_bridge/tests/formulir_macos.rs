@@ -33,7 +33,7 @@ mod macos {
         time::{Duration, Instant},
     };
 
-    use cosmus_approval::{Action, Control, ControlKind, Expect, Mark, Place, SeenElement};
+    use cosmus_approval::{Action, Control, ControlKind, Expect, Mark, Place, SeenElement, Stroke};
     use cosmus_domain::automation::{TYPED_CHARS, VALUE_CHARS};
     use cosmus_platform_bridge::{
         BridgeError, Clarity, Desktop, NativeDesktop, OsSession, Outcome, Permission,
@@ -140,10 +140,10 @@ mod macos {
             has_passed &= passes(&NOTHING_ARRIVES, "program lain", &Stage::other(QUIET));
         }
         if may_take_over() {
-            wait_for_the_reader();
-            has_passed &= passes_all(&BY_HAND, "jendela sendiri", &Stage::Own);
             let other = Stage::other("");
             has_passed &= passes_all(&BY_NAME, "program lain", &other);
+            has_passed &= passes_all(&BY_FOCUS, "program lain", &other);
+            wait_for_the_reader();
             has_passed &= passes_all(&BY_HAND, "program lain", &other);
             has_passed &= passes(&QUIT, "program lain", &other);
         }
@@ -165,9 +165,14 @@ mod macos {
         ("a_field_that_turned_secret_stays_empty", a_field_that_turned_secret_stays_empty),
     ];
 
-    /// Mengambil fokusnya, menggerakkan mousenya, dan mengetik.
-    const BY_HAND: [Check; 6] = [
+    /// Mengambil fokusnya tanpa membaca layarnya.
+    const BY_FOCUS: [Check; 2] = [
         ("focus_moves_to_the_window_that_was_named", focus_moves_to_the_window_that_was_named),
+        ("keys_from_cosmus_are_not_counted", keys_from_cosmus_are_not_counted),
+    ];
+
+    /// Menggerakkan mousenya dan mengetik di tempat yang terbaca. Hanya di program lain, seperti di COSMUS.
+    const BY_HAND: [Check; 5] = [
         ("a_click_lands_on_the_text_that_was_read", a_click_lands_on_the_text_that_was_read),
         ("typed_text_arrives_whole", typed_text_arrives_whole),
         ("a_card_is_dragged_to_the_other_side", a_card_is_dragged_to_the_other_side),
@@ -270,13 +275,31 @@ mod macos {
     }
 
     fn focus_moves_to_the_window_that_was_named(stage: &Stage) {
+        // Di awal bisa masih aplikasi lain yang di depan: macOS tidak membiarkan sebuah program maju sendiri.
         stage.start();
-        assert_eq!(stage.ask("depan"), FORM);
         for title in [ARCHIVE, FORM] {
             let outcome = perform(stage, &Action::Focus { window: Some(title.into()) });
             assert_eq!((outcome, stage.ask("depan")), (Outcome::Verified, title.to_owned()));
         }
         assert_eq!(stage.received(), format!("{NOTHING}depan {ARCHIVE} | depan {FORM}"));
+    }
+
+    /// Dari sinilah ketikan orangnya dikenali selagi COSMUS mengetik: hanya ketikan orangnya yang dihitung OS.
+    fn keys_from_cosmus_are_not_counted(stage: &Stage) {
+        stage.start();
+        let window = Some(FORM.to_owned());
+        assert_eq!(perform(stage, &Action::Focus { window }), Outcome::Verified);
+        let field = control(ControlKind::TextField, NAME_ID, FORM);
+        let key = Action::Key { control: field, stroke: Stroke::Tab, expect: None };
+        let mut world = World::of(key.clone());
+        world.element = Some(stage.desktop().element(&app(), &key).unwrap());
+        let before = stage.desktop().counted_input();
+        let outcome = stage.desktop().perform(world.authorize().unwrap(), &|| true);
+        assert_eq!(outcome, Outcome::Verified);
+        thread::sleep(Duration::from_millis(600));
+        assert_eq!(stage.desktop().counted_input(), before);
+        stage.desktop().pretend_a_key();
+        assert_ne!(stage.desktop().counted_input(), before);
     }
 
     /// Tombol dengan nama dan penanda yang sama ada di dua jendela.

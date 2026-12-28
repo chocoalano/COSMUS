@@ -242,7 +242,7 @@ fn a_wrong_address_is_told_before_the_proof(cx: &mut TestAppContext) {
     // Dialog macOS yang dibatalkan juga tidak menyimpan apa pun.
     window.back.os.refuses.store(true, SeqCst);
     window.click("alamat-connector");
-    window.press("cmd-a");
+    window.press("secondary-a");
     window.cx.simulate_input(ADDRESS);
     window.click("hubungkan-connector");
     until("dialognya dibatalkan", || {

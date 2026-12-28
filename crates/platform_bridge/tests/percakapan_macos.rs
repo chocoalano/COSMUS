@@ -228,7 +228,12 @@ mod macos {
     /// Hanya di program lain, di mesin yang tidak dipakai orang: ketikannya sungguhan.
     fn sends_a_reply(stage: &Stage, are_buttons: bool) {
         stage.start(are_buttons);
+        let before = stage.desktop().counted_input();
         let outcome = reply(stage, "Tim Gudang Surabaya");
+        let after = stage.desktop().counted_input();
+        // Dari sinilah masukan orangnya dibedakan: OS menghitung klik COSMUS, dan tidak menghitung ketikannya.
+        assert!(after.0 > before.0, "kliknya tidak dihitung: {before:?} {after:?}");
+        assert_eq!(after.1, before.1, "ketikannya ikut dihitung");
         let sent = stage.ask("terkirim");
         assert_eq!(
             (outcome, sent),

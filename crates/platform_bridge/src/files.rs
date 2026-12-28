@@ -38,6 +38,8 @@ mod tests {
 
     use super::*;
 
+    /// Jalur Windows belum diterima, jadi di sana tidak ada berkas yang bisa dipilih.
+    #[cfg(not(windows))]
     #[test]
     fn a_document_is_the_same_only_with_the_same_content_in_the_same_place() {
         let dir = tempfile::tempdir().unwrap();
