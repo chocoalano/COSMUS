@@ -7,9 +7,9 @@ use std::{sync::Arc, sync::atomic::Ordering::SeqCst, time::Duration};
 
 use common::{Backstage, layar::control, until, window::Window};
 use cosmus_app_core::{Board, Definition, Flow, Reader, StepDraft, new_id};
-use cosmus_approval::{
-    Action, Around, Control, ControlKind, Digest, Document, Expect, Frame, Mark, Shortcut, Stroke,
-};
+use cosmus_approval::{Action, Around, Control, ControlKind, Expect, Frame, Mark};
+#[cfg(not(windows))]
+use cosmus_approval::{Digest, Document, Shortcut, Stroke};
 use cosmus_desktop::Screen;
 use cosmus_domain::automation::{ActionKey, FlowStatus, Purpose};
 use cosmus_platform_bridge::{Outcome, Permission};

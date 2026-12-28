@@ -77,10 +77,10 @@ Mesin uji: Apple M2, RAM 8 GB, macOS 27.2.1, Rust 1.101.0.
 22. Diuji lewat database, layanan, dan layar, dengan desktop tiruan dan jawaban model yang ditulis tes. Mutu rencana dari model sungguhan belum dinilai.
 23. Kontras teksnya dihitung di atas wallpaper hitam dan putih, dan jendela asli dibuka dengan opsi yang sama seperti aplikasi. Gambarnya diperiksa dari hasil render, digabung dengan wallpaper buatan. Efek buram dari macOS, letak tombol jendela, dan menggeser jendela lewat header belum dilihat orang, karena proses penguji tidak punya izin merekam layar. Mengubah **Kurangi transparansi** di Pengaturan macOS juga belum dicoba. Nilainya dibaca dari `NSWorkspace`.
 24. Diuji lewat layar dengan jam buatan, dan di jendela asli memakai `cargo run -p cosmus-desktop --example peraga -- <folder> perkenalan`. Bebannya di bagian Perkenalan sistem.
-25. Lama tanpa input dibaca dari Quartz tanpa izin apa pun, dan nilainya naik selama perangkat uji tidak dipakai. Pengaruhnya pada kunci diuji dengan jam buatan. Bahwa ketikan COSMUS sendiri tidak dihitung diuji sebagai aturan, belum dengan ketikan ke aplikasi lain.
+25. Lama tanpa input dibaca dari Quartz tanpa izin apa pun, dan nilainya naik selama perangkat uji tidak dipakai. Pengaruhnya pada kunci diuji dengan jam buatan. Bahwa tombol yang dikirim COSMUS ke program lain tidak dihitung OS, dan tombol dari jalur perangkat dihitung, terbukti sejak 28 Desember 2026 di macOS 26 pada mesin GitHub.
 26. Kapan muncul, isinya, penarikannya, dan akibat menekannya diuji lewat layar dengan pusat pemberitahuan tiruan milik GPUI. Angka di ikon Dock dipasang dan dibaca kembali dari `NSDockTile` yang asli. Dialog izin macOS, pemberitahuan yang benar-benar tampil, dan suaranya belum dilihat atau didengar orang. Caranya: buka `COSMUS.app`, lalu **Pengaturan**, **Pemberitahuan**, **Kirim contoh**.
 27. Diuji dengan berkas yang dirakit tes: Word dan Excel di memori, PDF bertulisan, PDF pindaian yang tegak dan yang diputar, PDF terkunci, dan PDF yang melarang penyalinan. Pengenalnya membaca halaman pindaian contoh dengan benar, sekitar 0,1 detik per halaman di mesin uji. Dokumen kerja sungguhan dan pindaian yang buram belum dicoba. Batasnya: gambar di halaman PDF yang sudah punya tulisan tidak dibaca, dua kolom di halaman pindaian terbaca baris demi baris menyeberangi kolomnya, dan rumus Excel memakai hasil terakhir yang disimpan aplikasinya. `.doc`, `.xls`, `.docm`, dan `.xlsm` ditolak. Pembacaan pindaian pertama sesudah COSMUS dipasang bisa memakan waktu satu sampai dua menit, dan bisa dijawab "belum siap" bila mesinnya sedang sibuk. Mencobanya lagi berhasil di mesin uji.
-28. Diuji lewat layanan dan layar dengan mikrofon serta pembaca tiruan. Pembaca suara bahasa Indonesia milik macOS terbukti menghasilkan suara, tanpa membunyikannya. Pengenalnya memerlukan paket bahasa dari Apple yang belum terpasang di Mac uji, jadi belum terbukti. Rinciannya di bagian "Suara".
+28. Diuji lewat layanan dan layar dengan mikrofon serta pembaca tiruan. Pembaca suara bahasa Indonesia milik macOS terbukti menghasilkan suara, tanpa membunyikannya. Pengenalnya memerlukan paket bahasa dari Apple yang belum terpasang di Mac uji dan tidak tersedia di mesin GitHub, jadi belum terbukti. Rinciannya di bagian "Suara".
 29. Diuji lewat database, layanan, dan layar. Tandanya digambar pengganti buatan tes: bingkainya di layar sungguhan belum dilihat. Rinciannya di bagian "Kecepatan, frasa, dan kesiapan".
 
 ### Perkenalan sistem
@@ -317,6 +317,8 @@ Tombol papan ketik dan daftar pilihan diuji di `platform_bridge/tests/papan_keti
 
 Untuk membuktikan tesnya bisa gagal, 29 perubahan yang masing-masing mematikan satu kontrol dijalankan satu per satu. Tiga lolos pada percobaan pertama: model yang menulis di situs, folder yang diganti tautan, dan fokus yang berpindah tepat sebelum tombolnya dikirim. Tesnya dilengkapi, lalu ketiganya diulang dan tertangkap.
 
+Tes papan ketik dan daftar pilihannya lulus di macOS 26 pada mesin GitHub sejak 28 Desember 2026.
+
 Yang belum terbukti: Chrome, Safari, Firefox, dan aplikasi lain yang sungguhan, karena mesin ujinya belum punya izin Aksesibilitas. Pilihan, menu, dan Enter di aplikasi tersebut mengikuti yang disebutkan aplikasinya.
 
 Yang tidak dikerjakan: dialog **Buka** dan **Simpan** milik aplikasi lain, karena digambar proses macOS yang terpisah; situs `http` dan alamat jaringan lokal; dan nama menu yang memuat `>`.
@@ -339,7 +341,9 @@ Dikerjakan sejak 27 Desember 2026, hanya untuk macOS. Semuanya diuji lewat gerba
 | Layar perangkat terkunci, atau jendelanya tidak terlihat | Tidak dibaca, dan halamannya menyebut sebabnya |
 | Workspace ditutup, izin dicabut, atau otomasi dihentikan | Pantauannya berakhir |
 
-Yang belum terbukti: ketiganya di aplikasi sungguhan, jeda karena mouse sungguhan, serta letak panel dan bingkainya di layar asli. Windows dan Linux tidak menampilkan fitur ini.
+Jeda karena orangnya mengetik terbukti pada 28 Desember 2026 di jendela obrolan uji yang berjalan sebagai program lain, di macOS 26 pada mesin GitHub. Tombolnya dikirim tes lewat jalur perangkat, seperti papan ketik. Balasan yang sedang ditulis berhenti, ketikannya ditarik, dan tidak ada yang terkirim. Tes itu menemukan satu cacat: ketikan orang selama COSMUS mengetik dianggap milik COSMUS sendiri. Sebabnya COSMUS mencadangkan hitungan untuk tombolnya, padahal OS tidak menghitung tombol yang dikirim langsung ke sebuah program. Cacat itu sudah diperbaiki.
+
+Yang belum terbukti: ketiganya di aplikasi sungguhan, jeda karena mouse dan papan ketik yang dipegang orang, serta letak panel dan bingkainya di layar asli. Windows dan Linux tidak menampilkan fitur ini.
 
 ### Aplikasi uji di proses terpisah
 
@@ -348,12 +352,14 @@ Dikerjakan pada 27 Desember 2026. `platform_bridge/tests/formulir_macos.rs` memb
 | Yang diuji | Di jendela tes sendiri, macOS 27.2.1 | Di program terpisah |
 | --- | --- | --- |
 | Delapan jenis langkah selagi izin macOS belum ada | Tidak berlaku | Terbukti di macOS 27.2.1: semuanya ditolak, nol klik, nol ketukan, dan kolomnya tetap kosong |
-| Menekan satu dari dua tombol yang nama dan penandanya sama | Terbukti | Menunggu mesin CI |
-| Mengisi 16.000 karakter dengan baris baru, aksen, dan emoji | Terbukti, isinya sama persis | Menunggu mesin CI |
-| Tombol yang berganti nama, jendela yang mendapat kembaran, jendela yang ditutup, dan kolom yang menjadi rahasia sesudah disetujui | Terbukti, tidak ada yang ditekan atau diisi | Menunggu mesin CI |
-| Berpindah jendela, klik, 1.000 karakter ketikan, tarikan, tombol yang bertukar tempat, dan fokus yang pindah di tengah ketikan | Menunggu mesin CI | Menunggu mesin CI |
+| Menekan satu dari dua tombol yang nama dan penandanya sama | Terbukti | Terbukti di macOS 26 |
+| Mengisi 16.000 karakter dengan baris baru, aksen, dan emoji | Terbukti, isinya sama persis | Terbukti di macOS 26 |
+| Tombol yang berganti nama, jendela yang mendapat kembaran, jendela yang ditutup, dan kolom yang menjadi rahasia sesudah disetujui | Terbukti, tidak ada yang ditekan atau diisi | Terbukti di macOS 26 |
+| Berpindah jendela, klik, 1.000 karakter ketikan, tarikan, tombol yang bertukar tempat, dan fokus yang pindah di tengah ketikan | Tidak dijalankan. COSMUS hanya melakukannya di aplikasi lain | Terbukti di macOS 26 |
 
-Yang menunggu hanya berjalan dengan `COSMUS_UJI_KLIK=1`, karena mengambil fokus, menggerakkan mouse, dan mengetik. Untuk program terpisah, izin Aksesibilitas dan Perekaman Layar juga diperlukan. Mesin uji ini belum punya keduanya.
+Yang terbukti di macOS 26 dijalankan di mesin GitHub pada 28 Desember 2026 dengan `COSMUS_UJI_KLIK=1`, karena mengambil fokus, menggerakkan mouse, dan mengetik. Izin Aksesibilitas dan Perekaman Layar juga diperlukan, dan Mac uji ini belum punya keduanya.
+
+Di mesin GitHub dengan macOS 27, pengenal tulisan yang teliti tidak tersedia, sehingga langkah yang mencari tulisan di layar tidak bisa dinilai di sana. Di Mac dengan macOS 27.2.1 pengenalnya bekerja.
 
 Tes ini menemukan dua celah, dan keduanya sudah ditutup di `platform_bridge/src/macos_ax.rs`:
 
@@ -379,7 +385,9 @@ Dikerjakan pada 27 Desember 2026, hanya untuk macOS. Diuji lewat gerbang, databa
 
 Untuk membuktikan tesnya bisa gagal, 27 perubahan dijalankan. Empat lolos pada percobaan pertama. Dua di antaranya celah pada tesnya, dan sudah ditutup. Dua lainnya tidak meloloskan apa pun, karena sidik persetujuannya sudah memuat seluruh rencananya.
 
-Yang belum terbukti: tarikan dengan mouse sungguhan, yang tesnya ada di `platform_bridge/tests/formulir_macos.rs` dan menunggu mesin CI, serta Safari, Chrome, dan Firefox yang sungguhan. Tes untuk Safari ada di `platform_bridge/tests/buka_macos.rs` dan hanya dijalankan di mesin GitHub, karena membuka halaman di internet.
+Pada 28 Desember 2026 dua hal juga terbukti di macOS 26 pada mesin GitHub. Penunjuk mouse menarik kartu ke sisi lain di aplikasi uji (`platform_bridge/tests/formulir_macos.rs`). Safari yang sungguhan membuka satu alamat, dan alamat yang tidak ada berakhir **Perlu verifikasi** (`platform_bridge/tests/buka_macos.rs`). Tes Safari tidak dijalankan di Mac uji, karena membuka halaman di internet.
+
+Yang belum terbukti: tarikan di aplikasi sungguhan, serta Chrome dan Firefox.
 
 ### Connectors
 
@@ -439,7 +447,9 @@ Dikerjakan pada 27 dan 28 Desember 2026, hanya untuk macOS. Diuji lewat gerbang,
 
 Untuk membuktikan tesnya bisa gagal, 42 perubahan yang masing-masing mematikan satu kontrol dijalankan. Satu lolos, karena lapisan lain tetap menolaknya: gambar dari aplikasi yang izinnya dicabut tetap ditolak database.
 
-Yang belum terbukti: gambar dari jendela yang sungguhan. Tesnya ada di `platform_bridge/tests/rekaman_macos.rs`, memakai jendelanya sendiri, dan melewati dirinya selama layar Mac terkunci.
+Pengambilan gambar dari jendela AppKit milik tes sendiri lulus di macOS 26 pada mesin GitHub pada 28 Desember 2026 (`platform_bridge/tests/rekaman_macos.rs`). Tes itu melewati dirinya selama layar Mac terkunci.
+
+Yang belum terbukti: rekaman aplikasi lain yang sungguhan.
 
 ### Suara
 
@@ -461,7 +471,7 @@ Tiga puluh satu kontrol suara dimatikan satu per satu pada 28 Desember 2026. Dua
 
 Suara bahasa Indonesia milik macOS terbukti menghasilkan bunyi ke berkas di Mac uji (`voice/tests/suara_macos.rs`). Program tanpa keterangan izin Mikrofon terbukti tidak pernah membukanya.
 
-Yang belum terbukti: pengenalan ucapan yang sungguhan, karena paket bahasanya belum terpasang di Mac uji. Tesnya ada, memakai kalimat dari pembacanya sendiri, dan berjalan di mesin CI. Juga belum terbukti: izin Mikrofon dari macOS, mikrofon sungguhan, dan apakah pengenalnya meminta izin Pengenalan Ucapan. Keterangan untuk izin itu sudah disertakan.
+Yang belum terbukti: pengenalan ucapan yang sungguhan, karena paket bahasanya belum terpasang di Mac uji. Tesnya ada dan memakai kalimat dari pembacanya sendiri, tetapi melewati dirinya di mesin GitHub: macOS di sana menjawab bahasanya tidak didukung. Juga belum terbukti: izin Mikrofon dari macOS, mikrofon sungguhan, dan apakah pengenalnya meminta izin Pengenalan Ucapan. Keterangan untuk izin itu sudah disertakan.
 
 ### Kecepatan, frasa, dan kesiapan
 

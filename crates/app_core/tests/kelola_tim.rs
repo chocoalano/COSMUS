@@ -417,7 +417,8 @@ async fn the_checker_sends_the_work_back_once_and_then_the_person_decides() {
     room.judge(&["PERBAIKI: totalnya 40", "PERBAIKI: masih bukan 40", "LAYAK"]);
     room.say("/task Mira rangkum penjualan");
     let returned = room.told("Meminta perbaikan untuk").await;
-    assert!(returned.starts_with("Sari · QA") && !returned.contains("40"), "{returned}");
+    // Yang dicari kalimatnya, bukan "40" saja: nomor tugasnya acak dan bisa memuat angka itu.
+    assert!(returned.starts_with("Sari · QA") && !returned.contains("totalnya 40"), "{returned}");
     let report = room.told("Totalnya 42.").await;
     assert!(report.contains("Catatan Sari yang belum diperbaiki:\nmasih bukan 40"), "{report}");
     let again = room.prompts()[1].clone();

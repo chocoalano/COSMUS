@@ -39,7 +39,8 @@ jobs:
       matrix:
         os: [macos-26, ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # macOS memerlukan sekitar satu jam, karena jendelanya sungguh dibuka, diklik, dan diketik.
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash

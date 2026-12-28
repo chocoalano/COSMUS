@@ -208,13 +208,13 @@ DeskDive juga bisa mengubah frasa menjadi klik atau gulir tanpa model. Di COSMUS
 | Fase | Keadaan |
 | --- | --- |
 | A | Selesai sampai halamannya, 27 Desember 2026, diuji dengan model tiruan. Sakelarnya ada di halaman Pengetahuan |
-| B | Kodenya selesai. Dengan mouse sungguhan belum dijalankan |
+| B | Selesai, 28 Desember 2026. Ketikan orang menghentikan balasan yang sedang ditulis terbukti di jendela uji pada macOS 26. Dengan mouse dan papan ketik yang dipegang orang belum dijalankan |
 | C | Selesai sampai halamannya, diuji dengan aplikasi dan model tiruan. Dengan aplikasi sungguhan belum dijalankan |
 | D | Selesai sampai halamannya, diuji dengan aplikasi dan model tiruan. Bingkai dan panelnya di layar sungguhan belum dilihat |
 | E | Selesai sampai halamannya, diuji dengan aplikasi tiruan. Dengan aplikasi sungguhan dan jendela yang tertutup jendela lain belum dijalankan |
 | J | Selesai sampai halamannya, diuji terhadap server MCP, halaman masuk, dan penerbit token tiruan. Dengan layanan sungguhan belum dijalankan |
-| F | Selesai sampai halamannya, diuji dengan browser dan aplikasi tiruan. Dengan browser dan mouse sungguhan belum dijalankan |
+| F | Selesai sampai halamannya, diuji dengan browser dan aplikasi tiruan. Membuka alamat di Safari dan menarik kartu di jendela uji terbukti pada macOS 26. Chrome, Firefox, dan tarikan di aplikasi sungguhan belum dijalankan |
 | I | Selesai sampai halamannya, diuji lewat program dan soketnya dengan agen serta aplikasi tiruan. Dengan Claude Code, Codex, dan aplikasi sungguhan belum dijalankan |
-| H | Selesai sampai halamannya, diuji dengan aplikasi tiruan. Mengambil gambar jendela sungguhan belum terbukti |
+| H | Selesai sampai halamannya, diuji dengan aplikasi tiruan. Mengambil gambar jendela milik tes sendiri terbukti pada macOS 26. Merekam aplikasi sungguhan belum dijalankan |
 | G | Selesai sampai halamannya, diuji dengan mikrofon dan pembaca tiruan. Pembaca suara milik macOS terbukti. Pengenal ucapan yang sungguhan menunggu paket bahasanya, dan izin Mikrofon belum dicoba |
 | K | Selesai sampai halamannya, 28 Desember 2026, diuji dengan aplikasi dan chat tiruan. Tandanya di layar sungguhan belum dilihat. Batas biaya dikerjakan sebagai D2 di rencana remediasi |

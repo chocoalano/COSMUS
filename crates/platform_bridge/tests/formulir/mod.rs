@@ -7,6 +7,7 @@ use std::{
     cell::{Cell, RefCell},
     env,
     io::stdin,
+    panic::catch_unwind,
     process,
     sync::mpsc,
     thread,
@@ -494,7 +495,12 @@ pub fn run(work: fn()) {
     };
     ns_app.setActivationPolicy(policy);
     let is_shown_only = env::args().nth(1).is_some_and(|word| word == SHOW_ONLY);
-    thread::spawn(if is_shown_only { serve } else { work });
+    thread::spawn(move || {
+        // `run` di bawah tidak pernah selesai sendiri, jadi panik di sini harus mengakhiri prosesnya.
+        if catch_unwind(if is_shown_only { serve } else { work }).is_err() {
+            process::exit(101);
+        }
+    });
     ns_app.run();
 }
 
