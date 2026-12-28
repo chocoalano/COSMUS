@@ -204,9 +204,13 @@ Pemeriksaan `auth_time` wajib dilakukan COSMUS. Tanpa itu, parameter `prompt` ya
 
 | Nilai | Rilis | Build pengembangan |
 | --- | --- | --- |
-| Issuer | Tertanam saat build, wajib `https` | `COSMUS_DEV_SSO_ISSUER`, sama persis dengan `APP_URL` SSO-AUTH. `http` hanya untuk loopback dan alamat IP privat. |
+| Issuer | Tertanam saat build, wajib `https` | `COSMUS_DEV_SSO_ISSUER`, sama persis dengan `APP_URL` SSO-AUTH. `http` hanya untuk loopback, alamat IP privat, dan alamat yang disebut `COSMUS_DEV_SSO_PLAIN_HTTP`. |
 | `client_id` | Tertanam saat build | `COSMUS_DEV_SSO_CLIENT_ID` |
 | Port callback | Tertanam | Sama |
+
+`COSMUS_DEV_SSO_PLAIN_HTTP` adalah pengecualian yang diputuskan pemilik pada 28 Desember 2026, selama server ESAS-nya belum punya HTTPS. Isinya satu alamat yang harus sama persis dengan issuer. Alamat lain tetap ditolak, dan build rilis menolak `http` walau alamatnya tertanam. Selama dipakai, sandi, token, dan kunci penanda tangan lewat internet tanpa enkripsi, sehingga orang di jalurnya bisa membaca atau memalsukannya. Alamat servernya hanya ditulis di `.env`, tidak di kode atau dokumen. Kosongkan lagi begitu server punya HTTPS.
+
+Akun dan workspace terikat pada issuer. Mengganti alamat berarti akun baru tanpa workspace lama, dan cadangan lama tidak bisa dipulihkan ke akun itu. Data lama tetap ada dan terbuka lagi bila alamatnya dikembalikan.
 
 Build rilis mengabaikan variabel tersebut dan tidak membaca file `.env`. Tanpa aturan ini, siapa pun yang bisa menaruh satu file dapat mengarahkan login ke server palsu. Build pengembangan memakai nama aplikasi, folder data, dan entri vault yang terpisah, serta menampilkan label **Pengembangan** di semua layar.
 

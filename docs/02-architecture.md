@@ -310,7 +310,8 @@ Build rilis tidak membaca file `.env` dan hanya mengenali variabel bertanda **ri
 
 | Variabel | Berlaku di | Peran dan batas |
 | --- | --- | --- |
-| `COSMUS_DEV_SSO_ISSUER`, `COSMUS_DEV_SSO_CLIENT_ID` | Pengembangan | Alamat ESAS dan client publik. `http` hanya untuk loopback dan IP privat. |
+| `COSMUS_DEV_SSO_ISSUER`, `COSMUS_DEV_SSO_CLIENT_ID` | Pengembangan | Alamat ESAS dan client publik. `http` hanya untuk loopback, IP privat, dan alamat di baris berikut. |
+| `COSMUS_DEV_SSO_PLAIN_HTTP` | Pengembangan | Satu alamat ESAS publik yang boleh memakai `http`, sama persis dengan issuer. Kosong di awal. Lihat [08-sso-integration.md](08-sso-integration.md#konfigurasi). |
 | `COSMUS_DEV_DATA_DIR`, `COSMUS_DEV_MODEL_CACHE_DIR` | Pengembangan | Direktori absolut yang dapat ditulis. Tolak path di dalam workspace lain atau symlink yang keluar dari lokasi. Tanpa isian, model disimpan di folder `cache` di dalam folder data. |
 | `COSMUS_DEV_RUNTIME_DIR` | Pengembangan | Folder runtime llama.cpp. Tanpa isian dipakai `runtime/macos-arm64`, yang diisi `scripts/runtime.sh`. Isinya tetap harus sama dengan manifest. Build rilis hanya memakai runtime di dalam paketnya, di `Contents/Resources/runtime` pada macOS dan folder `runtime` di samping executable pada Windows dan Linux. |
 | `COSMUS_DEV_SIMULATOR` | Pengembangan | `true` menambahkan simulator ke pilihan model. Nilai lain berarti mati. Bawaannya mati, supaya jawaban contoh tidak mengisi tugas sungguhan. |

@@ -95,6 +95,43 @@ fn a_development_build_accepts_plain_http_only_inside_the_local_network() {
     }
 }
 
+/// Pemilik bisa mengizinkan satu alamat publik tanpa TLS. Alamat lain, juga yang mirip, tetap ditolak.
+#[test]
+fn a_development_build_accepts_the_one_public_http_issuer_the_owner_named() {
+    let named = "http://203.0.113.7:30005";
+    for (url, accepted) in [
+        (named, true),
+        ("http://203.0.113.7:30006", false),
+        ("http://203.0.113.7", false),
+        ("http://203.0.113.70:30005", false),
+        ("http://esas.contoh:30005", false),
+        ("https://esas.contoh", true),
+        ("http://localhost:8000", true),
+    ] {
+        assert_eq!(Issuer::parse_allowing(url, Build::Development, Some(named)).is_ok(), accepted, "{url}");
+    }
+}
+
+/// Menyebutkan alamat hanya membuka `http`. Bentuk alamat dan skema lain tidak ikut longgar.
+#[test]
+fn naming_an_issuer_does_not_excuse_its_shape() {
+    for url in [
+        "http://203.0.113.7:30005/",
+        "http://203.0.113.7:30005/masuk",
+        "http://pengguna:sandi@203.0.113.7:30005",
+        "ftp://203.0.113.7",
+        "",
+    ] {
+        assert!(Issuer::parse_allowing(url, Build::Development, Some(url)).is_err(), "{url}");
+    }
+}
+
+#[test]
+fn a_release_build_refuses_plain_http_even_when_named() {
+    let named = "http://203.0.113.7:30005";
+    assert!(Issuer::parse_allowing(named, Build::Release, Some(named)).is_err());
+}
+
 #[tokio::test]
 async fn a_request_to_the_issuer_is_answered() {
     let server = serve(ok("halo"), Duration::ZERO);

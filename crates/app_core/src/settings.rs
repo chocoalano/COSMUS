@@ -100,6 +100,8 @@ impl Settings {
                 embedded.filter(|(_, client_id)| !client_id.is_empty()).ok_or(SettingsError::NotEmbedded)?;
             (issuer, client_id, base.join("COSMUS"))
         };
+        // Satu alamat publik tanpa TLS yang diizinkan pemilik. Build rilis menolaknya, juga bila tertanam.
+        let plain = given("COSMUS_DEV_SSO_PLAIN_HTTP").ok().filter(|_| is_development).map(String::as_str);
         // Folder pilihan hanya berlaku saat pengembangan.
         let folder = |name: &'static str| match given(name).ok().filter(|_| is_development).map(PathBuf::from)
         {
@@ -117,7 +119,7 @@ impl Settings {
             model_cache: folder("COSMUS_DEV_MODEL_CACHE_DIR")?.unwrap_or_else(|| data_dir.join("cache")),
             runtime_dir: folder("COSMUS_DEV_RUNTIME_DIR")?.unwrap_or_else(|| bundled_runtime(is_development)),
             max_context: max_context.ok_or(SettingsError::Invalid("COSMUS_MAX_CONTEXT_TOKENS"))?,
-            issuer: Issuer::parse(issuer, build).map_err(|_| SettingsError::InvalidIssuer)?,
+            issuer: Issuer::parse_allowing(issuer, build, plain).map_err(|_| SettingsError::InvalidIssuer)?,
             client_id: client_id.to_owned(),
             data_dir,
             vault_service: if is_development { "COSMUS Pengembangan" } else { "COSMUS" },

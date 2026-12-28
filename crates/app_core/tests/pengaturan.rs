@@ -26,6 +26,7 @@ fn a_release_build_ignores_the_environment() {
     let hostile = env(&[
         ("COSMUS_DEV_SSO_ISSUER", "http://127.0.0.1:9"),
         ("COSMUS_DEV_SSO_CLIENT_ID", "client-penyerang"),
+        ("COSMUS_DEV_SSO_PLAIN_HTTP", "http://203.0.113.7:30005"),
         ("COSMUS_DEV_DATA_DIR", "/tmp/penyerang"),
     ]);
     let settings = Settings::resolve(Build::Release, EMBEDDED, &hostile, Path::new("/data")).unwrap();
@@ -62,6 +63,30 @@ fn missing_or_wrong_development_values_are_named() {
     let slash =
         dev(&[("COSMUS_DEV_SSO_ISSUER", "http://localhost:8000/"), ("COSMUS_DEV_SSO_CLIENT_ID", "abc")]);
     assert!(matches!(slash, Err(SettingsError::InvalidIssuer)));
+}
+
+/// Alamat publik tanpa TLS harus ditulis dua kali, sama persis. Satu variabel saja tidak cukup.
+#[test]
+fn a_public_http_issuer_needs_the_owners_own_line() {
+    let public = "http://203.0.113.7:30005";
+    let with = |plain: &[(&str, &str)]| {
+        let own = [("COSMUS_DEV_SSO_ISSUER", public), ("COSMUS_DEV_SSO_CLIENT_ID", "abc")];
+        dev(&[&own[..], plain].concat())
+    };
+    for plain in [None, Some(""), Some("true"), Some("http://203.0.113.8:30005")] {
+        let line = plain.map(|value| ("COSMUS_DEV_SSO_PLAIN_HTTP", value));
+        assert!(matches!(with(line.as_slice()), Err(SettingsError::InvalidIssuer)), "{plain:?}");
+    }
+    let settings = with(&[("COSMUS_DEV_SSO_PLAIN_HTTP", public)]).unwrap();
+    assert_eq!(settings.issuer.as_str(), public);
+}
+
+#[test]
+fn an_embedded_http_issuer_is_refused_even_when_the_environment_names_it() {
+    let public = "http://203.0.113.7:30005";
+    let named = env(&[("COSMUS_DEV_SSO_PLAIN_HTTP", public)]);
+    let release = Settings::resolve(Build::Release, Some((public, "client")), &named, Path::new("/data"));
+    assert!(matches!(release, Err(SettingsError::InvalidIssuer)));
 }
 
 /// `OPENAI_API_KEY` dan `OPENAI_API_BASE` hanya ditawarkan ke isian. Isinya tidak pernah ikut tercetak.

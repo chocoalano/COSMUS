@@ -67,10 +67,16 @@ pub struct Issuer {
 
 impl Issuer {
     pub fn parse(text: &str, build: Build) -> Result<Self, EgressError> {
+        Self::parse_allowing(text, build, None)
+    }
+
+    /// `plain` adalah satu alamat publik yang boleh memakai `http`, sama persis dengan `text`. Hanya berlaku di build
+    /// pengembangan. Sandi dan token ke alamat itu lewat internet tanpa enkripsi, jadi pemilik yang menuliskannya.
+    pub fn parse_allowing(text: &str, build: Build, plain: Option<&str>) -> Result<Self, EgressError> {
         let url = Url::parse(text).map_err(|_| EgressError::InvalidIssuer)?;
         let allowed_scheme = match url.scheme() {
             "https" => true,
-            "http" => build == Build::Development && is_local(url.host()),
+            "http" => build == Build::Development && (is_local(url.host()) || plain == Some(text)),
             _ => false,
         };
         // ESAS memakai APP_URL tanpa garis miring penutup. Alamat lain akan gagal belakangan pada klaim `iss`.
