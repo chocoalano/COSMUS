@@ -18,7 +18,7 @@ use crate::{
     shell::{AbortOnDrop, Page, Shell},
     text::{self, Notice, Tone},
     theme,
-    widgets::{Control, Icon, Look, MARGIN, button, chip, icon_button, line},
+    widgets::{Control, Icon, Look, MARGIN, button, chip, folding_button, line},
 };
 
 const PANEL_SIZE: Size<gpui::Pixels> = size(px(440.), px(200.));
@@ -251,10 +251,19 @@ impl Dialogue {
 }
 
 impl Shell {
-    /// Tombol di kepala jendela. Tidak ada bila perangkatnya tidak bisa mendengar.
-    pub(crate) fn conversation_button(&self, cx: &mut Context<Self>) -> Option<Control> {
-        let is_here = self.offers(Part::Voice) && self.guide.is_none() && self.opened().is_some();
-        self.voice.hearing().filter(|hearing| is_here && *hearing != Hearing::Unsupported)?;
+    /// Hanya di dalam ruang kerja, dan hanya bila perangkatnya bisa mendengar.
+    pub(crate) fn offers_conversation(&self) -> bool {
+        self.offers(Part::Voice)
+            && self.guide.is_none()
+            && self.opened().is_some()
+            && self.voice.hearing().is_some_and(|hearing| hearing != Hearing::Unsupported)
+    }
+
+    /// Tombol di kepala jendela, bila ditawarkan. `is_crowded` menyisakan ikonnya.
+    pub(crate) fn conversation_button(&self, is_crowded: bool, cx: &mut Context<Self>) -> Option<Control> {
+        if !self.offers_conversation() {
+            return None;
+        }
         let is_live = self.dialogue.as_ref().is_some_and(|dialogue| dialogue.job.is_some());
         let look = if is_live { Look::Chosen } else { Look::Secondary };
         let start = cx.listener(|shell, _, window, cx| shell.converse(window, cx));
@@ -263,7 +272,7 @@ impl Shell {
         } else {
             "Bicara dengan COSMUS"
         };
-        Some(icon_button("percakapan", Icon::Mic, "Bicara", look, true, start).aria_label(label))
+        Some(folding_button("percakapan", Icon::Mic, "Bicara", is_crowded, look, start).aria_label(label))
     }
 
     /// Dari menu COSMUS di bilah menu atau pintasannya. Jendelanya hanya tampil bila ada yang harus diurus di sana.

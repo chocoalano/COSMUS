@@ -16,8 +16,8 @@ use crate::{
     text::{self, Notice, Tone},
     theme,
     widgets::{
-        self, Control, Icon, Look, MARGIN, button, chip, fact, heading, icon, icon_button, mono, muted,
-        notice, panel, title,
+        self, Control, Icon, Look, MARGIN, button, chip, fact, heading, icon, mono, muted, notice, panel,
+        title,
     },
 };
 
@@ -34,6 +34,10 @@ const ROOMY: f32 = 1200.;
 const SNUG: f32 = 920.;
 /// Di bawah lebar jendela ini header memakai label pendek, supaya semua tombolnya tetap terlihat.
 pub(crate) const TIGHT: f32 = 1120.;
+/// Tempat yang dipakai tombol persetujuan di header selama ada yang menunggu.
+const APPROVALS: f32 = 180.;
+/// Tempat yang dipakai tombol bicara di header.
+const TALK: f32 = 110.;
 /// Di bawah tinggi jendela ini menu di rail dirapatkan.
 const SHORT: f32 = 680.;
 /// Ruang untuk tiga tombol jendela macOS, yang berada di dalam header.
@@ -681,7 +685,18 @@ impl Shell {
     fn header(&self, snapshot: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {
         let status = self.session_label();
         let name = snapshot.status.account.as_ref().map(|account| account.name.clone()).unwrap_or_default();
-        let (is_tight, is_snug) = (self.width < TIGHT, self.width < SNUG);
+        let waiting = self.waiting_flows().count()
+            + self.waiting_controls().count()
+            + self.waiting_calls().count()
+            + self.guest_requests().len();
+        // Di Kantor dan di daftarnya sendiri, tiap permintaan sudah punya tombolnya.
+        let is_listed = matches!(self.screen(), Screen::Guide | Screen::Workspace | Screen::Queue);
+        let is_asking = waiting > 0 && !is_listed;
+        // Tombol yang tidak selalu ada mengurangi tempat untuk yang lain, jadi labelnya memendek lebih awal.
+        let taken =
+            if is_asking { APPROVALS } else { 0. } + if self.offers_conversation() { TALK } else { 0. };
+        let room = self.width - taken;
+        let (is_tight, is_snug) = (room < TIGHT, room < SNUG);
         let is_stopped = snapshot.automation.is_stopped;
         let has_automation = self.offers(Part::Apps);
         // Satu tombol, sesuai keadaannya. Klik kedua dari klik ganda pada tombol berhenti jatuh di tombol ini, dan tidak
@@ -711,14 +726,8 @@ impl Shell {
             .then(|| text::automation(is_stopped, snapshot.automation.readiness));
         let full = format!("{name} · {}", status.text);
         let account = self.account_words(&name, &status, is_tight);
-        let waiting = self.waiting_flows().count()
-            + self.waiting_controls().count()
-            + self.waiting_calls().count()
-            + self.guest_requests().len();
-        // Di Kantor dan di daftarnya sendiri, tiap permintaan sudah punya tombolnya.
-        let first = (waiting > 0).then(|| self.waiting_flows().next().map(|flow| flow.id.clone()));
-        let is_listed = matches!(self.screen(), Screen::Guide | Screen::Workspace | Screen::Queue);
-        let approvals = first.filter(|_| !is_listed).map(|flow| {
+        let first = is_asking.then(|| self.waiting_flows().next().map(|flow| flow.id.clone()));
+        let approvals = first.map(|flow| {
             let step = self.waiting_controls().next().map(|(_, step)| step.id.clone());
             let call = self.waiting_calls().next().map(|(_, call)| call.id.clone());
             let request = self.guest_requests().first().map(|request| request.id.clone());
@@ -741,6 +750,8 @@ impl Shell {
             )
             .h(px(36.))
         });
+        // Permintaan yang menunggu dan tombol berhenti tetap bertulisan. Yang ikonnya sudah jelas cukup ikonnya.
+        let is_crowded = is_snug && is_asking;
         let bar = widgets::bar()
             .size_full()
             .rounded(px(theme::RADIUS_BAR))
@@ -774,7 +785,7 @@ impl Shell {
                     .text_color(theme::now().muted_foreground)
                     .child(widgets::text("otomasi", automation))
             }))
-            .children(self.conversation_button(cx).map(|talk| talk.h(px(36.))))
+            .children(self.conversation_button(is_crowded, cx).map(|talk| talk.h(px(36.))))
             .children(release)
             .children(stop)
             .child(
@@ -794,12 +805,12 @@ impl Shell {
                 .child(div().size(px(8.)).flex_none().rounded_full().bg(status.tone.color())),
             )
             .child(
-                icon_button(
+                widgets::folding_button(
                     "kunci",
                     Icon::Lock,
                     "Kunci",
+                    is_crowded,
                     Look::Secondary,
-                    true,
                     cx.listener(|shell, _, window, cx| shell.lock(window, cx)),
                 )
                 .h(px(36.)),
@@ -1073,7 +1084,7 @@ impl Shell {
                 .child(widgets::line("ruang-nama", opened.title.clone()).font_weight(FontWeight::SEMIBOLD))
                 .child(muted("milik", format!("{} · peran Anda {}", opened.tenant_name, role(&opened.role))))
                 .child(
-                    icon_button(
+                    widgets::icon_button(
                         "tutup",
                         Icon::Close,
                         "Tutup ruang kerja",

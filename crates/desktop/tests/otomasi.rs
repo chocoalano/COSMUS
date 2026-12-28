@@ -1657,14 +1657,23 @@ fn the_header_keeps_every_control_in_a_small_window(cx: &mut TestAppContext) {
     let mut window = asking(&[write("x")], cx);
     window.press("escape");
     window.wait_for(LONG_NAME);
-    for (width, height) in [(1280., 800.), (960., 640.), (720., 560.)] {
-        window.cx.simulate_resize(size(px(width), px(height)));
-        window.cx.run_until_parked();
-        for id in ["persetujuan", "hentikan-otomasi", "akun", "kunci"] {
-            let bounds = window.cx.debug_bounds(id).unwrap();
-            assert!(bounds.left() >= px(0.) && bounds.right() <= px(width), "{id} pada {width}: {bounds:?}");
+    // Selain ukuran yang umum, juga tepat di kedua sisi lebar yang mengganti labelnya.
+    let mut all_fit = |asks: bool| {
+        for width in [1410., 1409., 1280., 1230., 1229., 1210., 1209., 1120., 1030., 1029., 960., 720.] {
+            window.cx.simulate_resize(size(px(width), px(560.)));
+            window.cx.run_until_parked();
+            assert_eq!(window.has("persetujuan"), asks);
+            let asked = asks.then_some("persetujuan");
+            for id in ["percakapan", "hentikan-otomasi", "akun", "kunci"].into_iter().chain(asked) {
+                let bounds = window.cx.debug_bounds(id).unwrap();
+                let is_inside = bounds.left() >= px(0.) && bounds.right() <= px(width);
+                assert!(is_inside, "{id} pada {width}, persetujuan {asks}: {bounds:?}");
+            }
         }
-    }
+        window.click("menu-kantor");
+    };
+    all_fit(true);
+    all_fit(false);
 }
 
 /// Yang menyetujui melihat siapa yang menyusun langkahnya dan tempat langkah itu akan bekerja sekarang.

@@ -5,7 +5,7 @@ use crate::errand::{mentions, wants_reply, words};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Meaning {
     /// Menghentikan semua yang sedang berjalan.
-    Stop,
+    StopWork,
     /// Tidak ada lagi yang ingin dikatakan.
     Enough,
     /// Hanya setuju atau menolak, dan itu selalu lewat tombol.
@@ -106,7 +106,7 @@ pub fn meaning(text: &str, apps: &[impl AsRef<str>], has_result: bool) -> Meanin
     let core: Vec<&str> = words.iter().map(String::as_str).filter(|word| !FILLER.contains(word)).collect();
     let is_only = |known: &[&str]| !core.is_empty() && core.iter().all(|word| known.contains(word));
     if is_only(&STOP) {
-        return Meaning::Stop;
+        return Meaning::StopWork;
     }
     // "Oke" dan "ya" sendiri tersaring sebagai pengisi, tetapi tetap sebuah jawaban.
     if core.is_empty() && !words.is_empty() || is_only(&VERDICT) {
@@ -152,7 +152,7 @@ mod tests {
         for text in
             ["Berhenti.", "stop", "Tolong hentikan sekarang ya", "hentikan semua otomasi", "Stop dulu dong"]
         {
-            assert_eq!(of(text), Meaning::Stop, "{text}");
+            assert_eq!(of(text), Meaning::StopWork, "{text}");
         }
         // Kata yang sama di dalam sebuah tugas bukan perintah berhenti.
         for text in ["Tulis pengumuman bahwa produksi berhenti besok", "Jelaskan cara menghentikan langganan"]

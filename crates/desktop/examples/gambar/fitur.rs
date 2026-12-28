@@ -319,6 +319,7 @@ fn guests(album: &Album) {
             (read, mouth)
         });
         window.wait_for("Persetujuan · 1");
+        album.page(window, "90-agen-coding-menunggu", 560.);
         window.click("persetujuan");
         window.wait_for("Izinkan Claude Code bekerja di Editor kerja?");
         album.page(window, "90-agen-coding-persetujuan", 1500.);

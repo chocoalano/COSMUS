@@ -338,7 +338,7 @@ impl<F: FnMut(Talk) + Send> Talking<'_, F> {
         // Agen yang bertanya menunggu keterangan, jadi jawabannya adalah catatan untuk tugas itu.
         let is_asked = self.answer.as_ref().is_some_and(|answer| answer.is_stuck);
         match meaning(text, &names, self.answer.is_some()) {
-            Meaning::Stop => {
+            Meaning::StopWork => {
                 let on = self.waiting.take().map(|waiting| waiting.on);
                 let is_stopped = self.app.stop_by_voice(on.as_ref())?;
                 self.say(if is_stopped { STOPPED } else { NOTHING_RUNS }).await?;

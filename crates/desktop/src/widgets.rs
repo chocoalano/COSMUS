@@ -344,6 +344,20 @@ pub fn icon_button(
     ))
 }
 
+/// Seperti [`icon_button`]. Bila `is_short`, hanya ikonnya yang tampil dan labelnya tetap dibacakan.
+pub fn folding_button(
+    id: impl Into<SharedString>,
+    mark: Icon,
+    label: &'static str,
+    is_short: bool,
+    look: Look,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Control {
+    icon_button(id, mark, if is_short { "" } else { label }, look, true, on_click)
+        .aria_label(label)
+        .when(is_short, |button| button.gap_0())
+}
+
 impl Look {
     /// Warna latar, teks, dan latar saat disentuh.
     fn colors(self) -> (Rgba, Rgba, Rgba) {
