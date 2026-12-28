@@ -5,7 +5,7 @@ mod common;
 
 use std::{fs, path::PathBuf, sync::Arc, sync::atomic::Ordering::SeqCst, time::Duration};
 
-use common::{Backstage, rencana::Planner, until, window::Window};
+use common::{Backstage, lokal::has_runtime, rencana::Planner, until, window::Window};
 use cosmus_ai_gateway::{NoModel, Simulator};
 use cosmus_app_core::{Board, rules::TaskStatus};
 use cosmus_desktop::Screen;
@@ -512,7 +512,11 @@ fn without_a_model_only_checklists_run(cx: &mut TestAppContext) {
     assert!(!window.has("jalankan"), "tombol yang tidak bisa ditekan tidak menjelaskan apa pun");
     window.click("pasang-model");
     window.wait(Screen::Models);
-    window.wait_for("Model yang disarankan untuk komputer ini");
+    window.wait_for(if has_runtime() {
+        "Model yang disarankan untuk komputer ini"
+    } else {
+        "Runtime model belum tersedia untuk platform ini"
+    });
     window.click("menu-tugas");
     window.click("hubungkan-cloud");
     window.wait(Screen::Models);
@@ -832,7 +836,7 @@ fn keyboard_focus_stays_in_view(cx: &mut TestAppContext) {
     window.cx.simulate_resize(SMALL);
     window.click("menu-model");
     window.wait(Screen::Models);
-    window.click("cara-cloud");
+    window.choose_cloud();
     every_control_is_reached(&mut window, 40, &["Claude", "Kunci API", "Hubungkan"]);
     window.click("menu-pengaturan");
     window.wait(Screen::Settings);

@@ -150,7 +150,7 @@ fn nothing_opens_until_every_required_step_is_done(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_cloud_without_its_permission_is_not_a_model_yet(cx: &mut TestAppContext) {
     let mut window = create(Backstage::unguided(Rig::default()), Screen::Guide, cx);
-    window.click("cara-cloud");
+    window.choose_cloud();
     window.wait_for("1. Pilih layanan AI");
     window.click("penyedia-anthropic");
     window.wait_for("platform.claude.com/keys/api-keys");

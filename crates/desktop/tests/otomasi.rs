@@ -272,7 +272,7 @@ fn the_stop_is_on_the_screens_without_a_header_too(cx: &mut TestAppContext) {
     window.wait_for("Otomasi siap");
     window.back.os.can_confirm.store(false, SeqCst);
     window.click("menu-model");
-    window.click("cara-cloud");
+    window.choose_cloud();
     window.click("penyedia-anthropic");
     for (field, text) in [
         ("id-model", "model-uji"),

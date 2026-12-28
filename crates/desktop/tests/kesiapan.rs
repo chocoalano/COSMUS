@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Backstage, until, window::Window};
+use common::{Backstage, lokal::has_runtime, until, window::Window};
 use cosmus_desktop::Screen;
 use gpui::{ClipboardItem, TestAppContext};
 
@@ -127,7 +127,7 @@ fn the_readiness_report_names_no_one(cx: &mut TestAppContext) {
     window.wait_for("Terbaca, dan riwayat keamanannya utuh.");
     // Runtime model lokalnya belum ada untuk Windows.
     let model =
-        if cfg!(windows) { "Belum didukung di perangkat ini." } else { "Belum ada model yang dipasang." };
+        if has_runtime() { "Belum ada model yang dipasang." } else { "Belum didukung di perangkat ini." };
     window.wait_for(model);
     window.click("salin-kesiapan");
     window.wait_for("Laporannya tersalin.");

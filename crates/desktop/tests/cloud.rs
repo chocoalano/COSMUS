@@ -46,7 +46,7 @@ fn settings_of(
     window.create("Studio");
     window.click("menu-model");
     window.wait(Screen::Models);
-    window.click("cara-cloud");
+    window.choose_cloud();
     (window, fake)
 }
 
@@ -980,7 +980,7 @@ fn locking_forgets_a_key_that_was_typed(cx: &mut TestAppContext) {
     window.click("buka-kunci");
     window.wait(Screen::Workspace);
     window.click("menu-model");
-    window.click("cara-cloud");
+    window.choose_cloud();
     window.click("hubungkan");
     window.wait_for("Kunci API harus 8 sampai 512 karakter");
     assert_eq!(provider_keys(&window), 0);

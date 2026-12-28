@@ -243,6 +243,17 @@ impl<'a> Window<'a> {
             .simulate_event(KeyUpEvent { keystroke: Keystroke { key: key.into(), ..Keystroke::default() } });
     }
 
+    /// Membuka isian model cloud. Di platform tanpa runtime model, isiannya langsung tampil tanpa pilihan cara.
+    #[track_caller]
+    pub fn choose_cloud(&mut self) {
+        if super::lokal::has_runtime() {
+            self.click("cara-cloud");
+        } else {
+            self.wait_for("Runtime model belum tersedia untuk platform ini");
+            assert!(!self.has("cara-cloud"), "satu-satunya cara tidak perlu dipilih");
+        }
+    }
+
     /// Menutup ruang kerja lewat menunya di halaman Kantor.
     pub fn leave(&mut self) {
         self.click("menu-ruang");

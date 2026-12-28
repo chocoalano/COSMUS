@@ -130,9 +130,15 @@ pub fn answered() -> Script {
     Script::stream(&[include_str!("../../../ai_gateway/tests/fixture/llama_server.sse")])
 }
 
+/// Platform tesnya punya runtime model.
+pub fn has_runtime() -> bool {
+    cfg!(unix) && std::env::var_os("TANPA_RUNTIME").is_none()
+}
+
 impl Launcher for FakeRuntime {
     fn is_supported(&self) -> bool {
-        cfg!(unix) && !self.is_missing.load(SeqCst)
+        // `TANPA_RUNTIME=1` meniru Windows di komputer lain, supaya tes layarnya bisa diperiksa sebelum dikirim.
+        has_runtime() && !self.is_missing.load(SeqCst)
     }
 
     fn launch(&self, plan: &Plan, _: &SecretString) -> Result<Box<dyn Process>, LaunchError> {
