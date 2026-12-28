@@ -333,9 +333,68 @@ fn an_app_starts_without_any_right_and_gets_only_what_was_chosen(cx: &mut TestAp
     assert!(!target.reads_on_request, "selain aplikasi percakapan, Langsung baca dipilih orangnya");
     assert_eq!(asked(&window).last(), Some(&Act::on(Purpose::GrantTarget, &target.id)));
 
+    window.click("bagian-izin");
     window.click("cabut-aplikasi");
     window.wait_for("Belum diizinkan");
     assert!(!board(&window).targets[0].is_enabled);
+}
+
+/// Pekerjaan yang bisa dipilih terlihat sejak halamannya dibuka, dan kartunya langsung membuka bagian yang dipilih.
+#[gpui::test]
+fn the_first_page_offers_the_work_itself(cx: &mut TestAppContext) {
+    let mut window = workflows(cx);
+    window.wait_for("Suruh AI bekerja di aplikasi");
+    window.wait_for("Kabari saya saat sesuatu muncul");
+    window.wait_for("Butuh satu aplikasi yang Anda izinkan.");
+    assert!(!window.has("kerja-di-0") && !window.has("pantau-di-0") && !window.has("semua-pekerjaan"));
+    window.click("lepas-otomasi");
+    window.wait_for("Otomasi siap");
+    // Kartunya sendiri yang menunjukkan jalannya.
+    window.click("kerja-di-tambah");
+    window.click("daftarkan-0");
+    window.wait_for("Belum diizinkan");
+    assert!(!window.has("bagian-kendali"), "belum ada yang bisa dikerjakan sebelum diizinkan");
+    window.click("izinkan-aplikasi");
+    window.wait_for("Editor kerja diizinkan");
+    // Sesudah diizinkan, yang tampil pekerjaannya, bukan lagi daftar izinnya.
+    until("kendalinya tampil", || window.has("tujuan-kendali"));
+    assert!(!window.has("cabut-aplikasi"));
+    let page = window.cx.debug_bounds("halaman").unwrap();
+    let tab = window.cx.debug_bounds("bagian-kendali").unwrap();
+    assert!(tab.top() >= page.top(), "pilihan bagiannya tertutup pesan di atas halaman");
+
+    window.click("semua-pekerjaan");
+    window.assert_hidden("Butuh satu aplikasi yang Anda izinkan.");
+    window.click("pantau-di-0");
+    until("pantauannya tampil", || window.has("pantau-lihat"));
+    assert!(!window.has("tujuan-kendali"));
+    window.click("semua-pekerjaan");
+    window.click("kerja-di-0");
+    until("kendalinya tampil", || window.has("tujuan-kendali"));
+    window.click("semua-pekerjaan");
+    window.click("susun-langkah");
+    window.settle();
+    window.cx.simulate_input("Isi stok");
+    window.click("buat-workflow");
+    window.wait_for("Susun langkah");
+}
+
+/// Halamannya punya menu sendiri, jadi tidak harus dicari lewat Tugas.
+#[gpui::test]
+fn the_page_has_its_own_menu(cx: &mut TestAppContext) {
+    let mut window = Window::open(Backstage::new(), cx);
+    window.sign_in(|_| {});
+    window.create("Studio");
+    window.click("menu-otomasi");
+    window.wait(Screen::Workflows);
+    // Tanpa proyek, tiga pekerjaan pertama tetap bisa dimulai.
+    window.wait_for("Buat proyek di Tugas dulu.");
+    assert!(window.has("kerja-di-tambah"));
+    // Di jendela sempit pekerjaannya tetap yang pertama terlihat, bukan daftar yang masih kosong.
+    window.cx.simulate_resize(size(px(720.), px(640.)));
+    window.settle();
+    let top = |window: &mut Window, id| window.cx.debug_bounds(id).unwrap().top();
+    assert!(top(&mut window, "kerja-di-tambah") < top(&mut window, "cari-aplikasi"));
 }
 
 #[gpui::test]
@@ -978,7 +1037,7 @@ fn leaving_a_draft_asks_first(cx: &mut TestAppContext) {
     window.assert_hidden("belum disimpan");
     window.click("aplikasi-0");
     window.click("simpan-dulu");
-    window.wait_for("Mengubah izin ini membatalkan run");
+    until("aplikasinya tampil", || window.has("tujuan-kendali"));
     window.assert_hidden("Susun langkah");
     assert_eq!(latest(&window).steps.len(), 1);
 

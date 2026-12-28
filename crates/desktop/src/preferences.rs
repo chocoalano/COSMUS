@@ -6,15 +6,35 @@ use gpui::{AnyElement, Context, Div, Role, Toggled, div, prelude::*, px};
 use crate::{
     feed::Snapshot,
     shell::{Page, Shell},
-    text,
-    widgets::{self, Control, Look, button, group, muted, notice, section, title},
+    text, theme,
+    widgets::{self, Control, Look, button, group, heading, muted, notice, section, title},
 };
 
 /// Pilihan menit. Batasnya 1 sampai 60, dan tidak ada pilihan "tidak pernah".
 pub(crate) const MINUTES: [u8; 6] = [1, 5, 10, 15, 30, 60];
 
+/// Mulai lebar jendela ini daftar isinya muat di samping halamannya.
+const WIDE: f32 = 1000.;
+
+/// Satu kartu di Pengaturan. `id` juga menjadi tanda untuk daftar isinya.
+struct SettingsPart {
+    id: &'static str,
+    label: &'static str,
+    body: Div,
+}
+
+struct Group {
+    id: &'static str,
+    label: &'static str,
+    parts: Vec<SettingsPart>,
+}
+
 impl Shell {
     pub(crate) fn settings_page(&self, snapshot: &Snapshot, cx: &mut Context<Self>) -> AnyElement {
+        let groups = self.settings_groups(snapshot, cx);
+        let is_wide = self.width >= WIDE;
+        let index = self.settings_index(&groups, is_wide, cx);
+        let (aside, above) = if is_wide { (Some(index), None) } else { (None, Some(index)) };
         let page = div()
             .w_full()
             .max_w(px(760.))
@@ -22,52 +42,171 @@ impl Shell {
             .flex_col()
             .gap_4()
             .child(title("judul", "Pengaturan"))
-            .children(self.trial_settings(cx))
-            .child(self.appearance(snapshot, cx))
-            .child(self.lock_settings(&snapshot.settings, cx))
-            .child(self.notice_settings(&snapshot.settings, cx))
-            .children(self.pace_section(&snapshot.settings, cx))
-            .children(self.voice_section(snapshot, cx))
-            .children(snapshot.opened.as_ref().and_then(|opened| self.phrases_section(&opened.board, cx)))
-            .child(self.staying_section(&snapshot.settings, cx))
-            .children(snapshot.opened.as_ref().map(|_| self.models_pointer(cx)))
-            .children(
-                snapshot
-                    .opened
-                    .as_ref()
-                    .filter(|_| self.offers(Part::Connectors))
-                    .and_then(|opened| self.services_section(&opened.board, cx)),
-            )
-            .children(snapshot.guests.as_ref().and_then(|guests| self.guests_section(guests, cx)))
-            .children(
-                snapshot
-                    .opened
-                    .as_ref()
-                    .filter(|_| self.offers(Part::Telegram))
-                    .and_then(|opened| self.telegram_section(opened, cx)),
-            )
-            .children(snapshot.opened.as_ref().map(|opened| self.backup_section(opened, cx)))
-            .children(snapshot.opened.as_ref().map(|opened| self.copies_section(opened, cx)))
-            .children(snapshot.opened.as_ref().and_then(|opened| Self::audit_warning(&opened.board)))
-            .children(snapshot.opened.as_ref().map(|opened| Self::audit_section(&opened.board)))
+            .children(above)
+            .children(groups.into_iter().map(|group| {
+                let parts = group.parts.into_iter().map(|part| {
+                    // Tandanya ikut bagiannya, jadi daftar isinya tetap tepat walaupun isi di atasnya berubah.
+                    div().w_full().relative().child(self.scroll.mark(part.id)).child(part.body)
+                });
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        heading(group.id, group.label)
+                            .text_size(px(15.))
+                            .text_color(theme::now().muted_foreground)
+                            .pt_2(),
+                    )
+                    .children(parts.collect::<Vec<_>>())
+            }));
+        let body = self.scroll.body().child(page);
+        div().flex_1().min_h_0().w_full().flex().children(aside).child(body.min_w_0()).into_any_element()
+    }
+
+    /// Semua bagian yang ada sekarang, dalam empat kelompok. Yang tidak ditawarkan tidak ikut di daftar isinya.
+    fn settings_groups(&self, snapshot: &Snapshot, cx: &mut Context<Self>) -> Vec<Group> {
+        let opened = snapshot.opened.as_ref();
+        let settings = &snapshot.settings;
+        let part = |id, label, body: Div| Some(SettingsPart { id, label, body });
+        let general = vec![
+            self.trial_settings(cx).and_then(|body| part("atur-uji-coba", "Uji coba", body)),
+            part("atur-tampilan", "Tampilan", self.appearance(snapshot, cx)),
+            part("atur-kunci", "Kunci otomatis", self.lock_settings(settings, cx)),
+            part("atur-pemberitahuan", "Pemberitahuan", self.notice_settings(settings, cx)),
+            self.pace_section(settings, cx).and_then(|body| part("atur-jeda", "Kendali aplikasi", body)),
+            self.voice_section(snapshot, cx).and_then(|body| part("atur-suara", "Suara", body)),
+            opened
+                .and_then(|opened| self.phrases_section(&opened.board, cx))
+                .and_then(|body| part("atur-frasa", "Frasa singkat", body)),
+            part("atur-menyala", "Saat jendela ditutup", self.staying_section(settings, cx)),
+        ];
+        let connected = vec![
+            opened.and_then(|_| part("atur-model", "Model AI", self.models_pointer(cx))),
+            opened
+                .filter(|_| self.offers(Part::Connectors))
+                .and_then(|opened| self.services_section(&opened.board, cx))
+                .and_then(|body| part("atur-connectors", "Connectors", body)),
+            snapshot
+                .guests
+                .as_ref()
+                .and_then(|guests| self.guests_section(guests, cx))
+                .and_then(|body| part("atur-agen-coding", "Agen coding", body)),
+            opened
+                .filter(|_| self.offers(Part::Telegram))
+                .and_then(|opened| self.telegram_section(opened, cx))
+                .and_then(|body| part("atur-telegram", "Telegram", body)),
+        ];
+        let kept = vec![
+            opened.and_then(|opened| part("atur-cadangan", "Cadangan", self.backup_section(opened, cx))),
+            opened.and_then(|opened| {
+                part("atur-salinan", "Salinan di perangkat ini", self.copies_section(opened, cx))
+            }),
+            opened.and_then(|opened| {
+                let warning = Self::audit_warning(&opened.board);
+                let audit = Self::audit_section(&opened.board);
+                part(
+                    "atur-riwayat",
+                    "Riwayat keamanan",
+                    div().flex().flex_col().gap_4().children(warning).child(audit),
+                )
+            }),
             // Di uji coba, data kerjanya dihapus dari bagian Uji coba di atas.
-            .children(
-                snapshot
-                    .opened
-                    .as_ref()
-                    .filter(|_| !cfg!(feature = "pilot"))
-                    .and_then(|opened| self.leaving_section(opened, cx)),
-            )
-            .child(self.storage())
-            .child(self.update_section(cx))
-            .children(snapshot.opened.as_ref().map(|_| self.check_up_section(cx)))
-            .child(self.health_section(&snapshot.health, cx))
+            opened
+                .filter(|_| !cfg!(feature = "pilot"))
+                .and_then(|opened| self.leaving_section(opened, cx))
+                .and_then(|body| part("atur-hapus", "Hapus ruang kerja", body)),
+            part("atur-data", "Data", self.storage()),
+        ];
+        let help = vec![
+            part("atur-pembaruan", "Pembaruan", self.update_section(cx)),
+            opened.and_then(|_| part("atur-kesiapan", "Kesiapan", self.check_up_section(cx))),
+            part("atur-catatan", "Catatan kerja", self.health_section(&snapshot.health, cx)),
             // Turnya berjalan di atas halaman ruang kerja, jadi baru ada sesudah ruang kerjanya terbuka dan siap.
-            .children(
-                snapshot.opened.as_ref().filter(|_| self.guide.is_none()).map(|_| self.tour_section(cx)),
+            opened
+                .filter(|_| self.guide.is_none())
+                .and_then(|_| part("atur-tur", "Tur menu", self.tour_section(cx))),
+            part("atur-perkenalan", "Perkenalan sistem", self.introduction(cx)),
+        ];
+        let groups = [
+            ("kelompok-umum", "Umum", general),
+            ("kelompok-sambungan", "Sambungan", connected),
+            ("kelompok-data", "Data dan keamanan", kept),
+            ("kelompok-bantuan", "Bantuan", help),
+        ];
+        let filled = |(id, label, parts): (&'static str, &'static str, Vec<Option<SettingsPart>>)| {
+            let parts: Vec<_> = parts.into_iter().flatten().collect();
+            (!parts.is_empty()).then_some(Group { id, label, parts })
+        };
+        groups.into_iter().filter_map(filled).collect()
+    }
+
+    /// Di jendela lebar semua bagiannya di samping halaman. Di jendela sempit hanya kelompoknya, di bawah judul.
+    fn settings_index(&self, groups: &[Group], is_wide: bool, cx: &mut Context<Self>) -> AnyElement {
+        let link = |id: String, label: &'static str, to: &'static str, look, cx: &mut Context<Self>| {
+            button(
+                id,
+                label,
+                look,
+                true,
+                cx.listener(move |shell, _, _, cx| {
+                    shell.scroll.go_to(to);
+                    cx.notify();
+                }),
             )
-            .child(self.introduction(cx));
-        self.scroll.body().child(page).into_any_element()
+            .role(Role::Link)
+            .aria_label(format!("Ke bagian {label}"))
+        };
+        if !is_wide {
+            let links = groups.iter().filter_map(|group| {
+                let first = group.parts.first()?.id;
+                Some(link(format!("ke-{}", group.id), group.label, first, Look::Secondary, cx))
+            });
+            let links: Vec<_> = links.collect();
+            return div()
+                .id("daftar-isi")
+                .role(Role::Navigation)
+                .aria_label("Bagian Pengaturan")
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .children(links)
+                .into_any_element();
+        }
+        let groups = groups.iter().map(|group| {
+            let links = group.parts.iter().map(|part| {
+                link(format!("ke-{}", part.id), part.label, part.id, Look::Plain, cx)
+                    .w_full()
+                    .h(px(30.))
+                    .px_3()
+                    .justify_start()
+                    .text_size(px(13.))
+            });
+            let links: Vec<_> = links.collect();
+            div()
+                .flex()
+                .flex_col()
+                .child(muted(group.id, group.label).px_3().pb_1().text_size(px(12.)))
+                .children(links)
+        });
+        let groups: Vec<_> = groups.collect();
+        div()
+            .id("daftar-isi")
+            .role(Role::Navigation)
+            .aria_label("Bagian Pengaturan")
+            .w(px(204.))
+            .h_full()
+            .flex_none()
+            .overflow_y_scroll()
+            .pt(px(22.))
+            .pb_4()
+            .pl_4()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .children(groups)
+            .into_any_element()
     }
 
     #[cfg(feature = "pilot")]

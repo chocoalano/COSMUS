@@ -70,12 +70,12 @@ const STOPS: &[Stop] = &[
     },
     Stop {
         page: Page::Workflows,
-        menu: "menu-tugas",
+        menu: "menu-otomasi",
         part: Some(Part::Apps),
-        title: "Workflow dan jadwal",
-        what: "Dibuka dari Tugas. Di sini Anda mengatur aplikasi yang boleh dibaca, Kendali AI, dan pekerjaan yang \
-               berulang.",
-        first: "Pilih satu aplikasi untuk mengubah izinnya, atau tulis tujuan supaya AI mengerjakannya di aplikasi itu.",
+        title: "Otomasi",
+        what: "Di sini AI bekerja di aplikasi Anda: mengerjakan satu tujuan, memantau layar, memakai layanan lain, dan \
+               mengulang langkah yang sama.",
+        first: "Tekan nama aplikasinya di kartu Suruh AI bekerja di aplikasi, lalu tulis tujuannya.",
     },
     Stop {
         page: Page::Inbox,

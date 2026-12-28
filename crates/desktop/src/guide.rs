@@ -542,7 +542,7 @@ impl Shell {
             .child(muted(
                 "izin-batas",
                 "Hanya untuk membaca. Mengisi, menekan, dan mengirim tidak ikut diizinkan. Izinnya bisa diubah atau \
-                 dicabut kapan saja di Tugas, Workflow dan jadwal.",
+                 dicabut kapan saja di Otomasi.",
             ))
             .child(div().flex().flex_wrap().gap_3().child(allow).child(back))
     }

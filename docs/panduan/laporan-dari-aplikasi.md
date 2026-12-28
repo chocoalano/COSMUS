@@ -34,7 +34,7 @@ Bila agennya memakai model cloud, bot menanyakan pengirimannya dulu. Tekan **Kir
 | --- | --- |
 | **Menyimpan** tugasnya, karena aplikasi atau izinnya belum ada | Di komputer, buka Kantor. Di kartu **Menunggu izin Anda**, tekan **Izinkan**, lalu **Izinkan dan kerjakan**. Bila izin macOS belum ada, kartunya menampilkan **Minta izin**. Pekerjaannya dilanjutkan sendiri, jadi tidak perlu dikirim ulang. |
 | **Menyimpan** tugasnya, karena aplikasinya tidak terbuka atau daftarnya tidak terbaca | Buka aplikasinya dan tampilkan daftar percakapannya. Pekerjaannya dilanjutkan dalam sekitar satu menit. |
-| **Menyimpan** tugasnya, karena aplikasinya baru diperbarui atau diganti | Tutup aplikasinya di komputer, lalu buka lagi. Pekerjaannya dilanjutkan sendiri. Bila tetap begitu, izinkan lagi di halaman Workflow. |
+| **Menyimpan** tugasnya, karena aplikasinya baru diperbarui atau diganti | Tutup aplikasinya di komputer, lalu buka lagi. Pekerjaannya dilanjutkan sendiri. Bila tetap begitu, izinkan lagi di halaman Otomasi, bagian Izin. |
 | **Menyimpan** tugasnya, karena pembaca layar milik sistem sedang tidak bekerja | Tunggu sampai sepuluh menit. COSMUS mencobanya lagi sendiri. Bila belum ada kabar, kosongkan ruang disk, lalu tutup dan buka lagi COSMUS. |
 | **Bahan belum bisa disiapkan** | COSMUS mencobanya lagi sendiri. Sebabnya ada di Pengaturan, bagian **Catatan kerja**. |
 | **Setujui rencana** | **Langsung baca** belum menyala, atau tugasnya diberikan oleh agen lain. Tekan **Setujui**. |

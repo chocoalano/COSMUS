@@ -41,6 +41,7 @@ fn permitted(cx: &mut TestAppContext) -> Window<'_> {
 fn reviewing(cx: &mut TestAppContext) -> Window<'_> {
     let mut window = permitted(cx);
     window.assert_hidden("Kabari saya bila");
+    window.click("bagian-pantau");
     window.click("pantau-lihat");
     window.wait_for("Jendela yang sedang terbuka");
     window.wait_for("Tulis dulu tulisan yang ditunggu");
@@ -181,6 +182,7 @@ fn stopping_automation_takes_the_review_away(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_card_explains_what_is_missing(cx: &mut TestAppContext) {
     let mut window = permitted(cx);
+    window.click("bagian-pantau");
     window.click("pantau-lihat");
     window.wait_for("Jendela yang sedang terbuka");
     window.fill("tulisan-pantauan", "a");
@@ -197,9 +199,10 @@ fn the_card_explains_what_is_missing(cx: &mut TestAppContext) {
     window.wait_for("30 menit");
     window.click("batal-pantauan");
     // Tanpa izin membaca, tidak ada yang bisa dipantau.
+    window.click("bagian-izin");
     window.click("aksi-ui.read");
     window.click("aksi-screen.read");
     window.click("izinkan-aplikasi");
     window.settle();
-    until("kartunya hilang", || !window.has("pantau-lihat"));
+    until("bagiannya hilang", || !window.has("bagian-pantau"));
 }

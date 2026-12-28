@@ -274,7 +274,7 @@ impl Report {
                  /approvals - run yang menunggu persetujuan\n\
                  /run <kode workflow> - mengajukan run, belum menjalankannya\n\
                  /cancel <kode run> - membatalkan run\n\n\
-                 Kode workflow ada di halaman Workflow aplikasi di komputer."
+                 Kode workflow ada di halaman Otomasi di komputer."
                 .into(),
             Self::Status { counts, is_locked, is_stopped } => {
                 let lock = if *is_locked { "terkunci" } else { "terbuka" };
@@ -477,7 +477,7 @@ pub(crate) const fn refusal(why: Why) -> &'static str {
     match why {
         Why::UnknownCommand => "Perintah ini tidak dikenal. Kirim /help untuk melihat perintahnya.",
         Why::RunUsage => {
-            "Tulis /run lalu satu kode workflow, misalnya /run baca-laporan. Kodenya ada di halaman Workflow aplikasi."
+            "Tulis /run lalu satu kode workflow, misalnya /run baca-laporan. Kodenya ada di halaman Otomasi."
         }
         Why::CancelUsage => {
             "Tulis /cancel lalu delapan karakter kode run, misalnya /cancel 1a2b3c4d. Lihat kodenya dengan /approvals."

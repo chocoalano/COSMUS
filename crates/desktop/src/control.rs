@@ -1,4 +1,4 @@
-//! Kendali AI di halaman Workflow: menulis tujuannya, menyetujui sesinya satu kali, menjawab langkah yang ditanyakan,
+//! Kendali AI di halaman Otomasi: menulis tujuannya, menyetujui sesinya satu kali, menjawab langkah yang ditanyakan,
 //! dan mengikuti jalannya. Yang menilai dan menjalankan langkahnya ada di `cosmus_app_core`, bukan di sini. Aturannya di
 //! `docs/06-security.md` bagian "Kendali AI".
 
@@ -12,7 +12,7 @@ use cosmus_app_core::{
     },
     control_act,
     rules::{Ability, Route},
-    spelled,
+    shown, spelled,
 };
 use cosmus_presence::{Act, Reason};
 use gpui::{AnyElement, ClickEvent, Context, Div, Entity, SharedString, Task, Window, div, prelude::*, px};
@@ -29,8 +29,9 @@ use crate::{
     tasks::{labelled, radio},
     text::{self, Notice, Tone},
     text_field::{Kind, TextField},
+    theme,
     widgets::{
-        self, Look, button, chip, choice_row, fact, group, line, muted, notice, panel, passage, title,
+        self, Icon, Look, button, chip, choice_row, fact, group, line, muted, notice, panel, passage, title,
     },
 };
 
@@ -562,7 +563,7 @@ impl Shell {
         } else {
             format!(
                 "Tulis satu tujuan dan setujui satu kali. AI lalu mengerjakannya sendiri di {app}, dan hasilnya \
-                 menunggu Anda tinjau. {KINDS}"
+                 menunggu Anda tinjau."
             )
         };
         let card = card.child(muted("kendali-bantuan", about));
@@ -629,7 +630,7 @@ impl Shell {
             card.child(line(
                 "kendali-hanya-baca",
                 "Aplikasi ini baru boleh dibaca, jadi AI hanya bisa membaca dan melaporkannya. Untuk mengisi atau \
-                 menekan tombol, tambahkan aksinya di atas lalu simpan izinnya.",
+                 menekan tombol, tambahkan aksinya di bagian Izin.",
             ))
         })
         .child(flows.control.goal.clone())
@@ -639,6 +640,7 @@ impl Shell {
         .child(labelled("cara-label", "Yang melakukan", group("cara", "Yang melakukan").children(ways)))
         .child(labelled("batas-label", "Batas sesinya", group("batas", "Batas sesinya").children(sizes)))
         .child(self.film_switch(board.records, cx))
+        .when(!points, |card| card.child(bounds_of_control()))
         .child(div().flex().flex_wrap().gap_3().child(review).children(follow))
         .child(muted("kendali-keterangan", hint))
     }
@@ -940,8 +942,8 @@ impl Shell {
         let (project_id, task_id) = (run.project_id.clone(), run.task_id.clone());
         let result = button(
             "hasil-kendali",
-            if run.is_running { "Lihat tugasnya" } else { "Lihat hasilnya" },
-            if run.is_running { Look::Plain } else { Look::Secondary },
+            finish_label(run.is_running, run.report.is_some()),
+            finish_look(run.is_running, run.report.is_some()),
             is_ready,
             cx.listener(move |shell, _, window, cx| {
                 shell.open_task(project_id.clone(), task_id.clone(), window, cx);
@@ -1000,6 +1002,7 @@ impl Shell {
                     .children(follow)
                     .child(result),
             )
+            .children(run.report.as_deref().map(|text| report("kendali-laporan", text)))
             .children(self.film_part(flows, run, cx))
             .when(steps.is_empty(), |panel| {
                 panel.child(muted("kendali-tanpa-langkah", "Belum ada langkah yang dipilih AI."))
@@ -1081,6 +1084,75 @@ impl Shell {
             .children(
                 shown.map(|(_, text)| text.as_ref().map_or_else(gone, |text| outside(from, text, false))),
             )
+    }
+}
+
+/// Batas Kendali AI dalam tiga baris. Kalimat lengkapnya ada di persetujuannya.
+fn bounds_of_control() -> Div {
+    let row = |id, mark, tone: Tone, text| {
+        div()
+            .flex()
+            .items_start()
+            .gap_2()
+            .child(div().pt(px(2.)).child(widgets::icon(mark, 16., tone.color())))
+            .child(div().flex_1().min_w_0().child(line(id, text)))
+    };
+    div()
+        .px_4()
+        .py_3()
+        .rounded(px(theme::RADIUS_INSET))
+        .bg(theme::now().muted)
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(row(
+            "kendali-sendiri",
+            Icon::Done,
+            Tone::Good,
+            "Berjalan sendiri: membaca, menggulir, mengisi kolom, dan menekan tombol biasa.",
+        ))
+        .child(row(
+            "kendali-ditanya",
+            Icon::Alert,
+            Tone::Attention,
+            "Ditanyakan dulu: mengirim, menyimpan, menerbitkan, dan menjawab dialog.",
+        ))
+        .child(row(
+            "kendali-ditolak",
+            Icon::Failed,
+            Tone::Danger,
+            "Tidak pernah: membayar, menghapus, login, dan mengisi kolom rahasia.",
+        ))
+}
+
+/// Laporan agennya, langsung di halaman pekerjaannya.
+pub(crate) fn report(id: &'static str, text: &str) -> Div {
+    let palette = theme::now();
+    div()
+        .p_4()
+        .rounded(px(theme::RADIUS_INSET))
+        .bg(palette.tint)
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(line("laporan-label", "Laporannya").font_weight(gpui::FontWeight::SEMIBOLD))
+        .child(passage(id, shown(text)))
+}
+
+/// Tombol ke tugasnya. Selama laporannya belum disetujui, itulah langkah berikutnya.
+pub(crate) const fn finish_label(is_running: bool, has_report: bool) -> &'static str {
+    match (is_running, has_report) {
+        (true, _) => "Lihat tugasnya",
+        (false, true) => "Tinjau hasilnya di Tugas",
+        (false, false) => "Lihat hasilnya",
+    }
+}
+
+pub(crate) const fn finish_look(is_running: bool, has_report: bool) -> Look {
+    match (is_running, has_report) {
+        (true, _) => Look::Plain,
+        (false, true) => Look::Primary,
+        (false, false) => Look::Secondary,
     }
 }
 

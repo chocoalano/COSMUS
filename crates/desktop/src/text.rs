@@ -1937,7 +1937,7 @@ pub fn run_error(code: &str, route: Route) -> &'static str {
             "Komputer atau COSMUS terkunci saat sesinya berjalan. Buka kuncinya, lalu mulai lagi."
         }
         "PERMISSION_REQUIRED" => {
-            "Izin aplikasi atau connectornya tidak cukup, atau dicabut. Periksa aplikasinya di Workflow, atau \
+            "Izin aplikasi atau connectornya tidak cukup, atau dicabut. Periksa aplikasinya di Otomasi, atau \
              connectornya di Pengaturan."
         }
         "CONNECTOR_CHANGED" => {

@@ -253,7 +253,9 @@ fn one_approval_makes_one_ordinary_task() {
     assert_eq!(again, task, "permintaan yang sama tidak membuat sesi kedua");
     assert_eq!(desk.studio.count("control_sessions"), 1);
 
+    assert_eq!(desk.seen(&job.run_id).report, None, "belum ada laporan selama sesinya berjalan");
     desk.finish(&job.run_id);
+    assert_eq!(desk.seen(&job.run_id).report.as_deref(), Some("Stok sudah dicatat."));
     assert_eq!(desk.ws().active_control().unwrap(), None);
     assert_eq!(desk.studio.seen(&task).status, TaskStatus::Review);
 }

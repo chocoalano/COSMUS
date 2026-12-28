@@ -111,6 +111,8 @@ pub struct ControlRun {
     pub code: Option<String>,
     pub steps: Vec<ControlStep>,
     pub rounds: Vec<SentRound>,
+    /// Hasil yang ditulis agennya. Kosong selama berjalan, dan bila sesinya berhenti sebelum selesai.
+    pub report: Option<String>,
     pub film: Option<Film>,
 }
 
@@ -499,18 +501,18 @@ impl Workspace {
         let found = self
             .conn
             .query_row(
-                "SELECT t.project_id, r.task_id, c.mandate_json, c.approved_at_ms, r.status, r.error_code \
+                "SELECT t.project_id, r.task_id, c.mandate_json, c.approved_at_ms, r.status, r.error_code, s.result_text \
                  FROM control_sessions c JOIN task_runs r ON r.id = c.run_id JOIN tasks t ON t.id = r.task_id \
-                 WHERE c.run_id = ?1",
+                 LEFT JOIN task_results s ON s.run_id = r.id WHERE c.run_id = ?1",
                 [run_id],
                 |row| {
                     let task: (String, String) = (row.get(0)?, row.get(1)?);
                     let session: (String, i64) = (row.get(2)?, row.get(3)?);
-                    Ok((task, session, word(row, 4, RunStatus::parse)?, row.get(5)?))
+                    Ok((task, session, word(row, 4, RunStatus::parse)?, (row.get(5)?, row.get(6)?)))
                 },
             )
             .optional()?;
-        let Some(((project_id, task_id), (mandate, approved_at_ms), status, code)) = found else {
+        let Some(((project_id, task_id), (mandate, approved_at_ms), status, (code, report))) = found else {
             return Ok(None);
         };
         let steps = self
@@ -541,6 +543,7 @@ impl Workspace {
             code,
             steps,
             rounds,
+            report,
             film: self.film(run_id)?,
         }))
     }

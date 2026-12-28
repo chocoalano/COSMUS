@@ -28,6 +28,7 @@ mod guide;
 mod history;
 mod inbox;
 mod intro;
+mod jobs;
 mod knowledge;
 mod missions;
 mod models;

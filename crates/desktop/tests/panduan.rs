@@ -14,10 +14,11 @@ use cosmus_platform_bridge::Permission;
 use cosmus_storage_sqlite::{Binding, Workspace};
 use gpui::{TestAppContext, px, size};
 
-const MENUS: [&str; 9] = [
+const MENUS: [&str; 10] = [
     "menu-kantor",
     "menu-agen",
     "menu-tugas",
+    "menu-otomasi",
     "menu-inbox",
     "menu-pengetahuan",
     "menu-riwayat",
@@ -161,11 +162,17 @@ fn a_cloud_without_its_permission_is_not_a_model_yet(cx: &mut TestAppContext) {
     window.click("hubungkan");
     window.wait_for("Claude · model-uji tinggal diizinkan");
     window.wait_for("0 dari 4 langkah selesai");
-    storage(&window).connection().execute_batch("DELETE FROM model_prices").unwrap();
     window.click("kunci");
     window.wait(Screen::Locked);
     window.assert_hidden("Siapkan COSMUS");
     window.click("buka-kunci");
+    window.wait(Screen::Guide);
+    window.wait_for("Claude · model-uji tinggal diizinkan");
+    // Yang diubah dari luar COSMUS baru terbaca sesudah ruang kerjanya dibuka lagi.
+    storage(&window).connection().execute_batch("DELETE FROM model_prices").unwrap();
+    window.click("tutup");
+    window.wait(Screen::Home);
+    window.click("buka-0");
     window.wait(Screen::Guide);
     window.wait_for("Claude · model-uji tinggal diisi harganya");
     window.click("model-berikutnya");
@@ -285,7 +292,7 @@ fn the_tour_turns_every_page_and_ends_in_tasks(cx: &mut TestAppContext) {
         (Screen::Workspace, "Aktifkan otomasi di bilah atas"),
         (Screen::Crew, "Anggota tim Anda"),
         (Screen::Tasks, "Tempat memberi pekerjaan"),
-        (Screen::Workflows, "Dibuka dari Tugas"),
+        (Screen::Workflows, "Suruh AI bekerja di aplikasi"),
         (Screen::Inbox, "Kabar dari kalender"),
         (Screen::Knowledge, "Bahan yang boleh dirujuk agen"),
         (Screen::History, "Catatan semua yang terjadi"),

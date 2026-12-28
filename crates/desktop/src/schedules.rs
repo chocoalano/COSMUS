@@ -1,4 +1,4 @@
-//! Jadwal di halaman Workflow: isiannya, daftarnya, dan yang terjadi setiap kali waktunya tiba. Yang dijadwalkan
+//! Jadwal di halaman Otomasi: isiannya, daftarnya, dan yang terjadi setiap kali waktunya tiba. Yang dijadwalkan
 //! hanya usulan run dan tugas di perangkat ini. Persetujuannya tetap lewat `consent.rs`.
 
 use cosmus_app_core::{
@@ -201,7 +201,7 @@ impl Shell {
         self.change_flows(|flows| _ = flows.planning.as_mut().map(change), cx);
     }
 
-    /// Yang sedang ditulis di halaman Workflow tidak dibuang untuk membuka jadwal lain.
+    /// Yang sedang ditulis di halaman Otomasi tidak dibuang untuk membuka jadwal lain.
     fn is_writing_steps(&mut self) -> bool {
         let is_writing = self
             .desk

@@ -203,6 +203,10 @@ Empat hal kecil dari DeskDive. Tidak ada yang menambah aksi, tujuan jaringan, at
 
 DeskDive juga bisa mengubah frasa menjadi klik atau gulir tanpa model. Di COSMUS itu sudah menjadi workflow, yang disusun dan disetujui orangnya.
 
+## Letaknya di layar
+
+Sejak 28 Desember 2026 semuanya dimulai dari menu **Otomasi**. Kendali AI, Pantau layar, pekerjaan dengan connector, dan workflow masing-masing punya kartu di sana. Connectors, Agen coding, Suara, Frasa singkat, Kendali aplikasi, dan Kesiapan ada di Pengaturan dan bisa dituju dari daftar isinya.
+
 ## Status
 
 | Fase | Keadaan |

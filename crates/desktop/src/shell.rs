@@ -134,10 +134,10 @@ pub(crate) enum Page {
     Office,
     /// Dibuka dari header dan dari Kantor, tanpa tombol sendiri di rail.
     Queue,
-    /// Delapan halaman ini hanya ada selama ruang kerja terbuka.
+    /// Halaman-halaman ini hanya ada selama ruang kerja terbuka.
     Crew,
     Tasks,
-    /// Dibuka dari Tugas, tanpa tombol sendiri di rail.
+    /// Otomasi. Di uji coba isinya hanya jadwal, dibuka dari Tugas tanpa tombol sendiri di rail.
     Workflows,
     Inbox,
     Knowledge,

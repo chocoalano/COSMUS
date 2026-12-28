@@ -216,12 +216,15 @@ async fn a_stream_gives_only_the_answer_to_its_own_request() {
     ];
     let mut script = Script::stream(&[]).slow(Duration::from_millis(20));
     script.parts = parts.to_vec();
-    // Tanpa penutup, menunggu akhir alirannya akan melewati batas waktu.
-    script.parts.extend(std::iter::repeat_n(": masih terbuka\n\n".to_owned(), 200));
+    // Alirannya terbuka paling sedikit dua kali batas waktunya, jadi menunggu akhirnya pasti gagal. Batasnya longgar,
+    // karena mesin tes yang penuh bisa menunda tiap potongannya.
+    let limits = Limits { total: Duration::from_secs(10), body: 100_000, ..LIMITS };
+    script.parts.extend(std::iter::repeat_n(": masih terbuka\n\n".to_owned(), 1_000));
     let fake = Fake::answering([script]);
     let since = Instant::now();
-    let reply = egress(&fake).hail(&address(), &Era::Modern, None, Hail::Discover).await.unwrap();
-    assert!(since.elapsed() < LIMITS.total);
+    let patient = ConnectorEgress::reaching(fake.base(), false, limits).unwrap();
+    let reply = patient.hail(&address(), &Era::Modern, None, Hail::Discover).await.unwrap();
+    assert!(since.elapsed() < limits.total);
     assert_eq!(
         serde_json::from_slice::<Value>(&reply.body).unwrap(),
         serde_json::from_str::<Value>(answer).unwrap()

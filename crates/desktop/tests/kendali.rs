@@ -156,6 +156,9 @@ fn one_approval_carries_a_goal_to_its_report(cx: &mut TestAppContext) {
     window.click("putaran-0");
     window.wait_for("Dari catatan sesi ini");
     window.wait_for("aksi");
+    // Laporannya terbaca di halaman sesinya, bukan hanya di Tugas.
+    window.wait_for("Laporannya");
+    window.wait_for("Stok 40 tercatat.");
     window.click("hasil-kendali");
     window.wait(Screen::Tasks);
     window.wait_for("Stok 40 tercatat.");
@@ -281,11 +284,13 @@ fn the_card_follows_what_the_app_may_do(cx: &mut TestAppContext) {
     window.click("tinjau-kendali");
     window.wait_for("Tulis tujuannya dulu");
     // Tiga izin membaca dipilihkan saat didaftarkan. Yang tersisa hanya menggulir.
+    window.click("bagian-izin");
+    assert!(!window.has("tujuan-kendali"), "satu bagian tampil sekali waktu");
     window.click("aksi-ui.read");
     window.click("aksi-screen.read");
     window.click("izinkan-aplikasi");
     window.settle();
-    until("kartunya hilang", || !window.has("tinjau-kendali"));
+    until("bagiannya hilang", || !window.has("bagian-kendali"));
 }
 
 /// AC-45: di mode penunjuk COSMUS hanya menunjukkan. Yang menekan dan yang meminta lanjut adalah orangnya.

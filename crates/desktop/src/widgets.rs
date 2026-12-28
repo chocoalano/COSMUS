@@ -18,7 +18,7 @@ pub const MARGIN: f32 = 16.;
 /// Ruang untuk cincin fokus di tepi area gulir.
 const RING: f32 = 8.;
 /// Di bawah lebar jendela ini, dua kolom menjadi satu.
-const NARROW: f32 = 900.;
+pub const NARROW: f32 = 900.;
 
 /// Tombol atau baris yang bisa dipilih. Fokusnya bertahan selama tombolnya sebentar mati, misalnya saat menyimpan.
 #[derive(IntoElement)]
@@ -135,6 +135,9 @@ impl Scroll {
             if scroll.wanted.get() == Some(part) {
                 scroll.wanted.set(None);
                 scroll.follow_focus();
+                // Yang setinggi halamannya selalu digulir sampai tepi atasnya terlihat.
+                let mut bounds: Bounds<Pixels> = bounds;
+                bounds.size.height = bounds.size.height.max(scroll.handle.bounds().size.height);
                 window.request_autoscroll(bounds);
             }
         };
@@ -523,6 +526,15 @@ pub fn columns(window_width: f32, side: Div, main: Div) -> Div {
     } else {
         let main = div().flex_1().min_w_0().child(main);
         div().w_full().flex().items_start().gap_4().child(side.w(px(280.)).flex_none()).child(main)
+    }
+}
+
+/// Seperti [`columns`], tetapi di jendela sempit isinya di atas dan daftarnya menyusul di bawah.
+pub fn columns_content_first(window_width: f32, side: Div, main: Div) -> Div {
+    if window_width < NARROW {
+        div().w_full().flex().flex_col().gap_4().child(main.w_full()).child(side.w_full())
+    } else {
+        columns(window_width, side, main)
     }
 }
 

@@ -18,6 +18,9 @@
 #   PILOT_*                  untuk build uji coba, dari lingkungan atau .env.pilot
 # VERSI dan BUILD mengganti nomor bawaannya.
 #
+# Paketnya selalu untuk Apple Silicon dan dirakit di sana. Mac Intel hanya boleh merakit kandidat internal, dengan
+# kompilasi silang: aplikasinya tidak bisa dibuka di mesin perakitnya, dan keterangan paketnya menyebutkannya.
+#
 # Kunci rilis dibuat satu kali dengan `cargo run -p cosmus-release-tool -- kunci-baru`. Dengan kunci itu paket untuk
 # dibagikan bisa diperbarui dari dalam aplikasinya, dan berkas pembaruannya ikut dirakit. Kandidat internal tidak
 # membacanya dari Keychain.
@@ -31,7 +34,6 @@ fail() {
 }
 step() { echo "== $1"; }
 
-[ "$(uname -sm)" = "Darwin arm64" ] || fail "paket macOS dirakit di Mac Apple Silicon"
 profile=${1:-}
 [ "$profile" = sso ] || [ "$profile" = uji-coba ] || fail "pilih profilnya: sso atau uji-coba"
 is_final='' is_sample='' is_manual=''
@@ -43,6 +45,16 @@ case "${2:-}" in
     ;;
   --contoh) [ "$profile" = uji-coba ] && is_sample=1 || fail "--contoh hanya untuk build uji coba" ;;
   *) fail "pilihan tidak dikenal: $2" ;;
+esac
+
+cross=() builder="Mac Apple Silicon"
+case "$(uname -sm)" in
+  "Darwin arm64") ;;
+  "Darwin x86_64")
+    [ -z "$is_final$is_manual" ] || fail "paket untuk dibagikan dirakit di Mac Apple Silicon"
+    cross=(--target aarch64-apple-darwin) builder="Mac Intel, belum pernah dibuka di Apple Silicon"
+    ;;
+  *) fail "paket macOS dirakit di Mac Apple Silicon" ;;
 esac
 
 version=${VERSI:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
@@ -127,7 +139,7 @@ rm -rf "$out"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 step "Runtime model"
-scripts/runtime.sh
+RUNTIME_UNTUK=macos-arm64 scripts/runtime.sh
 runtime=$app/Contents/Resources/runtime
 cp -R runtime/macos-arm64 "$runtime"
 xattr -cr "$runtime"
@@ -155,7 +167,8 @@ MACOSX_DEPLOYMENT_TARGET=$(plutil -extract LSMinimumSystemVersion raw "$macos/ri
 export CCC_OVERRIDE_OPTIONS MACOSX_DEPLOYMENT_TARGET
 target=${CARGO_TARGET_DIR:-$PWD/target}
 unset COSMUS_UPDATE_PUBLIC_KEY
-if [ -n "$is_final$is_manual$is_sample" ]; then
+# Alat ini menulis prosesor mesinnya sendiri ke berkas pembaruan, jadi hasil kompilasi silang tidak mendapatkannya.
+if [ -n "$is_final$is_manual$is_sample" ] && [ ${#cross[@]} -eq 0 ]; then
   # Alat perakitnya terpisah, jadi tidak pernah ikut ke aplikasinya.
   cargo build --locked --release -p cosmus-release-tool ${features[@]+--features "${features[*]}"}
   packer=$target/release/cosmus-paket
@@ -165,17 +178,21 @@ if [ -n "$is_final$is_manual$is_sample" ]; then
   fi
   if public=$("$packer" kunci-publik); then export COSMUS_UPDATE_PUBLIC_KEY=${public#*=}; fi
 fi
-cargo build "${flags[@]}"
+cargo build "${flags[@]}" ${cross[@]+"${cross[@]}"}
 # Program kecil yang dibuka agen coding. Dibangun terpisah supaya pilihan fiturnya tidak ikut ke aplikasinya.
-cargo build --locked --release -p cosmus-guest-door
+cargo build --locked --release -p cosmus-guest-door ${cross[@]+"${cross[@]}"}
+built_in=$target/${cross[1]:+${cross[1]}/}release
 newest() { awk '$1 == "minos" { print $2 }' | sort -uV | tail -1; }
-for built in "$(otool -l "$target/release/cosmus" "$target/release/cosmus-mcp" | newest)" \
-  "$(find "$target/release/build" -name '*.a' -exec otool -l {} + 2>/dev/null | newest)" \
+for built in "$(otool -l "$built_in/cosmus" "$built_in/cosmus-mcp" | newest)" \
+  "$(find "$built_in/build" -name '*.a' -exec otool -l {} + 2>/dev/null | newest)" \
   "$(find "$runtime" -type f -exec otool -l {} + 2>/dev/null | newest)"; do
   [ "$(printf '%s\n' "$built" "$MACOSX_DEPLOYMENT_TARGET" | sort -V | tail -1)" = "$MACOSX_DEPLOYMENT_TARGET" ] ||
-    fail "ada kode untuk macOS $built, padahal paketnya untuk $MACOSX_DEPLOYMENT_TARGET. Hapus $target/release, lalu ulangi"
+    fail "ada kode untuk macOS $built, padahal paketnya untuk $MACOSX_DEPLOYMENT_TARGET. Hapus $built_in, lalu ulangi"
 done
-cp "$target/release/cosmus" "$target/release/cosmus-mcp" "$app/Contents/MacOS/"
+for program in cosmus cosmus-mcp; do
+  [ "$(lipo -archs "$built_in/$program")" = arm64 ] || fail "$program bukan untuk Apple Silicon"
+  cp "$built_in/$program" "$app/Contents/MacOS/"
+done
 
 step "Bundel"
 sed -e "s/@ID@/$id/" -e "s/@NAMA@/$name/" -e "s/@VERSI@/$version/" -e "s/@BUILD@/$build/" \
@@ -249,13 +266,14 @@ rm -rf "$out"
   echo "Profil: $profile"
   echo "Versi: $version ($build)"
   echo "Kode sumber: $(git rev-parse --short HEAD 2>/dev/null || echo "tanpa git")"
+  echo "Dirakit di: $builder"
   echo "Tanda tangan: $signing, hardened runtime"
   echo "Notarisasi: $notarized"
   echo "Konfigurasi yang belum diisi: ${missing[*]:-tidak ada}"
   if [ -n "${COSMUS_UPDATE_PUBLIC_KEY:-}" ]; then
     echo "Pembaruan dari dalam aplikasi: ya, dengan $update"
   else
-    echo "Pembaruan dari dalam aplikasi: tidak, tanpa kunci rilis"
+    echo "Pembaruan dari dalam aplikasi: tidak, tanpa berkas pembaruan"
   fi
   echo "SHA-256: $(cut -d' ' -f1 "rilis/$package.dmg.sha256")"
 } | tee "rilis/$package.txt"

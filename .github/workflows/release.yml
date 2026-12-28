@@ -9,6 +9,12 @@ on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
+    inputs:
+      mesin_macos:
+        description: Mesin macOS. Intel hanya untuk kandidat internal, saat mesin Apple Silicon tidak didapat.
+        type: choice
+        options: [macos-26, macos-26-intel]
+        default: macos-26
 
 permissions:
   contents: read
@@ -64,11 +70,13 @@ jobs:
           path: rilis/*
           if-no-files-found: error
 
+  # Tiap paket hanya menunggu pemeriksaan platformnya sendiri. Mesin macOS bisa lama sekali didapat, dan paket Windows
+  # serta Linux tidak bergantung padanya.
   code:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, ubuntu-24.04, windows-2025]
+        os: [ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:
@@ -85,17 +93,26 @@ jobs:
         if: runner.os == 'Windows'
         run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
       - run: scripts/check.sh code
+
+  # Tag tidak punya pilihan, jadi selalu diperiksa dan dirakit di Apple Silicon.
+  code-macos:
+    runs-on: ${{ inputs.mesin_macos || 'macos-26' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/check.sh code
       - name: Profil uji coba
-        if: runner.os == 'macOS'
         run: scripts/check.sh pilot
 
   macos:
-    needs: [policy, code]
+    needs: [policy, code-macos]
     strategy:
       fail-fast: false
       matrix:
         profil: [sso, uji-coba]
-    runs-on: macos-26
+    runs-on: ${{ inputs.mesin_macos || 'macos-26' }}
     timeout-minutes: 90
     # Lingkungan ini menyimpan sertifikat, kunci notarisasi, dan konfigurasi privat. Atur peninjau wajibnya.
     environment: rilis
@@ -124,6 +141,9 @@ jobs:
           security list-keychains -d user -s "$gantungan" login.keychain-db
           rm "$RUNNER_TEMP/sertifikat.p12"
           echo "NOTARY_KEY=$RUNNER_TEMP/notaris.p8" >> "$GITHUB_ENV"
+      - name: Target Apple Silicon
+        if: runner.arch == 'X64'
+        run: rustup target add aarch64-apple-darwin
       - name: Paket
         env:
           BUILD: ${{ github.run_number }}.${{ github.run_attempt }}
@@ -186,7 +206,7 @@ jobs:
 
   draf:
     if: github.ref_type == 'tag'
-    needs: [policy, macos]
+    needs: [policy, code, macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

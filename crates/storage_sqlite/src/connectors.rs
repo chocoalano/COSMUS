@@ -176,6 +176,8 @@ pub struct MissionRun {
     pub code: Option<String>,
     pub calls: Vec<MissionCall>,
     pub rounds: Vec<SentRound>,
+    /// Hasil yang ditulis agennya. Kosong selama berjalan, dan bila pekerjaannya berhenti sebelum selesai.
+    pub report: Option<String>,
 }
 
 impl MissionRun {
@@ -779,17 +781,17 @@ impl Workspace {
         let found = self
             .conn
             .query_row(
-                "SELECT t.project_id, r.task_id, c.mission_json, c.approved_at_ms, r.status, r.error_code \
+                "SELECT t.project_id, r.task_id, c.mission_json, c.approved_at_ms, r.status, r.error_code, s.result_text \
                  FROM connector_missions c JOIN task_runs r ON r.id = c.run_id JOIN tasks t ON t.id = r.task_id \
-                 WHERE c.run_id = ?1",
+                 LEFT JOIN task_results s ON s.run_id = r.id WHERE c.run_id = ?1",
                 [run_id],
                 |row| {
                     let texts: [String; 3] = [row.get(0)?, row.get(1)?, row.get(2)?];
-                    Ok((texts, row.get(3)?, word(row, 4, RunStatus::parse)?, row.get(5)?))
+                    Ok((texts, row.get(3)?, word(row, 4, RunStatus::parse)?, (row.get(5)?, row.get(6)?)))
                 },
             )
             .optional()?;
-        let Some(([project_id, task_id, mission], approved_at_ms, status, code)) = found else {
+        let Some(([project_id, task_id, mission], approved_at_ms, status, (code, report))) = found else {
             return Ok(None);
         };
         let calls = self
@@ -824,6 +826,7 @@ impl Workspace {
             code,
             calls,
             rounds,
+            report,
         }))
     }
 }

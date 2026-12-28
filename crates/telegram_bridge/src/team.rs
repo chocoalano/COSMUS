@@ -532,7 +532,7 @@ const fn missing(why: Why) -> Option<(&'static str, &'static str)> {
         }
         Why::AppChanged => (
             "aplikasinya baru diperbarui atau diganti",
-            "Tutup aplikasinya di komputer, lalu buka lagi. Bila tetap begitu, izinkan lagi di halaman Workflow.",
+            "Tutup aplikasinya di komputer, lalu buka lagi. Bila tetap begitu, izinkan lagi di halaman Otomasi, bagian Izin.",
         ),
         Why::NeedsControls => {
             ("COSMUS belum mendapat izin Aksesibilitas", "Di komputer, buka Kantor dan tekan Minta izin.")
@@ -690,7 +690,7 @@ fn stopped(code: &str) -> &'static str {
         "person_active" => "Mouse atau papan ketik komputernya sedang dipakai, jadi COSMUS mengalah.",
         "prohibited" | "prohibited_here" => "Tindakan itu hanya boleh Anda lakukan sendiri.",
         "restarted" => "COSMUS tertutup sebelum semuanya selesai.",
-        _ => "Alasannya ada di halaman Workflow di komputer.",
+        _ => "Alasannya ada di halaman Otomasi di komputer.",
     }
 }
 
@@ -754,7 +754,7 @@ pub fn result(facts: &TaskFacts, text: &str, part: usize, choices: Option<&Choic
             } else {
                 let _ = writeln!(
                     message,
-                    "Izinkan {app} dulu di halaman Workflow di komputer, lalu kirim /revise {} dengan catatan Anda.",
+                    "Izinkan {app} dulu di halaman Otomasi di komputer, lalu kirim /revise {} dengan catatan Anda.",
                     facts.reference
                 );
             }
@@ -923,7 +923,7 @@ pub fn office(event: OfficeEvent, name: Option<&str>, code: Option<&str>) -> Str
         OfficeEvent::VigilMet => signed(
             None,
             &format!(
-                "Pantauan di {} terpenuhi. Yang terlihat ada di halaman Workflow di komputer, karena isi jendelanya \
+                "Pantauan di {} terpenuhi. Yang terlihat ada di halaman Otomasi di komputer, karena isi jendelanya \
                  tidak dikirim ke sini.",
                 watched(name)
             ),
@@ -951,7 +951,7 @@ fn unfired(code: &str) -> &'static str {
         "still_waiting" => "Yang sebelumnya masih menunggu jawaban Anda.",
         "stopped" => "Otomasi sedang dihentikan.",
         "FORBIDDEN" => "Akses pembuatnya tidak lagi mengizinkannya.",
-        _ => "Alasannya ada di halaman Workflow di komputer.",
+        _ => "Alasannya ada di halaman Otomasi di komputer.",
     }
 }
 
@@ -1041,10 +1041,10 @@ pub fn flow(reference: &str, title: &str, event: FlowEvent, code: Option<&str>, 
         FlowEvent::Waiting => format!("{name} menunggu persetujuan Anda."),
         FlowEvent::WaitingLocked => format!(
             "{name} menunggu persetujuan. COSMUS sedang terkunci. Buka kuncinya di komputer, lalu tekan Aktifkan otomasi \
-             di halaman Workflow. Pertanyaannya menyusul di sini."
+             di halaman Otomasi. Pertanyaannya menyusul di sini."
         ),
         FlowEvent::WaitingStopped => format!(
-            "{name} menunggu persetujuan, tetapi otomasi sedang dihentikan. Tekan Aktifkan otomasi di halaman Workflow di \
+            "{name} menunggu persetujuan, tetapi otomasi sedang dihentikan. Tekan Aktifkan otomasi di halaman Otomasi di \
              komputer. Pertanyaannya menyusul di sini."
         ),
         FlowEvent::Step => {

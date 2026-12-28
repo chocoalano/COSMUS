@@ -8,7 +8,7 @@ use common::{Backstage, sso::perangkat::MINUTE, until, window::Window};
 use cosmus_app_core::{OfficeView, SessionState, Theme};
 use cosmus_desktop::Screen;
 use cosmus_storage_sqlite::{Binding, Workspace};
-use gpui::{Bounds, Pixels, TestAppContext, WindowVisibility};
+use gpui::{Bounds, Pixels, TestAppContext, WindowVisibility, px, size};
 
 const CREW: [(&str, &str, &str); 10] = [
     ("agen-raka", "Raka", "Planner"),
@@ -252,6 +252,29 @@ fn the_keyboard_reaches_every_agent_and_control(cx: &mut TestAppContext) {
     window.cx.simulate_keystrokes("shift-tab");
     window.press("enter");
     window.wait_for("animasi 0 token");
+}
+
+/// Pengaturan panjang, jadi tiap bagiannya bisa dituju dari daftar isinya, di jendela lebar maupun sempit.
+#[gpui::test]
+fn the_settings_have_an_index_that_leads_to_each_part(cx: &mut TestAppContext) {
+    let mut window = office(cx);
+    window.click("menu-pengaturan");
+    window.wait(Screen::Settings);
+    for (width, link, part) in [
+        (1280., "ke-atur-telegram", "token-bot"),
+        (1280., "ke-atur-tampilan", "kurangi-gerakan"),
+        (720., "ke-kelompok-sambungan", "buka-model"),
+        (720., "ke-kelompok-umum", "kurangi-gerakan"),
+    ] {
+        window.cx.simulate_resize(size(px(width), px(720.)));
+        window.settle();
+        window.click(link);
+        window.settle();
+        let page = window.cx.debug_bounds("halaman").unwrap();
+        let shown = window.cx.debug_bounds(part).unwrap_or_else(|| panic!("{part} tidak digambar"));
+        assert!(shown.top() >= page.top() && shown.bottom() <= page.bottom(), "{part} belum terlihat");
+    }
+    assert!(!window.has("ke-atur-telegram"), "di jendela sempit cukup empat kelompoknya");
 }
 
 /// AC-13.

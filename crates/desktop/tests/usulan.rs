@@ -234,6 +234,7 @@ fn only_reading_is_chosen_for_a_new_chat_app(cx: &mut TestAppContext) {
         [ActionKey::Read, ActionKey::ScreenRead, ActionKey::ScreenScroll, ActionKey::ScreenTour]
     );
     assert!(board(&window).targets[0].reads_on_request);
+    window.click("bagian-izin");
     window.click("langsung-baca");
     window.wait_for("Setiap pembacaan ditanyakan dulu");
     assert!(board(&window).targets[0].reads_on_request, "baru berubah sesudah disimpan");
@@ -267,10 +268,10 @@ fn only_an_app_that_may_be_read_can_be_planned_for(cx: &mut TestAppContext) {
     window.click("izinkan-aplikasi");
     window.wait_for("Editor kerja diizinkan");
     window.settle();
-    assert!(!window.has("rencanakan"));
+    assert!(!window.has("bagian-rencana"));
     window.click("aksi-screen.read");
     window.click("izinkan-aplikasi");
-    until("bisa direncanakan", || window.has("rencanakan"));
+    until("bisa direncanakan", || window.has("bagian-rencana"));
 }
 
 /// AC-18, AC-34: disusun dari tulisan yang terlihat, dan setiap ketikan serta klik disetujui sendiri.
@@ -344,6 +345,7 @@ fn a_broken_suggestion_is_explained_and_sent_back(cx: &mut TestAppContext) {
     let model = Planner::new();
     let mut window = registered(model.clone(), cx);
     permit(&mut window);
+    window.click("bagian-rencana");
     window.fill("tujuan", "Isi judul lalu kirim");
     window.click("rencanakan");
     window.wait(Screen::Tasks);
@@ -388,8 +390,9 @@ fn a_press_without_a_sign_is_counted_while_composing(cx: &mut TestAppContext) {
 fn a_goal_becomes_a_suggestion_that_still_needs_a_person(cx: &mut TestAppContext) {
     let model = Planner::new();
     let mut window = registered(model.clone(), cx);
-    assert!(!window.has("rencanakan"), "belum diizinkan");
+    assert!(!window.has("bagian-rencana"), "belum diizinkan");
     permit(&mut window);
+    window.click("bagian-rencana");
     window.click("rencanakan");
     window.wait_for("Tulis tujuannya dulu");
     assert_eq!(window.back.screen.screen().looks, 0);

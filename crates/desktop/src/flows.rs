@@ -14,25 +14,28 @@ use cosmus_app_core::{
     spelled, standing, talk_app,
 };
 use cosmus_presence::{Act, Purpose};
-use gpui::{AnyElement, Context, Div, Entity, Role, SharedString, Stateful, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Div, Entity, Focusable, Role, SharedString, Stateful, Window, div, prelude::*, px,
+};
 
 use crate::{
     builder::Builder,
     consent::{Consent, is_waiting, told},
-    control::{ControlDesk, can_steer},
+    control::ControlDesk,
     feed::{Feed, Snapshot},
+    jobs::{AppPart, parts_of},
     missions::MissionDesk,
     safekeeping::{Said, confirm, said},
     schedules::Planning,
-    shell::{FarStop, Goal, Page, Shell},
+    shell::{Goal, Page, Shell},
     stages::{notes, origin, outline, progress},
     text::{self, Notice, Tone},
     text_field::{Kind, TextField},
     theme,
-    vigils::{VigilDesk, is_watchable},
+    vigils::VigilDesk,
     widgets::{
-        self, Look, button, chip, choice_row, columns, fact, line, muted, notice, panel, passage, section,
-        title,
+        self, Look, button, chip, choice_row, columns_content_first, fact, line, muted, notice, panel,
+        passage, section, title,
     },
 };
 
@@ -100,6 +103,8 @@ pub(crate) enum Shown {
 /// Bagian Workflow dari meja kerja.
 pub(crate) struct FlowDesk {
     shown: Shown,
+    /// Bagian aplikasi yang dipilih orangnya. Yang tampil mengikuti [`Self::part_among`].
+    pub part: AppPart,
     /// Aksi yang dipilih untuk aplikasi yang tampil.
     allowed: Vec<ActionKey>,
     /// Langsung baca dipilih untuk aplikasi yang tampil.
@@ -125,6 +130,7 @@ impl FlowDesk {
         let example = "Misalnya: isi judul dengan Laporan akhir, lalu simpan";
         Self {
             shown: Shown::Guide,
+            part: AppPart::default(),
             allowed: Vec::new(),
             reads_on_request: false,
             name: cx.new(|cx| TextField::new("nama-workflow", Kind::Text, name, name, LABEL_CHARS, cx)),
@@ -140,6 +146,11 @@ impl FlowDesk {
             vigils: VigilDesk::new(cx),
             mission: MissionDesk::new(cx),
         }
+    }
+
+    /// Bagian yang dipilih, atau yang pertama bila bagian itu tidak ada di aplikasi ini.
+    pub fn part_among(&self, parts: &[AppPart]) -> AppPart {
+        if parts.contains(&self.part) { self.part } else { parts.first().copied().unwrap_or(AppPart::Permit) }
     }
 
     /// Langsung baca hanya berarti bila ada yang boleh dibaca.
@@ -378,6 +389,7 @@ impl Shell {
         let reads_on_request = self.offers(Part::Telegram) && (is_ordered || suggests_direct(&target));
         self.change_flows(
             |flows| {
+                flows.part = AppPart::Permit;
                 flows.allowed = allowed;
                 flows.reads_on_request = reads_on_request;
             },
@@ -424,6 +436,10 @@ impl Shell {
     /// Mengembalikan `false` bila susunan yang belum disimpan menahannya. Orangnya memilih dulu nasib susunan itu.
     pub(crate) fn show_in_workflows(&mut self, shown: Shown, cx: &mut Context<Self>) -> bool {
         self.notice = None;
+        // Di jendela sempit daftarnya di bawah isinya, jadi yang baru dipilih berada di atas.
+        if self.width < widgets::NARROW {
+            self.scroll.to_top();
+        }
         if let Some(desk) = &mut self.desk {
             desk.asking = None;
         }
@@ -453,7 +469,7 @@ impl Shell {
         }
     }
 
-    fn find_apps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn find_apps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let work = async |feed: Arc<Feed>| feed.app.running_apps().await;
         let then = |shell: &mut Self, found: Result<_, AppError>, _: &mut Window, cx: &mut Context<Self>| {
             match found {
@@ -479,6 +495,10 @@ impl Shell {
     }
 
     fn show_app(&mut self, id: String, cx: &mut Context<Self>) {
+        self.show_app_part(id, AppPart::default(), cx);
+    }
+
+    pub(crate) fn show_app_part(&mut self, id: String, part: AppPart, cx: &mut Context<Self>) {
         let known = self
             .target(&id)
             .map(|target| if target.allowed.is_empty() { suggested(target) } else { target.allowed.clone() });
@@ -486,6 +506,7 @@ impl Shell {
         self.show_in_workflows(Shown::App(id), cx);
         self.change_flows(
             |flows| {
+                flows.part = part;
                 flows.allowed = known.unwrap_or_default();
                 flows.reads_on_request = is_direct;
             },
@@ -531,7 +552,14 @@ impl Shell {
             let proof = confirm(feed, new.act(), new.why())?;
             grant(feed, &new, proof)
         };
-        self.run("Menunggu verifikasi…", work, |shell, result, _, _| shell.notice = said(result), window, cx);
+        let then = |shell: &mut Self, result: Said, _: &mut Window, _: &mut Context<Self>| {
+            // Sesudah izin pertama yang tampil pekerjaannya, jadi dimulai dari nama aplikasi dan pilihan bagiannya.
+            if result.is_ok() {
+                shell.scroll.to_top();
+            }
+            shell.notice = said(result);
+        };
+        self.run("Menunggu verifikasi…", work, then, window, cx);
     }
 
     fn forbid_app(&mut self, target: &AppGrant, window: &mut Window, cx: &mut Context<Self>) {
@@ -659,6 +687,17 @@ impl Shell {
         }
     }
 
+    /// Dari kartu pilihannya. Kolom namanya ada di daftar kiri, jadi langsung difokus.
+    pub(crate) fn start_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.name_workflow(cx);
+        if let Some(name) =
+            self.desk.as_ref().filter(|desk| desk.flows.is_naming).map(|desk| &desk.flows.name)
+        {
+            name.focus_handle(cx).focus(window, cx);
+            self.scroll.follow_focus();
+        }
+    }
+
     fn create_workflow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(project), Some(desk)) = (self.current_project(), &self.desk) else { return };
         let (name, key) = (desk.flows.name.read(cx).text().to_owned(), new_id());
@@ -783,6 +822,27 @@ impl Shell {
             return theme::solidly(|| self.mission_page(asking, cx));
         }
         let runs_apps = self.offers(Part::Apps);
+        let is_choosing = flows.shown == Shown::Guide && flows.builder.is_none() && flows.planning.is_none();
+        // Di uji coba halaman ini hanya berisi jadwal, dan dibuka dari Tugas.
+        let back = if !runs_apps {
+            Some(button(
+                "ke-tugas",
+                "Kembali ke Tugas",
+                Look::Secondary,
+                true,
+                cx.listener(|shell, _, window, cx| shell.turn_to(Page::Tasks, window, cx)),
+            ))
+        } else if !is_choosing {
+            Some(button(
+                "semua-pekerjaan",
+                "Semua pilihan",
+                Look::Secondary,
+                true,
+                cx.listener(|shell, _, _, cx| _ = shell.show_in_workflows(Shown::Guide, cx)),
+            ))
+        } else {
+            None
+        };
         let head = div()
             .flex()
             .flex_wrap()
@@ -792,49 +852,52 @@ impl Shell {
                 div()
                     .flex_1()
                     .min_w(px(280.))
-                    .child(title("judul", if runs_apps { "Workflow dan jadwal" } else { "Jadwal" })),
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(title("judul", if runs_apps { "Otomasi" } else { "Jadwal" }))
+                    .when(runs_apps && is_choosing, |head| {
+                        head.child(muted(
+                            "judul-bantuan",
+                            "Pilih yang ingin Anda kerjakan di aplikasi atau layanan lain.",
+                        ))
+                    }),
             )
-            .child(button(
-                "ke-tugas",
-                "Kembali ke Tugas",
-                Look::Secondary,
-                true,
-                cx.listener(|shell, _, window, cx| shell.turn_to(Page::Tasks, window, cx)),
-            ));
+            .children(back);
         let main = match (&flows.builder, &flows.shown) {
             (Some(builder), _) => self.builder_panel(builder, board, cx),
             _ if let Some(planning) = &flows.planning => self.planning_panel(planning, board, cx),
             (None, Shown::Found(found)) => self.found_panel(found, board, cx),
             (None, Shown::App(id)) => match board.targets.iter().find(|target| target.id == *id) {
                 Some(target) => self.app_panel(flows, board, target, cx),
-                None => guide(self.far_stop, runs_apps),
+                None => self.start_panel(board, cx),
             },
             (None, Shown::Workflow(id)) => match board.workflows.iter().find(|known| known.id == *id) {
                 Some(workflow) => self.workflow_panel(flows, board, workflow, cx),
-                None => guide(self.far_stop, runs_apps),
+                None => self.start_panel(board, cx),
             },
             (None, Shown::Schedule(id)) => match board.schedules.iter().find(|known| known.id == *id) {
                 Some(schedule) => self.schedule_panel(schedule, board, cx),
-                None => guide(self.far_stop, runs_apps),
+                None => self.start_panel(board, cx),
             },
             (None, Shown::Flow(id)) => match board.flows.iter().find(|flow| flow.id == *id) {
                 Some(flow) => self.flow_panel(board, flow, cx),
-                None => guide(self.far_stop, runs_apps),
+                None => self.start_panel(board, cx),
             },
             (None, Shown::Control(id)) => match board.controls.iter().find(|run| run.run_id == *id) {
                 Some(run) => self.control_panel(flows, run, cx),
-                None => guide(self.far_stop, runs_apps),
+                None => self.start_panel(board, cx),
             },
             (None, Shown::Vigil(id)) => match board.vigils.iter().find(|vigil| vigil.id == *id) {
                 Some(vigil) => self.vigil_panel(vigil, cx),
-                None => guide(self.far_stop, runs_apps),
+                None => self.start_panel(board, cx),
             },
             (None, Shown::NewMission) => self.mission_form(flows, board, cx),
             (None, Shown::Mission(id)) => match board.missions.iter().find(|run| run.run_id == *id) {
                 Some(run) => self.mission_panel(flows, run, cx),
-                None => guide(self.far_stop, runs_apps),
+                None => self.start_panel(board, cx),
             },
-            (None, Shown::Guide) => guide(self.far_stop, runs_apps),
+            (None, Shown::Guide) => self.start_panel(board, cx),
         };
         let readiness = snapshot.automation.readiness;
         self.scroll
@@ -854,8 +917,13 @@ impl Shell {
             .when(runs_apps && readiness.screen && readiness.reader != Reader::Works, |page| {
                 page.child(self.reader_panel(readiness.reader, cx))
             })
-            .child(columns(self.width, self.workflows_side(flows, board, cx), main))
+            .child(columns_content_first(self.width, self.workflows_side(flows, board, cx), main))
             .into_any_element()
+    }
+
+    /// Sebelum ada yang dipilih, dan bila yang dipilih sudah tidak ada.
+    fn start_panel(&self, board: &Board, cx: &mut Context<Self>) -> Div {
+        if self.offers(Part::Apps) { self.job_choices(board, cx) } else { schedule_guide() }
     }
 
     fn stopped_panel(&self, cx: &mut Context<Self>) -> Div {
@@ -1197,12 +1265,22 @@ impl Shell {
         let may_plan = may_change
             && target.is_enabled
             && target.allowed.iter().any(|key| ActionKey::READING.contains(key));
+        let parts = parts_of(target, may_change, may_plan);
+        let head = self.app_head(flows, target, &parts, chip("aplikasi-izin", &grant_state(target)), cx);
+        let page = div().flex().flex_col().gap_4().child(head);
+        match flows.part_among(&parts) {
+            AppPart::Steer => {
+                return page.child(self.control_card(flows, board, target, cx)).children(back.map(alone));
+            }
+            AppPart::Watch => return page.child(self.vigil_card(flows, board, target, cx)),
+            AppPart::Plan => return page.child(self.plan_panel(flows, board, target, cx)),
+            AppPart::Permit => {}
+        }
         let card = panel()
             .flex()
             .flex_col()
             .gap_4()
-            .child(widgets::heading("aplikasi-nama", spelled(&target.name).into_owned()))
-            .child(chip("aplikasi-izin", &grant_state(target)))
+            .child(widgets::heading("izin-judul", "Yang boleh dilakukan COSMUS di sini"))
             .child(fact("identitas", "Identitas", widgets::mono("identitas-nilai", &target.app.id)))
             .child(fact("penanda", "Penanda tangan", line("penanda-nilai", text::signer(&target.app.signer))))
             .child(muted(
@@ -1244,18 +1322,7 @@ impl Shell {
                     div().flex().flex_wrap().gap_3().child(permit).when(target.is_enabled, |row| row.child(forbid)).children(back),
                 )
             });
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(card)
-            .when(may_change && can_steer(target), |panels| {
-                panels.child(self.control_card(flows, board, target, cx))
-            })
-            .when(may_change && is_watchable(target), |panels| {
-                panels.child(self.vigil_card(flows, board, target, cx))
-            })
-            .when(may_plan, |panels| panels.child(self.plan_panel(flows, board, target, cx)))
+        page.child(card)
     }
 
     fn plan_panel(&self, flows: &FlowDesk, board: &Board, target: &AppGrant, cx: &mut Context<Self>) -> Div {
@@ -1280,7 +1347,7 @@ impl Shell {
         .child(div().flex().child(button(
             "rencanakan",
             self.busy.unwrap_or("Baca aplikasi dan siapkan tugas"),
-            Look::Secondary,
+            Look::Primary,
             self.busy.is_none(),
             cx.listener(move |shell, _, window, cx| shell.plan_app(id.clone(), window, cx)),
         )))
@@ -1663,43 +1730,24 @@ impl Shell {
     }
 }
 
-/// Yang dibaca sebelum ada yang dipilih. Tanpa otomasi aplikasi, yang bisa dijadwalkan hanya tugas.
-fn guide(far_stop: FarStop, runs_apps: bool) -> Div {
-    if !runs_apps {
-        return section("panduan", "Cara kerjanya")
-            .child(line("panduan-1", "1. Buka sebuah tugas, lalu pilih Jadwalkan untuk mengulangnya."))
-            .child(line(
-                "panduan-2",
-                "2. Setiap kali waktunya tiba, COSMUS membuat tugas baru dengan isi yang sama.",
-            ))
-            .child(line("panduan-3", "3. Hasilnya menunggu Anda tinjau di Tugas, seperti tugas lain."))
-            .child(muted(
-                "panduan-batas",
-                "Jadwal bekerja di perangkat ini selama COSMUS terbuka dan masa uji coba masih berlaku.",
-            ));
-    }
-    let far_stop = match far_stop {
-        FarStop::MenuAndShortcut => {
-            "Dari aplikasi mana pun, hentikan otomasi dengan ⌃⌥⌘. (Control, Option, Command, titik) atau lewat COSMUS \
-             di bar menu."
-        }
-        FarStop::MenuOnly => {
-            "Dari aplikasi mana pun, hentikan otomasi lewat COSMUS di bar menu. Pintasan ⌃⌥⌘. sedang dipakai aplikasi \
-             lain."
-        }
-        FarStop::Missing => "Di perangkat ini otomasi hanya bisa dihentikan dari jendela COSMUS.",
-    };
+/// Yang dibaca sebelum ada yang dipilih di uji coba. Di sana hanya tugas yang bisa dijadwalkan.
+fn schedule_guide() -> Div {
     section("panduan", "Cara kerjanya")
-        .child(line("panduan-1", "1. Tambahkan aplikasi yang sedang berjalan, lalu izinkan aksi yang diperlukan."))
-        .child(line("panduan-2", "2. Susun langkahnya dari yang terlihat di aplikasi itu, atau minta usulan AI, lalu aktifkan versinya."))
-        .child(line("panduan-3", "3. Ajukan run, tinjau rencananya, dan setujui setiap langkah yang mengubah sesuatu."))
-        .child(line("panduan-4", "4. Jadwalkan workflow atau tugas yang berulang. Usulan run-nya menunggu Anda di sini."))
+        .child(line("panduan-1", "1. Buka sebuah tugas, lalu pilih Jadwalkan untuk mengulangnya."))
+        .child(line(
+            "panduan-2",
+            "2. Setiap kali waktunya tiba, COSMUS membuat tugas baru dengan isi yang sama.",
+        ))
+        .child(line("panduan-3", "3. Hasilnya menunggu Anda tinjau di Tugas, seperti tugas lain."))
         .child(muted(
             "panduan-batas",
-            "Tidak ada langkah yang dijalankan tanpa persetujuan Anda, dan tidak ada tombol untuk menyetujui semuanya \
-             sekaligus.",
+            "Jadwal bekerja di perangkat ini selama COSMUS terbuka dan masa uji coba masih berlaku.",
         ))
-        .child(muted("panduan-berhenti", far_stop))
+}
+
+/// Satu tombol yang tidak melebar mengikuti halamannya.
+fn alone(button: widgets::Control) -> Div {
+    div().flex().child(button)
 }
 
 /// Ada aplikasi yang diizinkan memakai aksi lewat layar.

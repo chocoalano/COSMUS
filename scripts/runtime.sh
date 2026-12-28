@@ -14,7 +14,9 @@ fail() {
   exit 1
 }
 
-[ "$(uname -sm)" = "Darwin arm64" ] || fail "runtime baru tersedia untuk macOS Apple Silicon"
+# Perakit paket di Mac Intel memintanya dengan RUNTIME_UNTUK. Isinya hanya disalin, tidak dijalankan.
+[ "$(uname -sm)" = "Darwin arm64" ] || [ "$(uname -s) ${RUNTIME_UNTUK:-}" = "Darwin macos-arm64" ] ||
+  fail "runtime baru tersedia untuk macOS Apple Silicon"
 
 complete() {
   [ -d "$1" ] && [ "$(ls -A "$1" | sort)" = "$(cut -c67- "$manifest" | sort)" ] &&

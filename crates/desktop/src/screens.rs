@@ -45,11 +45,14 @@ const NAME_CHARS: usize = 24;
 /// Nama ruang kerja di bawah judul. Lengkapnya ada di menunya.
 const PLACE_CHARS: usize = 48;
 
+/// Tidak ada di uji coba, yang hanya punya jadwal.
+const AUTOMATION: &str = "menu-otomasi";
 /// ID menu di rail, dari atas ke bawah, selama ruang kerja terbuka.
-const MENUS: [&str; 9] = [
+const MENUS: [&str; 10] = [
     "menu-kantor",
     "menu-agen",
     "menu-tugas",
+    AUTOMATION,
     "menu-inbox",
     "menu-pengetahuan",
     "menu-riwayat",
@@ -510,7 +513,9 @@ impl Shell {
         let is_guided = self.guide.is_some();
         let rail = (!is_guided).then(|| self.rail(snapshot, cx));
         let back = (is_guided && screen != Screen::Guide).then(|| self.back_to_guide(cx));
-        let tour = self.tour_card(&MENUS, self.menu_row(), cx);
+        let has_automation = self.offers(cosmus_app_core::Part::Apps);
+        let menus: Vec<_> = MENUS.into_iter().filter(|menu| has_automation || *menu != AUTOMATION).collect();
+        let tour = self.tour_card(&menus, self.menu_row(), cx);
         div()
             .size_full()
             .relative()
@@ -566,8 +571,10 @@ impl Shell {
 
     fn menu_height(&self) -> f32 {
         match (self.width >= ROOMY, self.height < SHORT) {
-            (true, _) => 44.,
-            (false, true) => 46.,
+            (true, false) => 44.,
+            // Sepuluh menu tetap terlihat semuanya di jendela terpendek, 560 dp.
+            (true, true) => 42.,
+            (false, true) => 43.,
             (false, false) => 56.,
         }
     }
@@ -586,10 +593,11 @@ impl Shell {
         let is_short = self.height < SHORT;
         let height = self.menu_height();
         let toured = self.toured_menu();
+        let has_automation = self.offers(cosmus_app_core::Part::Apps);
         let item = |id: &'static str, mark, label: &'static str, page, cx: &mut Context<Self>| {
             let is_within = |outer, inner| page == outer && self.page == inner;
             let is_current = self.page == page
-                || is_within(Page::Tasks, Page::Workflows)
+                || (!has_automation && is_within(Page::Tasks, Page::Workflows))
                 || is_within(Page::Office, Page::Queue);
             let color = if is_current { palette.focus } else { palette.muted_foreground };
             button(
@@ -607,7 +615,7 @@ impl Shell {
             // Ikonnya ditambahkan sesudah label, tetapi tampil lebih dulu.
             .map(|item| {
                 if is_roomy {
-                    item.px(px(12.)).flex_row_reverse().justify_start().gap(px(12.))
+                    item.px(px(10.)).flex_row_reverse().justify_start().gap(px(10.))
                 } else {
                     item.px_0().flex_col_reverse().gap(px(if is_short { 1. } else { 4. })).text_size(px(11.))
                 }
@@ -631,6 +639,9 @@ impl Shell {
             .when(is_open, |rail| {
                 rail.child(item("menu-agen", Icon::Agents, "Agen", Page::Crew, cx))
                     .child(item("menu-tugas", Icon::Tasks, "Tugas", Page::Tasks, cx))
+                    .when(has_automation, |rail| {
+                        rail.child(item(AUTOMATION, Icon::App, "Otomasi", Page::Workflows, cx))
+                    })
                     .child(item("menu-inbox", Icon::Inbox, "Kotak masuk", Page::Inbox, cx).when(
                         unread > 0,
                         |item| {

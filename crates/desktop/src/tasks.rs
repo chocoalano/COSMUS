@@ -47,7 +47,7 @@ impl Shell {
             div().flex().items_center().gap_4().child(div().flex_1().child(title("judul", "Tugas"))).child(
                 button(
                     "ke-workflow",
-                    if self.offers(Part::Apps) { "Workflow dan jadwal" } else { "Jadwal" },
+                    if self.offers(Part::Apps) { "Otomasi" } else { "Jadwal" },
                     Look::Secondary,
                     true,
                     cx.listener(|shell, _, window, cx| shell.turn_to(Page::Workflows, window, cx)),
@@ -378,7 +378,7 @@ impl Shell {
             && talk_app(&text).is_some()
             && app_to_read(&text, &self.board()?.targets).is_none();
         let told = "Agen tidak bisa melihat isi aplikasi itu, karena aplikasinya belum diizinkan. Tambahkan dulu \
-                    aplikasinya di halaman Workflow.";
+                    aplikasinya di halaman Otomasi.";
         is_blind.then(|| div().child(notice("belum-diizinkan", &Notice::new(Tone::Attention, told))))
     }
 
@@ -511,7 +511,7 @@ impl Shell {
                     }))
                     .when(sight.material.is_none(), |shown| {
                         let text = "Daftarnya sudah dihapus karena masa simpannya tujuh hari. Untuk menjalankan \
-                                    tugas ini lagi, minta usulan baru di halaman Workflow.";
+                                    tugas ini lagi, minta usulan baru di halaman Otomasi.";
                         shown.child(line("terhapus", text))
                     })
                     .child(muted(
@@ -1123,7 +1123,7 @@ impl Shell {
             }
             None => {
                 let text = "Daftar yang dipakai usulan ini sudah tidak disimpan, jadi tidak bisa dijadikan workflow \
-                            lagi. Minta usulan baru dari halaman Workflow.";
+                            lagi. Minta usulan baru dari halaman Otomasi.";
                 return Some(div().child(muted("usulan-hilang", text)));
             }
         };

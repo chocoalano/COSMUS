@@ -394,11 +394,14 @@ fn held_parts_are_named_once_and_offered_nowhere(cx: &mut TestAppContext) {
         for held in [
             "hentikan-otomasi",
             "rute-cloud",
-            "telegram-judul",
-            "cloud-judul",
+            "token-bot",
+            "ke-atur-telegram",
             "cara-cloud",
             "penyedia-anthropic",
-            "connectors-judul",
+            "tambah-connector",
+            "ke-atur-connectors",
+            "ke-atur-agen-coding",
+            "menu-otomasi",
         ] {
             assert!(!window.has(held), "{held} masih ada di {page}");
         }
@@ -420,6 +423,9 @@ fn held_parts_are_named_once_and_offered_nowhere(cx: &mut TestAppContext) {
         "minta-izin",
         "hentikan-otomasi",
         "kerja-connector-baru",
+        "kerja-di-tambah",
+        "pantau-di-tambah",
+        "hubungkan-layanan",
     ] {
         assert!(!window.has(held), "{held} masih ada di halaman jadwal");
     }

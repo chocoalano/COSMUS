@@ -1134,7 +1134,7 @@ fn an_app_that_is_not_allowed_yet_offers_no_dead_end() {
     room.finished(&task, "Belum ada bahannya.", 2);
     let news = room.news(2);
     let last = news.last().unwrap();
-    assert!(last.text.contains("Izinkan Slack dulu di halaman Workflow di komputer"), "{}", last.text);
+    assert!(last.text.contains("Izinkan Slack dulu di halaman Otomasi di komputer"), "{}", last.text);
     assert_eq!(last.acts(), [Act::AcceptResult]);
 }
 

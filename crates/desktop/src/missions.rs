@@ -1,4 +1,4 @@
-//! Pekerjaan dengan connector di halaman Workflow: menulis tujuannya, menyetujuinya satu kali, menjawab panggilan yang
+//! Pekerjaan dengan connector di halaman Otomasi: menulis tujuannya, menyetujuinya satu kali, menjawab panggilan yang
 //! ditanyakan, dan mengikuti jalannya. Yang menilai dan mengirim panggilannya ada di `cosmus_app_core`, bukan di sini.
 //! Aturannya di `docs/06-security.md` bagian "Connectors".
 
@@ -19,7 +19,7 @@ use cosmus_presence::{Act, Reason};
 use gpui::{AnyElement, ClickEvent, Context, Div, Entity, SharedString, Task, Window, div, prelude::*, px};
 
 use crate::{
-    control::Kept,
+    control::{Kept, finish_label, finish_look, report},
     feed::Feed,
     flows::{FlowDesk, Shown, row, step_list},
     review::{Review, detail, literal},
@@ -48,7 +48,7 @@ const APART: &str = "Sesudah isi dari satu connector dibaca, setiap panggilan ke
 const WAYS_TO_STOP: &str = "Pekerjaannya berhenti bila Anda menekan Hentikan pekerjaan atau Hentikan otomasi, mengunci \
                             komputernya, atau batasnya tercapai. Yang sudah dikirim ke connector tidak bisa ditarik lagi.";
 
-/// Bagian connector dari halaman Workflow.
+/// Bagian connector dari halaman Otomasi.
 pub(crate) struct MissionDesk {
     goal: Entity<TextField>,
     /// Connector yang dipilih, menurut urutan dipilihnya.
@@ -846,8 +846,8 @@ impl Shell {
         let (project_id, task_id) = (run.project_id.clone(), run.task_id.clone());
         let result = button(
             "hasil-connector",
-            if run.is_running { "Lihat tugasnya" } else { "Lihat hasilnya" },
-            if run.is_running { Look::Plain } else { Look::Secondary },
+            finish_label(run.is_running, run.report.is_some()),
+            finish_look(run.is_running, run.report.is_some()),
             is_ready,
             cx.listener(move |shell, _, window, cx| {
                 shell.open_task(project_id.clone(), task_id.clone(), window, cx);
@@ -895,6 +895,7 @@ impl Shell {
                 ),
             ))
             .child(div().flex().flex_wrap().gap_3().children(cancel).children(review).child(result))
+            .children(run.report.as_deref().map(|text| report("connector-laporan", text)))
             .when(calls.is_empty(), |panel| {
                 panel.child(muted("connector-tanpa-panggilan", "Belum ada panggilan yang dipilih AI."))
             })

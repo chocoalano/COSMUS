@@ -497,6 +497,20 @@ Dua puluh lima kontrolnya dimatikan satu per satu pada 28 Desember 2026. Dua pul
 
 Yang belum terbukti: tandanya di layar sungguhan, dan chat Telegram yang sungguhan.
 
+### Halaman Otomasi, laporan sesi, dan daftar isi Pengaturan
+
+Diubah pada 28 Desember 2026, sesudah pemeriksaan layar menemukan tiga hal: Kendali AI dan Pantau layar tersembunyi di bawah daftar izin sebuah aplikasi, laporan sesi hanya ada di Tugas, dan Pengaturan terlalu panjang untuk dicari.
+
+| Yang diperiksa | Hasil |
+| --- | --- |
+| Halaman Otomasi tanpa aplikasi | Keempat pekerjaannya terlihat, menyebut yang kurang, dan tombolnya menuju langkah berikutnya |
+| Izin pertama sebuah aplikasi | Halamannya pindah ke Kendali AI, dan pilihan bagiannya terlihat di atas |
+| Sesi Kendali AI dan pekerjaan connector yang selesai | Laporannya terbaca di halamannya sendiri dan sama dengan hasil di Tugas |
+| Daftar isi Pengaturan di 1280 dan 720 dp | Bagian yang dituju terlihat seluruh tombolnya |
+| Profil uji coba | Tidak punya menu Otomasi, dan tidak ada satu pun pekerjaannya yang ditawarkan |
+
+Diuji lewat database dan layar (`storage_sqlite/tests/{kendali,connector}.rs`, `desktop/tests/{otomasi,kendali,pantau,connector,usulan,panduan,kantor,uji_coba}.rs`) dengan aplikasi, model, dan layanan tiruan. Tampilannya dilihat pada gambar yang dirender dari aplikasinya, di 1280 dan 720 piksel dengan tema terang dan gelap. Kontrol keamanan tidak berubah: semua persetujuan, batas, dan penolakannya sama.
+
 ### Kotak masuk dan notifikasi
 
 | Yang diuji | Hasil |
@@ -649,6 +663,7 @@ cargo run -p cosmus-desktop --example gambar -- /tmp/layar siap     # gambar tug
 cargo run -p cosmus-desktop --example gambar -- /tmp/layar bahan    # gambar hasil tanpa bahan dan tugas lanjutannya
 cargo run -p cosmus-desktop --example gambar -- /tmp/layar inbox    # gambar layar Kotak masuk saja
 cargo run -p cosmus-desktop --example gambar -- /tmp/layar telegram # gambar layar Telegram saja
+cargo run -p cosmus-desktop --example gambar -- /tmp/layar fitur    # gambar Otomasi, Kendali AI, Pantau layar, Pengaturan, dan Connectors
 cargo run -p cosmus-platform-bridge --example sesi                  # kunci layar selama program berjalan
 cargo run --release -p cosmus-desktop --features baseline           # waktu frame pertama
 ```
@@ -685,6 +700,7 @@ Hasil per 26 Desember 2026 untuk profil di [12-pilot-macos.md](12-pilot-macos.md
 - Memorinya 86 MB. CPU-nya sekitar 10% sampai 16% dari satu inti selama perkenalan sistem beranimasi.
 - Aplikasi dan semua pustaka C di dalamnya dikompilasi untuk macOS 14.0, dan runtime model untuk 13.3. Skripnya menghentikan perakitan bila ada yang lebih baru. Belum pernah dibuka di macOS 14 sampai 26.
 - Paket tidak memuat nilai referensi lisensi dan kunci penerbit. Skripnya juga menolak paket yang memuat jalur komputer perakit.
+- Saat GitHub tidak punya mesin Apple Silicon, workflow `rilis` bisa dijalankan dengan `mesin_macos: macos-26-intel`. Tesnya lalu berjalan di macOS Intel, tanpa runtime model lokal, dan paketnya dikompilasi silang untuk Apple Silicon. Keterangan paketnya menulis "Mac Intel, belum pernah dibuka di Apple Silicon". Skripnya menolak cara ini untuk `--distribusi` dan `--tanpa-notarisasi`, dan rilis dari tag selalu memakai Apple Silicon.
 
 ### Pembaruan dari dalam aplikasi
 

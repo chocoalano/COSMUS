@@ -1067,8 +1067,7 @@ impl Shell {
                     pick(format!("workflow-tujuan-{index}"), name, is_chosen, cx, change)
                 });
                 let options: Vec<_> = options.collect();
-                let none = "Belum ada workflow aktif tanpa pertanyaan. Susun dan aktifkan dulu di Tugas, bagian \
-                            Workflow dan jadwal.";
+                let none = "Belum ada workflow aktif tanpa pertanyaan. Susun dan aktifkan dulu di Otomasi.";
                 Some(if options.is_empty() {
                     line("tanpa-workflow", none).into_any_element()
                 } else {

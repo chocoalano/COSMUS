@@ -1,4 +1,4 @@
-//! Pantau layar di halaman Workflow: memilih tempat, syarat, dan lamanya, menyetujuinya satu kali, lalu mengikutinya.
+//! Pantau layar di halaman Otomasi: memilih tempat, syarat, dan lamanya, menyetujuinya satu kali, lalu mengikutinya.
 //! Yang melihat dan menilai syaratnya ada di `cosmus_app_core`, bukan di sini. Aturannya di `docs/06-security.md`
 //! bagian "Pantau layar".
 
@@ -277,7 +277,7 @@ impl Shell {
                 (_, None) => "Pilih yang dipantau",
                 (_, Some(_)) => "Lihat lagi",
             },
-            if places.is_some() { Look::Plain } else { Look::Secondary },
+            if places.is_some() { Look::Plain } else { Look::Primary },
             is_ready,
             cx.listener(move |shell, _, window, cx| shell.find_places(id.clone(), window, cx)),
         );

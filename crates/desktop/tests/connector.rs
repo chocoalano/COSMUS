@@ -312,6 +312,8 @@ fn one_approval_carries_a_goal_to_its_report(cx: &mut TestAppContext) {
     window.click("jawaban-1");
     window.wait_for("Dari Catatan");
     window.wait_for("PENANDA: rapat jam 9");
+    window.wait_for("Laporannya");
+    window.wait_for("Rapat jam 9.");
     window.click("hasil-connector");
     window.wait(Screen::Tasks);
     window.wait_for("Rapat jam 9.");
@@ -402,6 +404,29 @@ fn an_unanswered_call_ends_the_work(cx: &mut TestAppContext) {
     assert_eq!(run.code.as_deref(), Some("CONNECTOR_UNANSWERED"));
     window.wait_for("tidak dijawab dalam lima menit");
     assert!(mcp.calls().is_empty());
+}
+
+/// Kartu di halaman Otomasi mengikuti keadaannya: menghubungkan dulu, atau langsung menulis tujuannya.
+#[gpui::test]
+fn the_service_card_leads_to_the_next_step(cx: &mut TestAppContext) {
+    let (mut window, _) = opened(&[], cx);
+    window.wait_for("Belum ada layanan yang siap dipakai.");
+    assert!(!window.has("kerja-layanan"));
+    window.click("hubungkan-layanan");
+    window.wait(Screen::Settings);
+    window.wait_for("Belum ada connector.");
+}
+
+#[gpui::test]
+fn the_service_card_opens_the_form_when_one_is_ready(cx: &mut TestAppContext) {
+    let (mut window, _) = connected(&[], cx);
+    until("kartunya mengikuti", || window.has("kerja-layanan"));
+    assert!(!window.has("hubungkan-layanan"));
+    window.assert_hidden("Belum ada layanan yang siap dipakai.");
+    window.click("kerja-layanan");
+    window.fill("tujuan-connector", GOAL);
+    window.click("tinjau-connector");
+    window.wait_for("Izinkan AI bekerja dengan Catatan?");
 }
 
 /// Tanpa connector yang siap, halamannya menunjukkan jalannya.

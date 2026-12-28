@@ -29,11 +29,9 @@ pub fn trial(camera: &mut Camera) {
     camera.each(&back, "40-sambutan");
 
     let window = camera.open(&back, wide());
-    camera.tab(window, 1);
-    camera.press(window, "enter");
+    camera.press(window, "tab enter");
     camera.cx.simulate_input(window.into(), "Sitti Rahma Wulandari Kusumaningrum");
-    camera.tab(window, 2);
-    camera.press(window, "enter");
+    camera.press(window, "tab tab enter");
     camera.shoot_later(window, "41-identitas");
 
     let app = &back.app;
@@ -46,8 +44,7 @@ pub fn trial(camera: &mut Camera) {
     app.save_evidence(&evidence, &back.data.join("bukti.pdf")).unwrap();
     camera.each(&back, "44-bukti");
     let window = camera.open(&back, wide());
-    camera.tab(window, 4);
-    camera.press(window, "enter");
+    camera.press(window, "tab tab tab tab enter");
     camera.shoot_later(window, "45-sebelum-kirim");
     app.chat_was_opened(&evidence, true).unwrap();
     camera.each(&back, "46-menunggu");
@@ -96,12 +93,10 @@ fn office(camera: &mut Camera, back: &Backstage) {
     });
     let weekly = Timing::new(Repeat::Weekly(vec![1, 4]), 8, 30, "Asia/Jakarta").unwrap();
     app.create_schedule(&board().projects[0].id, &task, &weekly, true, &new_id()).unwrap();
-    // Dari awal layar Tugas: header, sembilan menu, lalu tombol Jadwal.
     let window = camera.open(back, wide());
     camera.turn_to(window, Screen::Tasks);
     camera.shoot_later(window, "48-tugas");
-    camera.tab(window, 12);
-    camera.press(window, "enter");
+    camera.enter(window, "ke-workflow");
     camera.wait(window, Screen::Workflows);
     camera.shoot_later(window, "48-jadwal");
     for (screen, name) in [

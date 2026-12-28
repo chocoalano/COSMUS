@@ -317,7 +317,9 @@ fn one_approval_makes_one_ordinary_task() {
     let again = desk.start(&desk.mission(), &job.run_id, &HERE).unwrap();
     assert_eq!(again, task, "permintaan yang sama tidak membuat pekerjaan kedua");
     assert_eq!(desk.studio.count("connector_missions"), 1);
+    assert_eq!(desk.mission_of(&job.run_id).report, None, "belum ada laporan selama masih dikerjakan");
     desk.finish(&job.run_id);
+    assert_eq!(desk.mission_of(&job.run_id).report.as_deref(), Some("Rapatnya jam 9."));
     assert_eq!(desk.studio.seen(&task).status, TaskStatus::Review);
 }
 
