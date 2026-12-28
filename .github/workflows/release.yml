@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       mesin_macos:
-        description: Mesin macOS. Intel hanya untuk kandidat internal, saat mesin Apple Silicon tidak didapat.
+        description: Mesin perakit macOS. Intel hanya untuk kandidat internal, saat mesin Apple Silicon tidak didapat.
         type: choice
         options: [macos-26, macos-26-intel]
         default: macos-26
@@ -94,9 +94,9 @@ jobs:
         run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
       - run: scripts/check.sh code
 
-  # Tag tidak punya pilihan, jadi selalu diperiksa dan dirakit di Apple Silicon.
-  # Dibagi, karena mesin Intel tidak selesai dalam satu jam lebih bila semuanya berurutan. Bagian ketiga memuat semua crate
-  # yang tidak disebut, sehingga tidak ada yang terlewat.
+  # COSMUS hanya mendukung Apple Silicon, dan tes jendela serta penjaganya tidak bisa lulus di Intel. Jadi pemeriksaannya
+  # selalu di Apple Silicon, dan pilihan mesin hanya berlaku untuk perakitan. Tag selalu dirakit di Apple Silicon.
+  # Dibagi supaya berjalan bersamaan. Bagian ketiga memuat semua crate yang tidak disebut, sehingga tidak ada yang terlewat.
   code-macos:
     strategy:
       fail-fast: false
@@ -106,7 +106,7 @@ jobs:
           - code cosmus-desktop
           - code --kecuali cosmus-app-core cosmus-desktop
           - pilot
-    runs-on: ${{ inputs.mesin_macos || 'macos-26' }}
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

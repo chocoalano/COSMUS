@@ -721,7 +721,7 @@ Hasil per 26 Desember 2026 untuk profil di [12-pilot-macos.md](12-pilot-macos.md
 - Memorinya 86 MB. CPU-nya sekitar 10% sampai 16% dari satu inti selama perkenalan sistem beranimasi.
 - Aplikasi dan semua pustaka C di dalamnya dikompilasi untuk macOS 14.0, dan runtime model untuk 13.3. Skripnya menghentikan perakitan bila ada yang lebih baru. Belum pernah dibuka di macOS 14 sampai 26.
 - Paket tidak memuat nilai referensi lisensi dan kunci penerbit. Skripnya juga menolak paket yang memuat jalur komputer perakit.
-- Saat GitHub tidak punya mesin Apple Silicon, workflow `rilis` bisa dijalankan dengan `mesin_macos: macos-26-intel`. Tesnya lalu berjalan di macOS Intel, tanpa runtime model lokal, dan paketnya dikompilasi silang untuk Apple Silicon. Keterangan paketnya menulis "Mac Intel, belum pernah dibuka di Apple Silicon". Skripnya menolak cara ini untuk `--distribusi` dan `--tanpa-notarisasi`, dan rilis dari tag selalu memakai Apple Silicon.
+- Saat GitHub tidak punya mesin Apple Silicon, workflow `rilis` bisa dijalankan dengan `mesin_macos: macos-26-intel`. Yang pindah hanya perakitannya, dan paketnya dikompilasi silang untuk Apple Silicon. Tesnya tetap di Apple Silicon, karena tes jendela dan penjaga tidak bisa lulus di Intel. Keterangan paketnya menulis "Mac Intel, belum pernah dibuka di Apple Silicon". Skripnya menolak cara ini untuk `--distribusi` dan `--tanpa-notarisasi`, dan rilis dari tag selalu memakai Apple Silicon.
 
 ### Pembaruan dari dalam aplikasi
 

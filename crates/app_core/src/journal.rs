@@ -7,6 +7,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
+    time::Duration,
 };
 
 use cosmus_storage_sqlite::prepare_dir;
@@ -168,7 +169,11 @@ impl Journal {
         options.append(true).create(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        writeln!(options.open(current)?, "{line}")?;
+        let mut file = options.open(current)?;
+        writeln!(file, "{line}")?;
+        // Umurnya dibandingkan dengan jam COSMUS, jadi waktunya juga dari sana. Jam sistem berkas bisa berbeda, dan
+        // selisih dua minggu membuat tiap baris menghapus baris sebelumnya.
+        file.set_modified(std::time::UNIX_EPOCH + Duration::from_millis(now_ms.try_into()?))?;
         Ok(())
     }
 
@@ -231,6 +236,19 @@ mod tests {
         for name in EVENTS.iter().filter(|name| **name != "part.crashed") {
             assert!(names.iter().any(|written| written == name), "{name} tidak pernah dicatat");
         }
+    }
+
+    /// Umurnya dihitung dari waktu kejadiannya, bukan dari jam yang dipakai sistem berkas.
+    #[test]
+    fn a_new_line_never_erases_the_one_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::new(dir.path());
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+        let ahead = i64::try_from(now.as_millis()).unwrap() + 2 * LIFE_MS;
+        journal.failure(ahead, "order.failed", "STORAGE");
+        journal.note(ahead + 1, "copy.made");
+        let text = journal.text();
+        assert!(text.contains("order.failed") && text.contains("copy.made"), "{text}");
     }
 
     #[test]
