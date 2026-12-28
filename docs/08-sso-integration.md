@@ -40,6 +40,8 @@ Tanpa `--app cosmus`, semua akun terverifikasi bisa masuk dan `userinfo` tidak m
 
 Tiga port dipilih di bawah 32768 agar tidak bertabrakan dengan port sementara di Linux, macOS, dan Windows, dan dibuat berjauhan agar satu rentang yang dipesan sistem tidak menutup semuanya. Port acak tidak bisa dipakai karena ESAS mencocokkan `redirect_uri` sama persis, termasuk port.
 
+Firewall di depan SSO-AUTH harus meloloskan `redirect_uri` yang berisi alamat loopback di `GET /oauth/authorize` dan `POST /api/oauth/token`. Aturan bawaan yang menolak `http://` diikuti alamat IP menghentikan login dengan 403 sebelum sampai ke SSO-AUTH. Pengecualiannya cukup untuk isian itu di dua rute itu, karena SSO-AUTH sendiri hanya menerima alamat yang terdaftar sama persis.
+
 Jika COSMUS diberi harga di ESAS, tenant yang lewat masa tenggang tidak lagi muncul di `userinfo` dan penggunanya terkunci. Client publik tidak bisa memakai halaman tagihan maupun API tagihan. Untuk rilis awal, daftarkan COSMUS tanpa harga.
 
 ## Alur masuk

@@ -488,6 +488,8 @@ Percakapan suara ditambahkan pada hari yang sama, dan diuji dengan mikrofon, pem
 
 Menu **Bicara dengan COSMUS** dan pintasan `⌃⌥⌘B` terbukti memanggil percakapannya, dan tidak tertukar dengan penghenti (`platform_bridge/tests/penghenti_macos.rs`).
 
+Delapan belas kontrol percakapannya dimatikan satu per satu di salinan terpisah. Tujuh belas tertangkap, satu di antaranya karena tesnya menggantung. Yang lolos, pemeriksaan kunci di layar saat pintasannya ditekan, berlebihan: layanannya sendiri menolak mendengarkan saat terkunci, dan sisa percakapannya hilang saat COSMUS terkunci. Pemeriksaannya dipertahankan supaya jendelanya langsung tampil untuk dibuka.
+
 macOS menyebut paket bahasa belum terpasang sampai aplikasinya sendiri memesannya, juga bila paketnya sudah ada di Mac itu. Versi sebelum ini tidak memesannya, sehingga bisa tetap meminta disiapkan. Pesanannya kini dibuat saat keadaannya diperiksa, tanpa mengunduh, dan terbukti dengan bahasa yang sudah ada di Mac uji.
 
 Suara bahasa Indonesia milik macOS terbukti menghasilkan bunyi ke berkas di Mac uji (`voice/tests/suara_macos.rs`). Program tanpa keterangan izin Mikrofon terbukti tidak pernah membukanya.

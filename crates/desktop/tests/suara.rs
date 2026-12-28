@@ -459,6 +459,9 @@ fn a_locked_cosmus_does_not_talk(cx: &mut TestAppContext) {
     window.settle();
     assert_eq!(window.back.voice.state().listens, 1);
     assert!(window.panel().is_none() && !window.has("percakapan"));
+    window.click("buka-kunci");
+    window.wait(Screen::Workspace);
+    assert!(window.has("percakapan") && !window.has("percakapan-tutup"), "tidak ada sisa percakapannya");
 }
 
 /// Percakapan, dikte, dan bacaan tidak pernah bersamaan.

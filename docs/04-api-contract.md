@@ -436,7 +436,7 @@ Event durabel membawa `sequence, workspace_id, type, occurred_at_ms, payload`. R
 | `UPDATE_NOT_A_PACKAGE`, `UPDATE_FORGED`, `UPDATE_DAMAGED`, `UPDATE_OTHER_MAKER` | 422 | Berkasnya bukan pembaruan COSMUS, bukan dari penerbitnya, atau tidak utuh. Minta berkas yang baru dari penerbit. Tidak ada yang berubah. |
 | `UPDATE_OTHER_APP`, `UPDATE_OTHER_MACHINE`, `UPDATE_OLD_SYSTEM`, `UPDATE_NOT_NEWER`, `UPDATE_OLDER_DATA` | 409 | Pembaruannya asli, tetapi bukan untuk COSMUS, perangkat, atau data ini. Sebutkan sebabnya. |
 | `UPDATE_BUSY`, `UPDATE_NOT_REPLACEABLE`, `UPDATE_OTHER_DISK`, `UPDATE_DISK_FULL`, `UPDATE_IO` | 409 | Aplikasinya belum bisa diganti. Sebutkan yang perlu dilakukan, seperti menunggu tugasnya selesai atau memindahkan COSMUS ke folder Aplikasi. |
-| `VOICE_UNAVAILABLE` | 409 | Mikrofonnya belum diizinkan, paket bahasanya belum ada, atau perangkatnya tidak mendukung. Arahkan ke bagian **Suara** di Pengaturan. |
+| `VOICE_UNAVAILABLE` | 409 | Mikrofonnya belum diizinkan, paket bahasanya belum ada, atau perangkatnya tidak mendukung. Sebutkan yang kurang, dengan tombol **Siapkan suara** bila bisa disiapkan. |
 
 Saat jadwal yang tidak menghasilkan pekerjaan menyimpan alasannya di `schedule_fires.code`. Selain kode di atas, alasannya adalah `late` (terlambat melewati batasnya), `still_waiting` (usulan sebelumnya belum diputuskan), `stopped` (orang menghentikan otomasi), `no_local_model` (tugasnya hanya disiapkan), atau `timing_unreadable` (zona waktunya tidak dikenal lagi).
 
