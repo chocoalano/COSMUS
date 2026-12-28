@@ -3,6 +3,7 @@
 #   scripts/check.sh                        semuanya
 #   scripts/check.sh policy                 format, dependency, dan batas crate (tanpa kompilasi)
 #   scripts/check.sh code [crate...]        clippy dan tes, untuk semua crate atau hanya yang disebut
+#   scripts/check.sh code --kecuali crate...  seperti `code`, untuk semua crate selain yang disebut
 #   scripts/check.sh pilot                  clippy dan tes profil uji coba macOS, yang tidak ikut di `code`
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -114,7 +115,9 @@ pilot() {
 
 code() {
   local packages=(--workspace) crate
-  if [ $# -gt 0 ]; then
+  if [ "${1:-}" = --kecuali ]; then
+    for crate in "${@:2}"; do packages+=(--exclude "$crate"); done
+  elif [ $# -gt 0 ]; then
     packages=()
     for crate in "$@"; do packages+=(-p "$crate"); done
   fi

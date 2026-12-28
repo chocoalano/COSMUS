@@ -95,16 +95,24 @@ jobs:
       - run: scripts/check.sh code
 
   # Tag tidak punya pilihan, jadi selalu diperiksa dan dirakit di Apple Silicon.
+  # Dibagi, karena mesin Intel tidak selesai dalam satu jam lebih bila semuanya berurutan. Bagian ketiga memuat semua crate
+  # yang tidak disebut, sehingga tidak ada yang terlewat.
   code-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        bagian:
+          - code cosmus-app-core
+          - code cosmus-desktop
+          - code --kecuali cosmus-app-core cosmus-desktop
+          - pilot
     runs-on: ${{ inputs.mesin_macos || 'macos-26' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: scripts/check.sh code
-      - name: Profil uji coba
-        run: scripts/check.sh pilot
+      - run: scripts/check.sh ${{ matrix.bagian }}
 
   macos:
     needs: [policy, code-macos]
