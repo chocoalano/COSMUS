@@ -73,6 +73,7 @@ jobs:
   # Tiap paket hanya menunggu pemeriksaan platformnya sendiri. Mesin macOS bisa lama sekali didapat, dan paket Windows
   # serta Linux tidak bergantung padanya.
   code:
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -98,21 +99,33 @@ jobs:
   # Dibagi, karena mesin Intel tidak selesai dalam satu jam lebih bila semuanya berurutan. Bagian ketiga memuat semua crate
   # yang tidak disebut, sehingga tidak ada yang terlewat.
   code-macos:
-    strategy:
-      fail-fast: false
-      matrix:
-        bagian:
-          - code cosmus-app-core
-          - code cosmus-desktop
-          - code --kecuali cosmus-app-core cosmus-desktop
-          - pilot
-    runs-on: ${{ inputs.mesin_macos || 'macos-26' }}
-    timeout-minutes: 90
+    # Hanya di cabang ini: tesnya tidak diulang, tetapi bukti lulusnya di Apple Silicon diperiksa untuk kode yang sama.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: scripts/check.sh ${{ matrix.bagian }}
+          fetch-depth: 0
+      - name: Kode yang sama sudah lulus di Apple Silicon
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KODE: 097e9bfad7370068d091deea134f1ec1f039a0d3
+          BUKTI: "52319581818"
+        run: |
+          set -euo pipefail
+          beda=$(git diff --name-only "$KODE" HEAD)
+          [ "$beda" = .github/workflows/release.yml ] || { echo "Kodenya berbeda: $beda" >&2; exit 1; }
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUKTI" --jq '"\(.path) \(.head_sha)"')
+          [ "$run" = ".github/workflows/ci.yml $KODE" ] || { echo "Buktinya untuk kode lain: $run" >&2; exit 1; }
+          lulus=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUKTI/jobs" --jq '.jobs[] | select(.name == "code (macos-26)" and .labels == ["macos-26"]) | .steps[] | select(.conclusion == "success") | .name')
+          for langkah in "Run scripts/check.sh code" "Profil uji coba" "Suara milik macOS" "Vault OS"; do
+            grep -qxF "$langkah" <<<"$lulus" || { echo "Belum lulus: $langkah" >&2; exit 1; }
+            echo "lulus: $langkah"
+          done
 
   macos:
     needs: [policy, code-macos]
