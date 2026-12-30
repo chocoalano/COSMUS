@@ -1,4 +1,4 @@
-; Installer per pengguna, tanpa hak administrator. Dirakit oleh scripts/rilis-windows.ps1 dengan Inno Setup 6.
+; Installer per pengguna, tanpa hak administrator. Dirakit oleh scripts/rilis-windows.sh dengan Inno Setup 6.
 #ifndef Versi
   #error Versi harus diisi lewat /DVersi
 #endif
@@ -24,9 +24,17 @@ SolidCompression=yes
 WizardStyle=modern
 ; Data kerja pengguna tidak dihapus saat aplikasinya dicopot.
 
+[InstallDelete]
+; COSMUS menolak folder runtime yang berisi file selain miliknya, misalnya sisa dari versi sebelumnya.
+Type: filesandordirs; Name: "{app}\runtime"
+
 [Files]
 Source: "{#Binari}"; DestDir: "{app}"; DestName: "cosmus.exe"; Flags: ignoreversion
 Source: "{#Lisensi}"; DestDir: "{app}"; DestName: "LISENSI-PIHAK-KETIGA.txt"; Flags: ignoreversion
+; Pustaka C++ milik Microsoft, yang dibutuhkan cosmus.exe dan runtime-nya. Tidak semua komputer memilikinya.
+Source: "{#Runtime}\msvcp140.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Runtime}\vcruntime140*.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Runtime}\*"; DestDir: "{app}\runtime"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\COSMUS"; Filename: "{app}\cosmus.exe"

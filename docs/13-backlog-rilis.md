@@ -37,7 +37,7 @@ Yang belum selesai pada 26 Desember 2026. Temuan audit dicatat di [11-remediasi-
 | R43 | Kunci rilis untuk pembaruan dari dalam aplikasi | Tanpa kunci itu, versi baru dipasang peserta dari paket baru. Membuatnya dijelaskan di [panduan pemilik produk](panduan/pemilik-produk.md#memperbarui-peserta). Build yang dirakit sebelum kuncinya ada tetap harus diganti lewat paket baru |
 | R44 | Kebijakan retensi, analisis kepentingan yang sah, dan DPIA sebagai dokumen tersendiri | Diperlukan sebelum uji coba diperluas. Minta pendapat penasihat hukum apakah juga menahan yang ini |
 | R45 | Uji penetrasi oleh orang lain | Risiko yang belum diketahui |
-| R46 | Paket Windows dan Linux | Lint, tes, dan perakitan paketnya lulus di CI. Belum pernah dibuka di perangkat sungguhan, runtime model lokalnya belum ada, dan paketnya tidak ditandatangani |
+| R46 | Paket Windows dan Linux | Lint, tes, dan perakitan paketnya lulus di CI. Belum pernah diuji di perangkat sungguhan, dan paketnya tidak ditandatangani. Model lokal sudah ada di Windows sejak 30 Desember 2026, dan belum ada di Linux |
 | R47 | Perbaikan `zbus` 5 untuk celah RUSTSEC-2026-0724, hanya di Linux | Program lain di sesi yang sama bisa memutus COSMUS dari D-Bus sampai dibuka lagi. Tidak ada data yang terbaca. Pemilik menerimanya pada 28 Desember 2026. Tinjau tiap kali GPUI atau `keyring` naik versi, lalu hapus pengecualiannya di `deny.toml` |
 | R47 | Pengujian dengan pembaca layar oleh penggunanya | Pohon aksesibilitasnya dites, pengalamannya belum |
 

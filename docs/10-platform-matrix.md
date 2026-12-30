@@ -1,6 +1,6 @@
 # 10 · Matriks platform
 
-Hasil pembuktian M0 sampai M9 per 26 Desember 2026. Dokumen ini hanya memuat yang benar-benar dijalankan. Kemampuan yang belum terbukti tidak boleh ditampilkan sebagai tersedia di aplikasi.
+Hasil pembuktian M0 sampai M9 per 26 Desember 2026, dan model lokal di Windows per 30 Desember 2026. Dokumen ini hanya memuat yang benar-benar dijalankan. Kemampuan yang belum terbukti tidak boleh ditampilkan sebagai tersedia di aplikasi.
 
 **Terbukti** berarti dijalankan di OS itu dan hasilnya diperiksa. **Sebagian** berarti ada bagian yang belum, dan disebut di catatannya. **Belum** berarti belum pernah dijalankan di OS itu.
 
@@ -25,11 +25,11 @@ Hasil pembuktian M0 sampai M9 per 26 Desember 2026. Dokumen ini hanya memuat yan
 | Menghitung input di aplikasi lain | Sebagian (25) | Belum ada adapter | Belum ada adapter |
 | Kunci otomatis saat OS terkunci | Sebagian (4) | Belum ada adapter | Belum ada adapter |
 | Bukti kehadiran | Sebagian (2) | Belum ada adapter | Belum ada adapter |
-| Sandbox runtime GGUF | Terbukti (3) | Belum ada adapter | Belum ada adapter |
-| Model lokal: katalog, unduhan, impor, uji load, dan pekerjaan offline | Terbukti (12) | Belum ada runtime | Belum ada runtime |
+| Sandbox runtime GGUF | Terbukti (3) | Terbukti di mesin CI (31) | Belum ada adapter |
+| Model lokal: katalog, unduhan, impor, uji load, dan pekerjaan offline | Terbukti (12) | Sebagian (31) | Belum ada runtime |
 | Impor Word, Excel, Markdown, dan teks, serta simpan hasil ke file | Terbukti (27) | Belum | Belum |
 | Impor PDF, termasuk halaman pindaian | Terbukti (27) | Belum ada adapter | Belum ada adapter |
-| Profil perangkat untuk perkiraan memori | Terbukti | Belum ada adapter | Baru ruang disk |
+| Profil perangkat untuk perkiraan memori | Terbukti | Terbukti di mesin CI (31) | Baru ruang disk |
 | Menolak root dan mematikan core dump | Sebagian (8) | Belum | Belum |
 | Mengikuti pilihan OS untuk mengurangi gerakan | Sebagian (9) | Belum | Belum ada adapter |
 | Otomasi: persetujuan, dua belas gerbang, dan jurnal | Terbukti (13) | Belum | Belum |
@@ -48,7 +48,7 @@ Hasil pembuktian M0 sampai M9 per 26 Desember 2026. Dokumen ini hanya memuat yan
 | Frasa singkat dan pemeriksaan kesiapan | Terbukti (29) | Belum | Belum |
 | Menandai tempatnya sebelum bertindak | Sebagian (29) | Belum ada adapter | Belum ada adapter |
 
-Di Windows dan Linux, crate `approval`, `presence`, `platform_bridge`, `notifications`, `workflow_engine`, `domain`, `local_runtime`, `secure_store`, dan `office_sim` lolos pemeriksaan tipe dari Mac. Itu hanya berarti kodenya bisa dikompilasi. Bila adapter belum ada, crate menjawab `Unavailable` atau `Unsupported` dan tidak melakukan apa pun.
+Di Windows dan Linux, crate `approval`, `presence`, `platform_bridge`, `notifications`, `workflow_engine`, `domain`, `local_runtime`, `secure_store`, dan `office_sim` lolos pemeriksaan tipe dari Mac. Itu hanya berarti kodenya bisa dikompilasi. Pengecualiannya runtime GGUF di Windows, yang sudah dijalankan di mesin CI (31). Bila adapter belum ada, crate menjawab `Unavailable` atau `Unsupported` dan tidak melakukan apa pun.
 
 ## Catatan macOS
 
@@ -643,6 +643,38 @@ GPU sengaja tidak dipakai. `llama-server` berjalan memakai Metal di dalam sandbo
 
 Dengan izin itu, runtime yang dibobol dapat menjangkau driver GPU di kernel dan layanan kompilasi shader. Untuk model kecil, CPU sudah menjawab lebih cepat dari kecepatan membaca. Tinjau lagi bila model besar terasa terlalu lambat.
 
+## Catatan Windows
+
+Mesin uji: Windows Server 2025 x64 milik GitHub Actions, 30 Desember 2026. Windows 11 di perangkat sungguhan belum dicoba.
+
+31. Rinciannya di bagian [Model lokal di Windows](#model-lokal-di-windows). ESAS, vault, dan jamnya tiruan, dan layarnya diuji dengan runtime tiruan. Yang belum dicoba: memasang model lewat jendela aslinya oleh orang.
+
+### Model lokal di Windows
+
+| Yang diuji | Hasil |
+| --- | --- |
+| Unduhan Qwen3 0.6B (639 MB) dari Hugging Face | Dijeda di 326 MB, dilanjutkan, lalu cocok dengan SHA-256 di katalog |
+| Satu tugas dengan sesi offline, dari model unduhan itu | Selesai. Token yang dihitung runtime dicatat: 409 masuk dan 20 keluar. |
+| Tes ini berperan sebagai runtime yang sudah dikuasai penyerang, di dalam sandbox | 19 percobaan ditolak, antara lain membaca data COSMUS, menulis berkas, membuka internet, dan menjalankan program. Yang berhasil hanya membaca modelnya, membaca kuncinya, dan membuka soketnya sendiri. |
+| Percobaan mengirim UDP dari dalam sandbox | Dari dalam tampak berhasil, tetapi Windows membuang paketnya. Tidak ada yang sampai ke penerima. |
+| Sandbox yang sama untuk pengguna biasa, tanpa hak administrator | Hasilnya sama |
+| Program lain merebut pipa yang mengantar kunci | Tidak menerima kuncinya, dan runtime tidak dipakai |
+| Runtime melewati batas memori atau waktu CPU | Dimatikan, dan sebabnya sampai ke COSMUS |
+| Satu file runtime diubah, ditambah, atau dihapus | Runtime tidak dijalankan |
+| COSMUS atau penjaganya dimatikan paksa | Runtime ikut mati |
+
+Hasil pengukuran memakai Qwen3 0.6B Q8_0 dan konteks 8.192 token, di mesin CI tanpa GPU dan dengan build pengembangan:
+
+| Ukuran | Hasil |
+| --- | --- |
+| Uji load, termasuk SHA-256 | 2,6 detik |
+| Satu tugas dari awal sampai selesai | 4,0 detik |
+| Melepas model | 1,1 detik |
+
+Untuk membuktikan tesnya bisa gagal, 9 perubahan yang masing-masing mematikan satu kontrol dijalankan satu per satu: AppContainer, penghapusan folder profil, penyegelan folder soket, larangan proses anak, pemeriksaan pembaca pipa, runtime mati bersama penjaganya, batas waktu CPU, batas memori, dan penghentian runtime yang menaruh berkas di folder soketnya. Semuanya tertangkap.
+
+Runtime hanya memakai CPU. Model yang lebih besar dari 0,6B belum dimuat di Windows, dan mutu jawabannya belum dinilai.
+
 ## Baseline desktop macOS
 
 Satu jendela kosong 1280×800, build rilis dengan shader yang dikompilasi saat aplikasi dibuka.
@@ -689,7 +721,7 @@ cargo run -p cosmus-platform-bridge --example sesi                  # kunci laya
 cargo run --release -p cosmus-desktop --features baseline           # waktu frame pertama
 ```
 
-CI di `.github/workflows/ci.yml` menjalankan pemeriksaan yang sama di macOS 26, Ubuntu 24.04, dan Windows Server 2025, dan ketiganya lulus pada 26 Desember 2026. Yang terbukti di sana adalah kompilasi, lint, tes, dan vault OS. Adapter layar macOS diuji pada jendela milik tesnya sendiri, tanpa aplikasi lain dan tanpa izin. Tabel di atas tetap **Belum** untuk Windows dan Linux sampai aplikasinya dibuka di perangkat sungguhan.
+CI di `.github/workflows/ci.yml` menjalankan pemeriksaan yang sama di macOS 26, Ubuntu 24.04, dan Windows Server 2025, dan ketiganya lulus pada 26 Desember 2026. Yang terbukti di sana adalah kompilasi, lint, tes, dan vault OS. Adapter layar macOS diuji pada jendela milik tesnya sendiri, tanpa aplikasi lain dan tanpa izin. Untuk Windows dan Linux, tabel di atas tetap **Belum** sampai aplikasinya dibuka di perangkat sungguhan, kecuali yang diberi catatan 31.
 
 ## Profil uji coba macOS
 

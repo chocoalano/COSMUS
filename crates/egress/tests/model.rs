@@ -203,7 +203,6 @@ fn a_file_that_is_not_pinned_cannot_be_named() {
     }
 }
 
-#[cfg(unix)]
 mod runtime {
     use std::sync::{Arc, atomic::AtomicBool};
 

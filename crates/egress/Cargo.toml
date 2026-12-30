@@ -23,6 +23,11 @@ thiserror.workspace = true
 tokio.workspace = true
 url.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+hyper.workspace = true
+hyper-util.workspace = true
+socket2.workspace = true
+
 [dev-dependencies]
 cosmus-egress = { path = ".", features = ["test-support"] }
 tempfile.workspace = true

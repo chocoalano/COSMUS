@@ -12,7 +12,11 @@ name = "sandbox_macos"
 harness = false
 
 [[test]]
-name = "penjaga_macos"
+name = "sandbox_windows"
+harness = false
+
+[[test]]
+name = "penjaga"
 harness = false
 
 [dependencies]
@@ -26,10 +30,16 @@ thiserror.workspace = true
 rustix.workspace = true
 tokio.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+cosmus-platform-bridge.workspace = true
+
 [dev-dependencies]
 cosmus-platform-bridge.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+socket2.workspace = true
 
 [lints]
 workspace = true

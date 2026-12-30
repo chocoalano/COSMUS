@@ -31,7 +31,12 @@ use cosmus_ai_gateway::NoModel;
 use cosmus_app_core::{AppService, LocalParts, Shelf};
 use cosmus_domain::{SessionState, work::Template};
 use cosmus_egress::{HubEgress, Limits, ProviderEgress};
-use cosmus_local_runtime::{catalog::ENTRIES, guard, launch::Guarded, manifest::Manifest};
+use cosmus_local_runtime::{
+    catalog::ENTRIES,
+    guard,
+    launch::Guarded,
+    manifest::{FOLDER, Manifest},
+};
 
 const INSTRUCTIONS: &str = "Tulis brief satu paragraf untuk promosi Kopi Susu Pagi, buka pukul 07.00.";
 
@@ -47,7 +52,7 @@ fn main() -> ExitCode {
     let program = arguments.next().unwrap_or_else(|| std::env::current_exe().expect("program ini"));
     let files = arguments
         .next()
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime/macos-arm64"));
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime").join(FOLDER));
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build();
     runtime.expect("tokio").block_on(work(&model, program, &files))
 }
@@ -60,7 +65,11 @@ async fn work(model: &Path, program: PathBuf, files: &Path) -> ExitCode {
     if let Some(entry) = entry {
         let id = app.download_model(entry.id).expect("unduhan diterima");
         let half = entry.needs.weights / 2;
-        until(app, |shelf| has_failed(shelf) || shelf.transfers[0].received >= half).await;
+        let shelf = until(app, |shelf| has_failed(shelf) || shelf.transfers[0].received >= half).await;
+        if has_failed(&shelf) {
+            println!("gagal           {:?}", shelf.transfers[0].transfer.error);
+            return ExitCode::FAILURE;
+        }
         app.pause_transfer(&id).expect("dijeda");
         tokio::time::sleep(Duration::from_secs(1)).await;
         println!("dijeda          {:.1} s, {} byte", started.elapsed().as_secs_f32(), received(app));

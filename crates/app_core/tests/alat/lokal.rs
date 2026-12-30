@@ -132,12 +132,12 @@ pub fn answered() -> Script {
 
 /// Platform tesnya punya runtime model.
 pub fn has_runtime() -> bool {
-    cfg!(unix) && std::env::var_os("TANPA_RUNTIME").is_none()
+    std::env::var_os("TANPA_RUNTIME").is_none()
 }
 
 impl Launcher for FakeRuntime {
     fn is_supported(&self) -> bool {
-        // `TANPA_RUNTIME=1` meniru Windows di komputer lain, supaya tes layarnya bisa diperiksa sebelum dikirim.
+        // `TANPA_RUNTIME=1` meniru platform tanpa runtime, supaya tes layarnya bisa diperiksa sebelum dikirim.
         has_runtime() && !self.is_missing.load(SeqCst)
     }
 

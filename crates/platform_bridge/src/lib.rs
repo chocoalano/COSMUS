@@ -43,6 +43,8 @@ mod takeover;
 mod unread;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod windows_cage;
 
 use std::{fmt, ops::Range};
 
@@ -62,6 +64,8 @@ pub use native::{NativeAgenda, StopSwitch};
 pub use nothing::Nothing;
 pub use process::{forbid_core_dumps, is_elevated};
 pub use unread::unread_reason;
+#[cfg(windows)]
+pub use windows_cage::{Cage, CageEnd, Caged};
 
 /// Judul panel melayang COSMUS. Dipakai untuk mengenali jendelanya sendiri.
 pub const PANEL: &str = "COSMUS sedang bekerja";

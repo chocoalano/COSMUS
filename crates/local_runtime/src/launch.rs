@@ -14,6 +14,7 @@ use crate::{
     guard::{Ending, Plan, remove_socket},
     guarded,
     manifest::{Manifest, hex},
+    real,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -119,10 +120,10 @@ fn finish(mut child: Child, socket: &Path) {
     }
 }
 
-/// Penjaga tanpa kode keluar dimatikan paksa dan tidak sempat membereskan apa pun. Dipanggil begitu statusnya terbaca,
-/// sebelum nomor prosesnya bisa dipakai proses lain.
+/// Penjaga tanpa kode keluar miliknya sendiri dimatikan paksa dan tidak sempat membereskan apa pun. Dipanggil begitu
+/// statusnya terbaca, sebelum nomor prosesnya bisa dipakai proses lain.
 fn clean_up(guard: u32, status: ExitStatus, socket: &Path) {
-    if status.code().is_none() {
+    if Ending::known(status).is_none() {
         end_group(guard);
         remove_socket(socket);
     }
@@ -136,6 +137,7 @@ fn end_group(id: u32) {
     }
 }
 
+/// Job object-nya sudah mematikan runtime begitu penjaganya hilang.
 #[cfg(not(unix))]
 fn end_group(_: u32) {}
 
@@ -144,10 +146,10 @@ pub fn fresh_key() -> Result<SecretString, LaunchError> {
     random().map(SecretString::from)
 }
 
-/// Letak socket di folder baru berizin 0700, di bawah `base`. Path Unix socket di macOS paling panjang 103 byte,
-/// jadi foldernya tidak diletakkan di folder data.
+/// Letak socket di folder baru di bawah `base`, yang hanya bisa dibuka pengguna ini. Path Unix socket paling panjang 103
+/// byte di macOS dan 107 di Windows, jadi foldernya tidak diletakkan di folder data.
 pub fn fresh_socket(base: &Path) -> Result<PathBuf, LaunchError> {
-    let base = base.canonicalize().map_err(|_| LaunchError::Failed)?;
+    let base = real(base).map_err(|_| LaunchError::Failed)?;
     let folder = base.join(format!("cosmus-{}", &random()?[..16]));
     private_folder(&folder).map_err(|_| LaunchError::Failed)?;
     Ok(folder.join("r.sock"))
@@ -164,6 +166,7 @@ fn private_folder(folder: &Path) -> io::Result<()> {
     std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(folder)
 }
 
+/// Izinnya diwarisi dari folder sementara milik pengguna.
 #[cfg(not(unix))]
 fn private_folder(folder: &Path) -> io::Result<()> {
     fs::create_dir(folder)

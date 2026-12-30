@@ -48,9 +48,15 @@ for package in sorted(packages, key=lambda package: package["name"]):
 out = sys.stdout
 out.reconfigure(encoding="utf-8", newline="\n")
 out.write("COSMUS memakai pustaka berikut. Setiap teks lisensi berlaku untuk pustaka yang disebut di atasnya.\n")
-for folder, label in ((ROOT / "assets/icons/LICENSE", "Ikon Lucide"), (ROOT / "runtime/macos-arm64/LICENSE", "llama.cpp")):
-    if folder.exists():
-        texts.setdefault(folder.read_text(encoding="utf-8").strip(), []).append(label)
+others = [("assets/icons/LICENSE", "Ikon Lucide")]
+if "apple" in args.target:
+    others += [("runtime/macos-arm64/LICENSE", "llama.cpp")]
+if "windows" in args.target:
+    others += [("runtime/windows-x64/LICENSE", "llama.cpp"), ("runtime/windows-x64/LICENSE-LLVM-OpenMP", "LLVM OpenMP")]
+for path, label in others:
+    path = ROOT / path
+    if path.exists():
+        texts.setdefault(path.read_text(encoding="utf-8").strip(), []).append(label)
 for text, labels in texts.items():
     out.write(f'\n{"=" * 100}\n{", ".join(dict.fromkeys(labels))}\n{"=" * 100}\n\n{text}\n')
 if bare:

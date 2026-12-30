@@ -1,14 +1,20 @@
 //! Proses penjaga. COSMUS menjalankan dirinya sendiri sebagai penjaga, dan penjaga menjalankan runtime di dalam
 //! sandbox. Penjaga memasang batas sumber daya, memeriksa manifest, mengawasi memori, lalu mematikan runtime begitu
 //! pipa dari COSMUS tertutup. Pipa itu juga tertutup saat COSMUS dimatikan paksa. Bila penjaganya sendiri yang
-//! dimatikan paksa, COSMUS mematikan runtime. Bila keduanya hilang, runtime melepas modelnya setelah menganggur.
+//! dimatikan paksa, COSMUS mematikan runtime di macOS, dan Windows mematikannya sendiri di Windows. Bila di macOS
+//! keduanya hilang, runtime melepas modelnya setelah menganggur.
+
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
 
 use std::{
     ffi::{OsStr, OsString},
     fs,
-    io::{self, BufRead, Read, Write},
+    io::{self, BufRead, Read},
     path::{Path, PathBuf},
-    process::{Child, ExitStatus, Stdio},
+    process::ExitStatus,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -17,11 +23,11 @@ use std::{
     time::Duration,
 };
 
-use crate::{
-    Launch,
-    manifest::{Manifest, SERVER},
-    sandboxed,
-};
+#[cfg(unix)]
+use self::unix::{Server, key_file, prepare};
+#[cfg(windows)]
+use self::windows::{Server, key_file, prepare};
+use crate::manifest::Manifest;
 
 /// Argumen pertama yang membuat COSMUS berjalan sebagai penjaga.
 pub const ARGUMENT: &str = "--penjaga-runtime";
@@ -29,8 +35,6 @@ const WATCH_EVERY: Duration = Duration::from_millis(100);
 /// Pengawas yang tidak bisa membaca memori selama ini mematikan runtime-nya.
 const BLIND_CHECKS: u32 = 20;
 const KEY_BYTES: u64 = 256;
-#[cfg(unix)]
-const OPEN_FILES: u64 = 64;
 /// Lebih lama dari waktu menganggur terpanjang yang bisa dipilih, jadi COSMUS selalu lebih dulu.
 const SLEEP_SECONDS: &str = "3900";
 
@@ -44,7 +48,7 @@ pub struct Plan {
     pub socket: PathBuf,
     pub context: u32,
     pub threads: usize,
-    /// Memori fisik dalam byte.
+    /// Memori proses dalam byte.
     pub memory_limit: u64,
     /// Waktu CPU seluruh utas selama proses hidup.
     pub cpu_seconds: u64,
@@ -79,7 +83,7 @@ impl Plan {
         let mut arguments: Vec<OsString> = vec!["-m".into(), self.model.clone().into()];
         arguments.extend(["--host".into(), self.socket.clone().into()]);
         // Kuncinya datang lewat pipa, sehingga tidak ada di daftar proses maupun di disk.
-        arguments.extend(["--api-key-file", "/dev/fd/0"].map(OsString::from));
+        arguments.extend(["--api-key-file".into(), key_file(&self.socket)]);
         let (context, threads) = (self.context.to_string(), self.threads.to_string());
         arguments.extend(["-c", &context, "--threads", &threads].map(OsString::from));
         arguments.extend(
@@ -132,15 +136,18 @@ impl Ending {
         }
     }
 
+    /// `None` bila penjaganya dimatikan paksa.
+    pub(crate) fn known(status: ExitStatus) -> Option<Self> {
+        status.code().and_then(|code| Self::ALL.into_iter().find(|it| i32::from(it.code()) == code))
+    }
+
     pub(crate) fn of(status: ExitStatus) -> Self {
-        let known =
-            status.code().and_then(|code| Self::ALL.into_iter().find(|it| i32::from(it.code()) == code));
-        known.unwrap_or(Self::NotStarted)
+        Self::known(status).unwrap_or(Self::NotStarted)
     }
 }
 
 /// Dipanggil paling awal di `main`, sebelum konfigurasi, data, atau jendela disentuh. `None` berarti proses ini bukan
-/// penjaga. `memory_of` membaca memori fisik satu proses.
+/// penjaga. `memory_of` membaca memori satu proses.
 pub fn run_if_asked(manifest: Option<Manifest>, memory_of: fn(u32) -> Option<u64>) -> Option<u8> {
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
     let (first, rest) = arguments.split_first()?;
@@ -166,13 +173,20 @@ fn attempt(plan: &Plan, manifest: &Manifest, memory_of: fn(u32) -> Option<u64>) 
     }
     drop(pipe);
     let stop = Stop::default();
-    if listen(&stop).is_err() || limit(plan).is_err() {
+    if prepare(plan, &stop).is_err() {
         return Ending::NotStarted;
     }
     if !manifest.matches(&plan.runtime) {
         return Ending::Damaged;
     }
-    start(plan, &key).map_or(Ending::NotStarted, |child| watch(child, plan.memory_limit, memory_of, &stop))
+    let closed = stop.clone();
+    thread::spawn(move || {
+        // Tidak ada yang dikirim lagi. Pembacaan ini selesai saat pipanya tertutup.
+        let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+        closed.ask();
+    });
+    Server::start(plan, &key, &stop)
+        .map_or(Ending::NotStarted, |server| watch(server, plan.memory_limit, memory_of, &stop))
 }
 
 /// Folder socket dibuat untuk satu start, jadi ikut dihapus.
@@ -201,89 +215,22 @@ impl Stop {
         self.is_asked.store(true, Ordering::Release);
         self.watcher.unpark();
     }
-}
 
-/// Dikirim ke semua proses bernama `cosmus` oleh `killall`, dan ke semua proses pengguna saat ia keluar dari OS.
-#[cfg(unix)]
-fn listen(stop: &Stop) -> io::Result<()> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_io().build()?;
-    let inside = runtime.enter();
-    let (mut ended, mut interrupted, mut hung_up) =
-        (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?, signal(SignalKind::hangup())?);
-    drop(inside);
-    let stop = stop.clone();
-    thread::spawn(move || {
-        runtime.block_on(async {
-            tokio::select! {
-                _ = ended.recv() => {}
-                _ = interrupted.recv() => {}
-                _ = hung_up.recv() => {}
-            }
-        });
-        stop.ask();
-    });
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn listen(_: &Stop) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
-/// Berlaku untuk penjaga dan diwarisi runtime. Batas atasnya ikut turun, sehingga tidak bisa dinaikkan lagi.
-#[cfg(unix)]
-fn limit(plan: &Plan) -> io::Result<()> {
-    use rustix::process::{Resource, Rlimit, nice, setrlimit};
-    let limits = [
-        (Resource::Cpu, plan.cpu_seconds),
-        (Resource::Fsize, 0),
-        (Resource::Core, 0),
-        (Resource::Nofile, OPEN_FILES),
-    ];
-    for (resource, most) in limits {
-        setrlimit(resource, Rlimit { current: Some(most), maximum: Some(most) })?;
+    fn is_asked(&self) -> bool {
+        self.is_asked.load(Ordering::Acquire)
     }
-    // Antarmuka tetap lebih dulu dari model.
-    nice(5)?;
-    Ok(())
 }
 
-#[cfg(not(unix))]
-fn limit(_: &Plan) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
-fn start(plan: &Plan, key: &[u8]) -> Option<Child> {
-    let (binary, arguments) = (plan.runtime.join(SERVER), plan.server_arguments());
-    let launch = Launch { binary: &binary, model: &plan.model, socket: &plan.socket, arguments: &arguments };
-    // Keluarannya bisa memuat isi pekerjaan, jadi tidak ditampung di mana pun.
-    let mut command = sandboxed(&launch).ok()?;
-    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
-    let is_sent = child.stdin.take().is_some_and(|mut pipe| pipe.write_all(key).is_ok());
-    if !is_sent {
-        end(&mut child);
-        return None;
-    }
-    Some(child)
-}
-
-fn watch(mut child: Child, memory_limit: u64, memory_of: fn(u32) -> Option<u64>, stop: &Stop) -> Ending {
-    let closed = stop.clone();
-    thread::spawn(move || {
-        // Tidak ada yang dikirim lagi. Pembacaan ini selesai saat pipanya tertutup.
-        let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
-        closed.ask();
-    });
+fn watch(mut server: Server, memory_limit: u64, memory_of: fn(u32) -> Option<u64>, stop: &Stop) -> Ending {
     let mut blind = 0;
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return exited(status),
+        match server.ending() {
+            Ok(Some(ending)) => return ending,
             Ok(None) => {}
             Err(_) => blind = BLIND_CHECKS,
         }
-        let ending = match memory_of(child.id()) {
-            _ if stop.is_asked.load(Ordering::Acquire) => Some(Ending::Stopped),
+        let ending = match memory_of(server.id()) {
+            _ if stop.is_asked() => Some(Ending::Stopped),
             Some(memory) if memory > memory_limit => Some(Ending::OverMemory),
             Some(_) => {
                 blind = 0;
@@ -295,26 +242,8 @@ fn watch(mut child: Child, memory_limit: u64, memory_of: fn(u32) -> Option<u64>,
             }
         };
         if let Some(ending) = ending {
-            end(&mut child);
             return ending;
         }
         thread::park_timeout(WATCH_EVERY);
     }
-}
-
-fn end(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-#[cfg(unix)]
-fn exited(status: ExitStatus) -> Ending {
-    use std::os::unix::process::ExitStatusExt;
-    let is_cpu = status.signal() == Some(rustix::process::Signal::XCPU.as_raw());
-    if is_cpu { Ending::OverCpu } else { Ending::Exited }
-}
-
-#[cfg(not(unix))]
-fn exited(_: ExitStatus) -> Ending {
-    Ending::Exited
 }

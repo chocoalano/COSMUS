@@ -3,18 +3,23 @@
 use std::path::Path;
 
 use cosmus_platform_bridge::device;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 use cosmus_platform_bridge::memory_of;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn the_device_is_read_from_the_system() {
     let device = device(&std::env::temp_dir());
-    let total = device.ram_total.expect("RAM total harus terbaca di macOS");
+    let total = device.ram_total.expect("RAM total harus terbaca");
     assert!(total >= 4 << 30, "{total}");
     assert!(device.ram_available.is_some_and(|free| free > 0 && free <= total), "{device:?}");
     assert!(device.disk_free.is_some_and(|free| free > 0), "{device:?}");
-    assert!(device.chip.as_deref().is_some_and(|chip| chip.starts_with("Apple")), "{device:?}");
+    let is_apple = device.chip.as_deref().is_some_and(|chip| chip.starts_with("Apple"));
+    assert!(
+        is_apple || cfg!(windows) && device.chip.as_deref().is_some_and(|chip| chip.len() > 3),
+        "{device:?}"
+    );
+    assert_eq!(device.is_memory_shared, cfg!(target_os = "macos"));
 }
 
 /// Berjalan tanpa izin Aksesibilitas atau Pemantauan Input. Proses tes ini tidak mengirim masukan apa pun.
@@ -31,7 +36,7 @@ fn a_folder_that_does_not_exist_has_no_free_space() {
 }
 
 /// Batas memori runtime bergantung pada angka ini, jadi ia harus mengikuti pemakaian yang sebenarnya.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn the_memory_of_a_process_grows_with_what_it_writes() {
     let before = memory_of(std::process::id()).unwrap();

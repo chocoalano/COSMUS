@@ -75,5 +75,8 @@ url.workspace = true
 name = "uji_coba"
 required-features = ["pilot"]
 
+[target.'cfg(windows)'.dev-dependencies]
+socket2.workspace = true
+
 [lints]
 workspace = true

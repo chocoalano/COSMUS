@@ -104,15 +104,15 @@ Dikerjakan dan diuji di macOS pada 25 Desember 2026. Windows dan Linux belum per
 
 ## M5 · Model lokal
 
-Dikerjakan dan diuji di macOS pada 26 Desember 2026. Windows dan Linux belum punya runtime, sandbox, atau profil perangkat. Buktinya ada di [matriks platform](10-platform-matrix.md#model-lokal).
+Dikerjakan dan diuji di macOS pada 26 Desember 2026, lalu di Windows pada 30 Desember 2026 atas permintaan pengguna. Linux belum punya runtime, sandbox, atau profil perangkat. Buktinya ada di [matriks platform](10-platform-matrix.md#model-lokal).
 
-- [ ] Siapkan runtime per platform dalam sandbox dengan manifest dan checksum. Selesai untuk macOS Apple Silicon dengan CPU.
+- [ ] Siapkan runtime per platform dalam sandbox dengan manifest dan checksum. Selesai untuk macOS Apple Silicon dan Windows x64 dengan CPU.
 - [x] Lengkapi sandbox macOS dari M0: batas memori dan CPU, pemeriksaan hash binary sebelum start, serta kredensial yang tidak terlihat di daftar proses.
-- [x] Putuskan akses GPU di macOS. Keputusannya tidak memakai GPU, dan alasannya ada di [arsitektur](02-architecture.md#katalog-dan-runtime-model). Backend GPU di Windows dan Linux diputuskan bersama sandbox-nya.
-- [ ] Buat profil RAM, VRAM/unified memory, disk, metadata model, estimator, dan penjelasan setiap rekomendasi. Estimator dan penjelasannya berlaku untuk semua OS, tetapi pembacaan perangkatnya baru lengkap di macOS.
+- [x] Putuskan akses GPU di macOS. Keputusannya tidak memakai GPU, dan alasannya ada di [arsitektur](02-architecture.md#katalog-dan-runtime-model). Windows juga hanya memakai CPU. Backend GPU di Linux diputuskan bersama sandbox-nya.
+- [ ] Buat profil RAM, VRAM/unified memory, disk, metadata model, estimator, dan penjelasan setiap rekomendasi. Estimator dan penjelasannya berlaku untuk semua OS, tetapi pembacaan perangkatnya baru lengkap di macOS dan Windows, tanpa VRAM.
 - [x] Kurasi katalog Hugging Face dengan revisi dan varian terpin. Implementasi impor serta unduhan staging, verifikasi, dan kelanjutan bila tersedia.
 - [x] Uji penolakan file rusak, disk penuh, profil rendah memori, gated model, timeout load, pembersihan proses, dan runtime idle unload.
-- [ ] Jalankan satu pekerjaan GGUF offline pada setiap OS dan catat receipt runtime. Selesai di macOS.
+- [ ] Jalankan satu pekerjaan GGUF offline pada setiap OS dan catat receipt runtime. Selesai di macOS dan di Windows Server 2025 pada mesin CI.
 
 **Lulus bila** Pengguna dapat memilih model yang masuk akal, mengunduh atau mengimpor, melakukan load check, dan menjalankan pekerjaan lokal dengan angka yang dilaporkan runtime.
 

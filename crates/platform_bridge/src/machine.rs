@@ -4,7 +4,7 @@ use std::path::Path;
 
 use cosmus_domain::model::Device;
 
-/// `folder` adalah tempat model disimpan. Di Windows dan Linux baru ruang disk Linux yang terbaca.
+/// `folder` adalah tempat model disimpan. Di Linux baru ruang disknya yang terbaca.
 pub fn device(folder: &Path) -> Device {
     #[cfg(target_os = "macos")]
     {
@@ -19,15 +19,29 @@ pub fn device(folder: &Path) -> Device {
             is_memory_shared: true,
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        let (ram_total, ram_available) = crate::windows::ram().unzip();
+        Device {
+            ram_total,
+            ram_available,
+            disk_free: disk_free(folder),
+            chip: crate::windows::chip(),
+            is_memory_shared: false,
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     Device { disk_free: disk_free(folder), ..Device::default() }
 }
 
-/// Memori fisik yang sedang dipakai satu proses. `None` bila prosesnya tidak ada atau tidak bisa dibaca.
+/// Memori yang sedang dipakai satu proses. `None` bila prosesnya tidak ada atau tidak bisa dibaca. Di Windows angkanya
+/// adalah memori yang dijanjikan kepadanya, sama dengan yang dibatasi job object.
 pub fn memory_of(pid: u32) -> Option<u64> {
     #[cfg(target_os = "macos")]
     return crate::macos::memory_of(pid);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    return crate::windows::memory_of(pid);
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = pid;
         None
@@ -40,7 +54,7 @@ fn disk_free(folder: &Path) -> Option<u64> {
     volume.f_bavail.checked_mul(volume.f_frsize)
 }
 
-#[cfg(not(unix))]
-fn disk_free(_: &Path) -> Option<u64> {
-    None
+#[cfg(windows)]
+fn disk_free(folder: &Path) -> Option<u64> {
+    crate::windows::disk_free(folder)
 }

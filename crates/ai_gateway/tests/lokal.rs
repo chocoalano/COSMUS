@@ -1,5 +1,4 @@
 //! Percakapan dengan runtime GGUF. Jawabannya direkam dari `llama-server b13706`, lalu dipotong pendek.
-#![cfg(unix)]
 
 #[path = "../../egress/tests/common/penyedia.rs"]
 mod common;
