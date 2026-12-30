@@ -53,6 +53,40 @@ jobs:
             grep -aqF -- "$nilai" target/release/cosmus.exe || { echo "Nilai SSO tidak tertanam di cosmus.exe" >&2; exit 1; }
           done
           echo "Alamat SSO dan client_id tertanam di cosmus.exe"
+      - name: Pasang paket ini seperti pengguna
+        run: |
+          paket=$(cygpath -w "$(ls rilis/*.exe)")
+          powershell.exe -NoProfile -NonInteractive -Command \
+            "exit (Start-Process '$paket' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/CURRENTUSER' -Wait -PassThru).ExitCode"
+          app=$(cygpath "$LOCALAPPDATA")/Programs/COSMUS
+          ls "$app" "$app/runtime"
+          cmp target/release/cosmus.exe "$app/cosmus.exe"
+      - name: Model asli dari aplikasi yang terpasang, tanpa pustaka C++ milik sistem
+        run: |
+          app=$(cygpath "$LOCALAPPDATA")/Programs/COSMUS
+          cargo build --locked --release -p cosmus-app-core --example gguf
+          contoh=$PWD/target/release/examples
+          cp "$app"/msvcp140.dll "$app"/vcruntime140*.dll "$contoh/"
+          sendiri=$RUNNER_TEMP/sendiri; mkdir "$sendiri"; cp "$app/cosmus.exe" "$sendiri/"
+          sistem=/c/Windows/System32
+          kembali() { for n in msvcp140 vcruntime140 vcruntime140_1; do [ ! -e $sistem/$n.simpan ] || mv $sistem/$n.simpan $sistem/$n.dll; done; }
+          trap kembali EXIT
+          export MSYS2_ARG_CONV_EXCL='*'
+          for n in msvcp140 vcruntime140 vcruntime140_1; do
+            takeown.exe /F "C:\\Windows\\System32\\$n.dll" >/dev/null
+            icacls.exe "C:\\Windows\\System32\\$n.dll" /grant "*S-1-5-32-544:F" >/dev/null
+            mv $sistem/$n.dll $sistem/$n.simpan
+          done
+          unset MSYS2_ARG_CONV_EXCL
+          echo "pustaka C++ lain yang terjangkau lewat PATH:"; where.exe vcruntime140.dll msvcp140.dll vcruntime140_1.dll || true
+          # Windows juga mencari pustaka di PATH, yang di mesin ini berisi banyak alat.
+          polos() { timeout 300 env PATH=/c/Windows/System32:/c/Windows "$@"; }
+          # Penjaga yang tidak menerima permintaan berhenti dengan 71. Yang tidak punya pustakanya tidak sampai ke sana.
+          kode=0; polos "$sendiri/cosmus.exe" --penjaga-runtime </dev/null || kode=$?
+          echo "cosmus.exe tanpa pustakanya: $kode"; [ $kode != 71 ]
+          kode=0; polos "$app/cosmus.exe" --penjaga-runtime </dev/null || kode=$?
+          echo "cosmus.exe yang terpasang: $kode"; [ $kode = 71 ]
+          polos "$contoh/gguf.exe" qwen3-0.6b "$(cygpath -w "$app/cosmus.exe")" "$(cygpath -w "$app/runtime")"
       - name: Enkripsi
         env:
           SANDI: ${{ secrets.SANDI_PAKET }}
