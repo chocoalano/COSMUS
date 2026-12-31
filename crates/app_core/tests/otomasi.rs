@@ -541,10 +541,18 @@ async fn enter_is_judged_by_the_button_it_presses() {
 async fn withdrawing_a_step_while_it_types_stops_the_rest_and_asks_the_person() {
     type Withdraw = fn(&Room, &str);
     // Penghentian yang lebih dulu tercatat boleh menjadi alasannya.
-    let ways: [(&str, Withdraw, &[&str]); 3] = [
+    let ways: [(&str, Withdraw, &[&str]); 4] = [
         ("dibatalkan", |room, run| room.desk.device.app.cancel_flow(run).unwrap(), &["partial"]),
         ("dihentikan", |room, _| room.desk.device.app.stop_automation().unwrap(), &["stopped"]),
-        ("terkunci", |room, _| room.desk.device.app.lock(), &["partial", "stopped"]),
+        ("terkunci", |room, _| room.desk.device.app.lock(), &["partial", "paused"]),
+        (
+            "terkunci dan langsung tercatat",
+            |room, _| {
+                room.desk.device.app.lock();
+                room.desk.device.app.tick(false);
+            },
+            &["partial", "paused"],
+        ),
     ];
     for (name, withdraw, codes) in ways {
         let room = Room::new().await;
