@@ -1,9 +1,11 @@
 //! Lifecycle runtime GGUF di dalam sandbox.
 //!
 //! File model berasal dari luar dan parser-nya ditulis dalam C++, jadi runtime diperlakukan sebagai proses yang
-//! sudah dikuasai penyerang. Saat ini baru sandbox macOS. Platform lain menolak menjalankan runtime.
+//! sudah dikuasai penyerang. Sandbox-nya baru ada di macOS dan Windows. Linux menolak menjalankan runtime.
 //!
-//! COSMUS → penjaga ([`guard`]) → `sandbox-exec` → `llama-server`. Semua perintah proses dibuat di berkas ini.
+//! macOS: COSMUS → penjaga ([`guard`]) → `sandbox-exec` → `llama-server`. Windows: COSMUS → penjaga → `llama-server.exe`
+//! di dalam AppContainer dan job object milik `platform_bridge`. Perintah proses selain yang terakhir itu dibuat di
+//! berkas ini.
 
 pub mod catalog;
 pub mod gguf;
@@ -11,8 +13,14 @@ pub mod guard;
 pub mod launch;
 pub mod manifest;
 
-use std::{ffi::OsString, path::Path};
+#[cfg(unix)]
+use std::ffi::OsString;
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SandboxError {
     #[error("sandbox belum tersedia di platform ini")]
@@ -21,6 +29,7 @@ pub enum SandboxError {
     InvalidPath,
 }
 
+#[cfg(unix)]
 pub struct Launch<'a> {
     pub binary: &'a Path,
     pub model: &'a Path,
@@ -69,7 +78,7 @@ pub fn sandboxed(launch: &Launch<'_>) -> Result<std::process::Command, SandboxEr
     Ok(command)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 #[expect(clippy::disallowed_types, reason = "tanda tangan yang sama dengan platform yang didukung")]
 pub fn sandboxed(_: &Launch<'_>) -> Result<std::process::Command, SandboxError> {
     Err(SandboxError::Unsupported)
@@ -79,9 +88,43 @@ pub fn sandboxed(_: &Launch<'_>) -> Result<std::process::Command, SandboxError> 
 #[expect(clippy::disallowed_types, reason = "penjaga adalah satu-satunya yang menjalankan runtime")]
 fn guarded(program: &Path, plan: &guard::Plan) -> std::process::Command {
     let mut command = std::process::Command::new(program);
-    command.env_clear().current_dir("/").args(plan.arguments());
-    // Penjaga dan runtime menjadi satu kelompok, sehingga keduanya bisa dimatikan sekaligus.
+    command.env_clear().args(plan.arguments());
     #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    {
+        command.current_dir("/");
+        // Penjaga dan runtime menjadi satu kelompok, sehingga keduanya bisa dimatikan sekaligus.
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    }
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // Folder kerja COSMUS bisa saja milik pengguna, dan folder kerja sebuah proses tidak bisa dihapus.
+        command.current_dir(program.parent().unwrap_or(program));
+        std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
+    }
     command
+}
+
+/// Path asli, tanpa symlink.
+#[cfg(not(windows))]
+fn real(path: &Path) -> io::Result<PathBuf> {
+    path.canonicalize()
+}
+
+/// Path asli, tanpa symlink. Bentuknya `C:\...` tanpa awalan `\\?\`, yang memakan panjang path soket dan tidak dikenali
+/// semua program. Folder di jaringan ditolak, karena izinnya diatur komputer lain.
+#[cfg(windows)]
+fn real(path: &Path) -> io::Result<PathBuf> {
+    use std::path::{Component, Prefix};
+    let real = path.canonicalize()?;
+    let mut parts = real.components();
+    match parts.next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::VerbatimDisk(letter) => {
+                Ok(Path::new(&format!("{}:", char::from(letter))).join(parts.as_path()))
+            }
+            _ => Err(io::ErrorKind::InvalidInput.into()),
+        },
+        _ => Err(io::ErrorKind::InvalidInput.into()),
+    }
 }

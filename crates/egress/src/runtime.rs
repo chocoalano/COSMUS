@@ -1,47 +1,42 @@
-//! Jalur ke runtime GGUF di perangkat ini, hanya lewat Unix socket miliknya. Tidak ada alamat IP yang terlibat, jadi
-//! paksa offline tidak menutupnya.
+//! Jalur ke runtime GGUF di perangkat ini, hanya lewat Unix socket miliknya, juga di Windows. Tidak ada alamat IP yang
+//! terlibat, jadi paksa offline tidak menutupnya.
 
-use std::path::Path;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
 
-use http::{HeaderValue, Method, header::AUTHORIZATION};
-use secrecy::SecretString;
+use std::{path::Path, time::Duration};
 
-use crate::{
-    EgressError,
-    provider::{Answer, broken},
+use http::{
+    HeaderValue, Method, Request,
+    header::{AUTHORIZATION, CONTENT_TYPE, HOST},
 };
+use secrecy::{ExposeSecret, SecretString};
+
+#[cfg(unix)]
+use self::unix::Line;
+#[cfg(windows)]
+use self::windows::Line;
+use crate::{EgressError, provider::Answer};
 
 /// Satu jawaban terpanjang dalam bentuk SSE masih jauh di bawah ini.
 const ANSWER_BYTES: usize = 16 << 20;
+const CONNECT_TIME: Duration = Duration::from_secs(5);
+/// Tidak pernah dicari di DNS, karena sambungannya selalu ke socket.
+const NAME: &str = "runtime.invalid";
 
 pub struct RuntimeEgress {
-    client: reqwest::Client,
+    line: Line,
     authorization: HeaderValue,
 }
 
 impl RuntimeEgress {
-    /// Runtime hanya didengar di Unix socket, dan klien HTTP-nya tidak punya itu di luar Unix.
-    #[cfg(not(unix))]
-    pub fn new(_: &Path, _: &SecretString) -> Result<Self, EgressError> {
-        Err(EgressError::Setup)
-    }
-
-    #[cfg(unix)]
     pub fn new(socket: &Path, key: &SecretString) -> Result<Self, EgressError> {
-        let key = secrecy::ExposeSecret::expose_secret(key);
-        let mut authorization =
-            HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| EgressError::NotAllowed)?;
+        let mut authorization = HeaderValue::from_str(&format!("Bearer {}", key.expose_secret()))
+            .map_err(|_| EgressError::NotAllowed)?;
         authorization.set_sensitive(true);
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .no_proxy()
-            .pool_max_idle_per_host(0)
-            .connect_timeout(std::time::Duration::from_secs(5))
-            .unix_socket(socket)
-            .build()
-            .map_err(|_| EgressError::Setup)?;
-        Ok(Self { client, authorization })
+        Ok(Self { line: Line::to(socket)?, authorization })
     }
 
     pub async fn get(&self, path: &'static str) -> Result<Answer, EgressError> {
@@ -54,17 +49,14 @@ impl RuntimeEgress {
     }
 
     async fn execute(&self, method: Method, path: &str, body: String) -> Result<Answer, EgressError> {
-        // Namanya tidak pernah dicari di DNS, karena sambungannya selalu ke socket.
-        let request = self
-            .client
-            .request(method, format!("http://runtime.invalid{path}"))
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("http://{NAME}{path}"))
+            .header(HOST, NAME)
             .header(AUTHORIZATION, self.authorization.clone())
-            .header(http::header::CONTENT_TYPE, "application/json")
-            .body(body);
-        let answer = request
-            .send()
-            .await
-            .map_err(|error| if error.is_connect() { EgressError::NotSent } else { broken(&error) })?;
-        Ok(Answer::limited(answer, ANSWER_BYTES))
+            .header(CONTENT_TYPE, "application/json")
+            .body(reqwest::Body::from(body))
+            .map_err(|_| EgressError::NotAllowed)?;
+        Ok(Answer::limited(self.line.send(request).await?, ANSWER_BYTES))
     }
 }

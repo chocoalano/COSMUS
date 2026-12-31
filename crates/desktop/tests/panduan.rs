@@ -79,7 +79,6 @@ fn storage(window: &Window) -> Workspace {
 
 /// Dari ruang kerja pertama sampai semua menunya terbuka. Tiap langkah selesai dari keadaan yang sebenarnya, bukan dari
 /// tombol yang ditekan.
-#[cfg(unix)]
 #[gpui::test]
 fn nothing_opens_until_every_required_step_is_done(cx: &mut TestAppContext) {
     let rig = Rig::default();

@@ -7,6 +7,7 @@ use std::{
 };
 
 use cosmus_egress::{Build, Issuer};
+use cosmus_local_runtime::manifest::FOLDER;
 use secrecy::SecretString;
 
 use crate::cloud::KEY_BYTES;
@@ -167,7 +168,7 @@ impl Settings {
 fn bundled_runtime(is_development: bool) -> PathBuf {
     // `cfg!` membuat jalur komputer perakit tidak ikut ke build rilis.
     if cfg!(debug_assertions) && is_development {
-        return Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime/macos-arm64");
+        return Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime").join(FOLDER);
     }
     let program = std::env::current_exe().unwrap_or_default();
     let beside = program.parent().unwrap_or(Path::new("/"));

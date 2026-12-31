@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     fs::{self, File, OpenOptions},
-    io::{self, BufReader, ErrorKind},
+    io::{self, BufReader, ErrorKind, Seek, SeekFrom},
     path::Path,
     sync::{Arc, MutexGuard, PoisonError},
     time::{Duration, Instant},
@@ -508,8 +508,9 @@ impl AppService {
         }
         let Some(mut stream) = stream else { return Ok(()) };
 
-        let file = private(part)?;
+        let mut file = private(part)?;
         file.set_len(received)?;
+        file.seek(SeekFrom::Start(received))?;
         let mut file = tokio::fs::File::from_std(file);
         let copied = self.copy(transfer, &mut stream, &mut file, received, size).await;
         // Juga setelah terputus, supaya yang sudah diterima bisa dilanjutkan.
@@ -638,10 +639,11 @@ fn open_regular(path: &Path) -> Option<(File, u64)> {
     (found.is_file() && found.len() > 0).then_some((file, found.len()))
 }
 
-/// File sementara yang hanya bisa dibaca pengguna OS. Isi lamanya dipertahankan.
+/// File sementara yang hanya bisa dibaca pengguna OS. Isi lamanya dipertahankan. Bukan `append`, karena Windows lalu
+/// menolak mengubah ukurannya.
 fn private(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
-    options.append(true).create(true);
+    options.write(true).create(true).truncate(false);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(path)

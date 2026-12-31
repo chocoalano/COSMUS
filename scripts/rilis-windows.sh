@@ -25,19 +25,47 @@ else
   package=COSMUS-$version-INTERNAL-windows-x64
 fi
 
-cargo build --locked --release -p cosmus-desktop
-mkdir -p rilis
-python -I scripts/lisensi.py --target x86_64-pc-windows-msvc >rilis/lisensi.txt
-binary=$(cygpath -w "${CARGO_TARGET_DIR:-$PWD/target}/release/cosmus.exe")
 sign() {
   # Sengaja dipecah menjadi kata: isinya argumen signtool.
   # shellcheck disable=SC2086
   [ -z "$is_final" ] || signtool sign $SIGNTOOL_ARGS -fd SHA256 -tr http://timestamp.digicert.com -td SHA256 "$1"
 }
+
+# Runtime GGUF. `runtime.sh` sudah mencocokkannya dengan hash yang dikunci. Pustaka C++ milik Microsoft ikut dibawa,
+# karena tidak semua komputer memilikinya dan installer ini tidak punya hak untuk memasangnya. `cosmus.exe` juga
+# membutuhkannya, jadi installernya memasangnya di kedua folder.
+scripts/runtime.sh
+runtime=$PWD/rilis/runtime
+rm -rf "$runtime"
+mkdir -p rilis
+cp -R runtime/windows-x64 "$runtime"
+for file in "$runtime"/*.exe "$runtime"/*.dll; do sign "$(cygpath -w "$file")"; done
+studio=$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' \
+  -requires Microsoft.VisualStudio.Component.VC.Redist.14.Latest -property installationPath | tr -d '\r')
+[ -n "$studio" ] || fail "pustaka C++ Visual Studio tidak ditemukan"
+library=$(find "$(cygpath "$studio")/VC/Redist/MSVC" -path '*/x64/Microsoft.VC14*.CRT/vcruntime140.dll' | sort -V | tail -1)
+[ -n "$library" ] || fail "pustaka C++ Visual Studio tidak ditemukan"
+for name in msvcp140.dll vcruntime140.dll vcruntime140_1.dll; do
+  file=$(dirname "$library")/$name
+  signer=$(powershell.exe -NoProfile -NonInteractive -Command \
+    "\$s = Get-AuthenticodeSignature '$(cygpath -w "$file")'; \"\$(\$s.Status) \$(\$s.SignerCertificate.Subject)\"" | tr -d '\r')
+  case "$signer" in
+    "Valid CN=Microsoft "*) cp "$file" "$runtime/$name" ;;
+    *) fail "$name tidak ditandatangani Microsoft: $signer" ;;
+  esac
+done
+# Git Bash menandai berkas biner dengan bintang, sedangkan manifestnya memakai dua spasi.
+COSMUS_SIGNED_RUNTIME=$(cd "$runtime" && sha256sum -- * | sed 's/^\([0-9a-f]*\) [ *]/\1  /')
+export COSMUS_SIGNED_RUNTIME
+
+cargo build --locked --release -p cosmus-desktop
+python -I scripts/lisensi.py --target x86_64-pc-windows-msvc >rilis/lisensi.txt
+binary=$(cygpath -w "${CARGO_TARGET_DIR:-$PWD/target}/release/cosmus.exe")
 sign "$binary"
 MSYS2_ARG_CONV_EXCL='*' iscc /Qp "/DVersi=$version" "/DBerkas=$package" "/DBinari=$binary" \
-  "/DLisensi=$(cygpath -w "$PWD/rilis/lisensi.txt")" "$(cygpath -w "$PWD/crates/desktop/windows/cosmus.iss")"
-rm rilis/lisensi.txt
+  "/DLisensi=$(cygpath -w "$PWD/rilis/lisensi.txt")" "/DRuntime=$(cygpath -w "$runtime")" \
+  "$(cygpath -w "$PWD/crates/desktop/windows/cosmus.iss")"
+rm -r rilis/lisensi.txt "$runtime"
 sign "$(cygpath -w "$PWD/rilis/$package.exe")"
 (cd rilis && sha256sum "$package.exe" >"$package.exe.sha256")
 {

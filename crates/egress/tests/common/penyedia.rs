@@ -102,10 +102,18 @@ impl Provider {
     }
 
     /// Runtime palsu di sebuah Unix socket. `is_open` yang menjadi `false` menutupnya, seperti proses yang mati.
-    #[cfg(unix)]
     pub fn on_socket(path: &std::path::Path, is_open: Arc<std::sync::atomic::AtomicBool>) -> Self {
         use std::sync::atomic::Ordering;
+        #[cfg(unix)]
         let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+        #[cfg(windows)]
+        let listener = {
+            use socket2::{Domain, SockAddr, Socket, Type};
+            let listener = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+            listener.bind(&SockAddr::unix(path).unwrap()).unwrap();
+            listener.listen(16).unwrap();
+            listener
+        };
         listener.set_nonblocking(true).unwrap();
         let provider = Self::silent(([0, 0, 0, 0], 0).into());
         let own = provider.clone();
@@ -117,16 +125,10 @@ impl Provider {
                 };
                 let own = own.clone();
                 stream.set_nonblocking(false).unwrap();
-                thread::spawn(move || own.answer(stream.try_clone().ok()?, stream));
+                thread::spawn(move || own.answer(&stream, &stream));
             }
         });
         provider
-    }
-
-    /// Tes yang menyalakan runtime palsu hanya berjalan di Unix.
-    #[cfg(not(unix))]
-    pub fn on_socket(_: &std::path::Path, _: Arc<std::sync::atomic::AtomicBool>) -> Self {
-        unreachable!("runtime palsu didengar di Unix socket")
     }
 
     pub fn route(&self, path: &str, script: Script) {

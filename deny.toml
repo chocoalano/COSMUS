@@ -49,6 +49,7 @@ wildcards = "deny"
 allow-wildcard-paths = true
 deny = [
   { crate = "reqwest", wrappers = ["cosmus-egress"], reason = "semua jaringan keluar lewat egress" },
+  { crate = "hyper", wrappers = ["cosmus-egress", "reqwest", "hyper-util", "hyper-rustls"], reason = "semua jaringan keluar lewat egress" },
   { crate = "rusqlite", wrappers = ["cosmus-storage-sqlite"], reason = "SQL hanya di storage_sqlite" },
   { crate = "keyring", wrappers = ["cosmus-secure-store"], reason = "vault OS hanya lewat secure_store" },
   { crate = "openssl", reason = "TLS memakai rustls. OpenSSL hanya sumber kripto SQLCipher" },

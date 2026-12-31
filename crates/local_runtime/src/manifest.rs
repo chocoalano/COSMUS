@@ -11,7 +11,18 @@ use sha2::{Digest, Sha256};
 
 /// Rilis llama.cpp yang dikunci di `docs/02-architecture.md`.
 pub const BUILD: &str = "b13706";
-pub const SERVER: &str = "llama-server";
+pub const SERVER: &str = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+
+/// Folder tempat `scripts/runtime.sh` memasangnya, di dalam `runtime/`.
+pub const FOLDER: &str = if cfg!(windows) { "windows-x64" } else { "macos-arm64" };
+
+/// Isi rilis itu untuk platform ini.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const LOCKED: Option<&str> = Some(include_str!("../runtime/macos-arm64.sha256"));
+#[cfg(all(windows, target_arch = "x86_64"))]
+const LOCKED: Option<&str> = Some(include_str!("../runtime/windows-x64.sha256"));
+#[cfg(not(any(all(target_os = "macos", target_arch = "aarch64"), all(windows, target_arch = "x86_64"))))]
+const LOCKED: Option<&str> = None;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
@@ -22,15 +33,9 @@ pub struct Manifest {
 impl Manifest {
     /// `None` bila platform ini belum punya runtime yang terbukti.
     pub fn embedded() -> Option<Self> {
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        return Self::parse(match option_env!("COSMUS_SIGNED_RUNTIME") {
-            // Tanda tangan untuk notarisasi mengubah isi filenya. `scripts/rilis-macos.sh` mencocokkannya dulu dengan
-            // hash yang dikunci di sini, menandatanganinya, lalu menanam hash yang baru.
-            Some(signed) => signed,
-            None => include_str!("../runtime/macos-arm64.sha256"),
-        });
-        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-        None
+        // Tanda tangan untuk notarisasi mengubah isi filenya, dan paket Windows membawa pustaka C++ milik Microsoft.
+        // Skrip rilisnya mencocokkan filenya dulu dengan hash yang dikunci di sini, lalu menanam hash yang baru.
+        LOCKED.and_then(|locked| Self::parse(option_env!("COSMUS_SIGNED_RUNTIME").unwrap_or(locked)))
     }
 
     /// Bentuk keluaran `shasum -a 256`. Satu baris yang tidak sah menggagalkan semuanya.
@@ -46,7 +51,7 @@ impl Manifest {
     }
 
     /// Benar bila folder berisi tepat file yang tercatat, dengan isi yang sama. File tambahan juga ditolak, karena
-    /// runtime memuat library `libggml-*` apa pun yang ada di foldernya.
+    /// runtime memuat library `ggml-*` apa pun yang ada di foldernya.
     pub fn matches(&self, folder: &Path) -> bool {
         self.check(folder).unwrap_or(false)
     }

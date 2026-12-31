@@ -37,7 +37,7 @@ policy() {
   # Pengecualian lint di kode produksi hanya boleh di berkas ini.
   local exceptions
   exceptions=$(grep -rlE 'unsafe_code|clippy::(disallowed_|all\b|style\b)|\(warnings' crates/*/src | sort | tr '\n' ' ')
-  [ "$exceptions" = "crates/local_runtime/src/lib.rs crates/platform_bridge/src/macos.rs crates/platform_bridge/src/macos_agenda.rs crates/platform_bridge/src/macos_apps.rs crates/platform_bridge/src/macos_ax.rs crates/platform_bridge/src/macos_film.rs crates/platform_bridge/src/macos_hand.rs crates/platform_bridge/src/macos_load.rs crates/platform_bridge/src/macos_marker.rs crates/platform_bridge/src/macos_pdf.rs crates/platform_bridge/src/macos_screen.rs crates/platform_bridge/src/macos_stop.rs crates/platform_bridge/src/windows.rs crates/presence/src/macos.rs crates/voice/src/macos.rs " ] ||
+  [ "$exceptions" = "crates/local_runtime/src/lib.rs crates/platform_bridge/src/macos.rs crates/platform_bridge/src/macos_agenda.rs crates/platform_bridge/src/macos_apps.rs crates/platform_bridge/src/macos_ax.rs crates/platform_bridge/src/macos_film.rs crates/platform_bridge/src/macos_hand.rs crates/platform_bridge/src/macos_load.rs crates/platform_bridge/src/macos_marker.rs crates/platform_bridge/src/macos_pdf.rs crates/platform_bridge/src/macos_screen.rs crates/platform_bridge/src/macos_stop.rs crates/platform_bridge/src/windows.rs crates/platform_bridge/src/windows_cage.rs crates/presence/src/macos.rs crates/voice/src/macos.rs " ] ||
     fail "daftar pengecualian lint berubah: $exceptions"
 
   # Hanya satu berkas yang menangkap layar, dan hanya satu yang menjadikannya gambar untuk rekaman. Keduanya tidak bisa
@@ -72,9 +72,15 @@ policy() {
     fail "crate voice mendapat dependency"
 
   # Hanya pintu agen coding yang membuka soket lokal, dan programnya tidak bisa menjangkau isi COSMUS selain lewat itu.
-  local door=crates/guest_door/src
-  [ "$(grep -rlE 'UnixListener|UnixStream|UnixDatagram|NamedPipe|named_pipe' crates/*/src | xargs -n 1 dirname | sort -u)" = "$door" ] ||
+  # Di Windows ada dua jalan lain, keduanya hanya untuk runtime GGUF: pipa satu arah yang mengantar kuncinya ke dalam
+  # sandbox, dan sambungan ke soketnya. Berkas yang pertama juga satu-satunya yang menjalankan program lewat Win32.
+  local door=crates/guest_door/src cage=crates/platform_bridge/src/windows_cage.rs line=crates/egress/src/runtime/windows.rs
+  [ "$(grep -rlE 'UnixListener|UnixStream|UnixDatagram|NamedPipe|named_pipe' crates/*/src | grep -vx "$cage" | xargs -n 1 dirname | sort -u)" = "$door" ] ||
     fail "soket lokal dibuka di luar $door"
+  [ "$(grep -ohE 'PIPE_ACCESS_[A-Z]+' "$cage" | sort -u)" = PIPE_ACCESS_OUTBOUND ] || fail "pipa kunci bisa menerima isi"
+  [ "$(grep -rl 'socket2' crates/*/src)" = "$line" ] || fail "soket mentah dipakai di luar $line"
+  [ "$(grep -oE 'Domain::[A-Za-z0-9]+' "$line" | sort -u)" = Domain::UNIX ] || fail "$line membuka soket selain Unix"
+  [ "$(grep -rlE 'CreateProcess|ShellExecute|WinExec' crates/*/src)" = "$cage" ] || fail "program dijalankan lewat Win32 di luar $cage"
   if cargo tree --locked -p cosmus-guest-door -e normal,build --target all --prefix none -f '{lib}' |
     grep -E '^cosmus_(app_core|storage_sqlite|platform_bridge|secure_store|egress)$'; then
     fail "pintu agen coding menjangkau isi COSMUS"

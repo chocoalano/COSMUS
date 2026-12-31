@@ -61,5 +61,8 @@ url.workspace = true
 objc2.workspace = true
 objc2-app-kit = { workspace = true, features = ["NSApplication", "NSResponder", "NSRunningApplication"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+socket2.workspace = true
+
 [lints]
 workspace = true
